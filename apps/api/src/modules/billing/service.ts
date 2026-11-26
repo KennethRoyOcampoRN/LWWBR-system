@@ -198,6 +198,53 @@ interface PricedRoomCharge {
   warning: string | null;
 }
 
+// Spec.md §13 decision 38, extended by client decision 2026-11-26: day
+// tours get extra-person billing too — a day-tour cottage is exactly
+// where a beach resort gets a large group into a small-capacity unit,
+// and billing flat admission with no extra-person charge regardless of
+// headcount was an unintentional gap, not a decision. Shared between
+// both chargeType branches below: the only real difference is that an
+// overnight stay bills per head *per night* (`perNight: true`, `nights`
+// the real count), while a day tour bills per head *once*, since there
+// is no night count to multiply by (`perNight: false`, `nights`
+// ignored) — the client's own call, to keep a day tour a flat per-head
+// add-on rather than inventing a pretend "night" for it.
+function priceExtraPersons(params: {
+  pax: number | null;
+  defaultCapacity: number;
+  extraPersonRate: number | null;
+  perNight: boolean;
+  nights: number;
+  unitTypeName: string;
+  unitCode: string;
+  ratePlanName: string;
+}): { extraPerson: PricedRoomCharge['extraPerson']; warning: string | null } {
+  if (params.pax == null) {
+    return { extraPerson: null, warning: "Guest count for this room isn't on file — extra-person billing wasn't checked." };
+  }
+  const extraPersons = Math.max(0, params.pax - params.defaultCapacity);
+  if (extraPersons <= 0) {
+    return { extraPerson: null, warning: null };
+  }
+  if (params.extraPersonRate === null) {
+    return {
+      extraPerson: null,
+      warning: `${extraPersons} guest${extraPersons === 1 ? '' : 's'} over capacity weren't billed — no extra-person rate set for ${params.unitTypeName} under ${params.ratePlanName}`,
+    };
+  }
+  // Caught in review, 2026-11-26: qty is the real count being billed
+  // (guest-nights for an overnight stay, plain extra guests for a day
+  // tour) and unitPrice is the plan's own extraPersonRate, unmodified —
+  // never a derived number (e.g. rate × nights) that matches no rate in
+  // any plan, since this lands in a receipt line that has to stand up
+  // as a BIR document.
+  const qty = params.perNight ? extraPersons * params.nights : extraPersons;
+  const description = params.perNight
+    ? `Extra person × ${extraPersons} guest${extraPersons === 1 ? '' : 's'} × ${params.nights} night${params.nights === 1 ? '' : 's'} — ${params.unitTypeName} (${params.unitCode})`
+    : `Extra person × ${extraPersons} guest${extraPersons === 1 ? '' : 's'} — ${params.unitTypeName} (${params.unitCode})`;
+  return { extraPerson: { qty, unitPrice: params.extraPersonRate, description }, warning: null };
+}
+
 async function priceRoomCharge(
   bookingId: string,
   bookingUnitId: string,
@@ -239,7 +286,21 @@ async function priceRoomCharge(
       );
     }
     const description = `${bookingUnit.unit.unitType.name} (${bookingUnit.unit.code}) — Day tour${planSuffix}`;
-    return { unitPrice: dayTourRate, qty: 1, description, chargeType: 'DAY_TOUR', extraPerson: null, warning: null };
+    // Client decision, 2026-11-26: per head over capacity, charged once
+    // — not per night, since a day tour has no night count to multiply
+    // by — using the plan's existing extraPersonRate (no separate day-
+    // tour extra-person rate).
+    const { extraPerson, warning } = priceExtraPersons({
+      pax: bookingUnit.pax,
+      defaultCapacity: bookingUnit.unit.unitType.defaultCapacity,
+      extraPersonRate,
+      perNight: false,
+      nights: 1,
+      unitTypeName: bookingUnit.unit.unitType.name,
+      unitCode: bookingUnit.unit.code,
+      ratePlanName,
+    });
+    return { unitPrice: dayTourRate, qty: 1, description, chargeType: 'DAY_TOUR', extraPerson, warning };
   }
 
   const from = bookingUnit.occupiedFrom ?? bookingUnit.booking.arrivalDate;
@@ -275,24 +336,16 @@ async function priceRoomCharge(
   // still bills at its normal amount, and the cashier is told exactly
   // why extra-person billing didn't happen, naming how many guests (or
   // that the count isn't on file) rather than staying quiet about it.
-  let extraPerson: PricedRoomCharge['extraPerson'] = null;
-  let warning: string | null = null;
-  if (bookingUnit.pax == null) {
-    warning = "Guest count for this room isn't on file — extra-person billing wasn't checked.";
-  } else {
-    const extraPersons = Math.max(0, bookingUnit.pax - bookingUnit.unit.unitType.defaultCapacity);
-    if (extraPersons > 0) {
-      if (extraPersonRate !== null) {
-        extraPerson = {
-          qty: extraPersons,
-          unitPrice: roundMoney(extraPersonRate * nights),
-          description: `Extra person × ${extraPersons} — ${bookingUnit.unit.unitType.name} (${bookingUnit.unit.code})`,
-        };
-      } else {
-        warning = `${extraPersons} guest${extraPersons === 1 ? '' : 's'} over capacity weren't billed — no extra-person rate set for ${bookingUnit.unit.unitType.name} under ${ratePlanName}`;
-      }
-    }
-  }
+  const { extraPerson, warning } = priceExtraPersons({
+    pax: bookingUnit.pax,
+    defaultCapacity: bookingUnit.unit.unitType.defaultCapacity,
+    extraPersonRate,
+    perNight: true,
+    nights,
+    unitTypeName: bookingUnit.unit.unitType.name,
+    unitCode: bookingUnit.unit.code,
+    ratePlanName,
+  });
 
   return { unitPrice: rate, qty: nights, description, chargeType: 'OVERNIGHT', extraPerson, warning };
 }
@@ -531,11 +584,37 @@ export async function deleteFolioCharge(id: string, _actor: BillingActor) {
       'This charge is already on an issued receipt — void that receipt instead of deleting the charge.',
     );
   }
+  // Caught in review, 2026-11-26: the two charges are normally posted
+  // (and therefore normally receipted) together, so this guard rarely
+  // fires in practice — but "normally" is exactly the word that
+  // shouldn't decide whether a receipted charge is immutable. A
+  // never-receipted room charge whose paired extra-person line was
+  // somehow receipted on its own (a future code path, a hand-edited
+  // row, anything this guard doesn't need to predict) must refuse the
+  // whole revert rather than silently soft-deleting a line a receipt
+  // already depends on.
+  let childIds: string[] = [];
+  if (existing.parentChargeId === null) {
+    const children = await prisma.folioCharge.findMany({
+      where: { parentChargeId: id, deletedAt: null },
+      select: { id: true },
+    });
+    childIds = children.map((c) => c.id);
+    for (const childId of childIds) {
+      if (await isReferencedByAnIssuedReceipt(childId)) {
+        throw new ApiError(
+          409,
+          'ALREADY_RECEIPTED',
+          `This charge's paired extra-person line (${childId}) is already on an issued receipt — void that receipt instead of deleting the charge.`,
+        );
+      }
+    }
+  }
   const now = new Date();
   await prisma.$transaction(async (tx) => {
     await tx.folioCharge.update({ where: { id }, data: { deletedAt: now } });
-    if (existing.parentChargeId === null) {
-      await tx.folioCharge.updateMany({ where: { parentChargeId: id, deletedAt: null }, data: { deletedAt: now } });
+    if (childIds.length > 0) {
+      await tx.folioCharge.updateMany({ where: { id: { in: childIds } }, data: { deletedAt: now } });
     }
   });
   return { id };

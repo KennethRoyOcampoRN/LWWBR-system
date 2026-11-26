@@ -2362,18 +2362,43 @@ export function UnitsPage() {
                       {/* Spec.md §13 decision 43 (2026-11-26): hierarchy
                           swapped back from decision 40's code-dominant
                           tile — the client wants the name read first,
-                          the code as a quiet secondary line, then
-                          status, then guest (only when occupied). `ml-5`
-                          on the name reserves the checkbox's own
-                          absolute-positioned footprint (top-1.5 left-1.5,
-                          h-4 w-4) — without it the name sits directly
-                          underneath, not beside, the checkbox. Kept to
-                          four lines max, per the client's own "four
-                          lines of text on a tile meant to be read by
-                          colour is the risk" — the booking ID + status
-                          badge that used to render here moved to the
-                          detail drawer (see UnitDetailDrawer above)
-                          rather than adding a fifth.
+                          the code as a quiet secondary line, then guest
+                          + Booking ID (only when occupied). `ml-5` on
+                          the name reserves the checkbox's own absolute-
+                          positioned footprint (top-1.5 left-1.5, h-4
+                          w-4) — without it the name sits directly
+                          underneath, not beside, the checkbox.
+
+                          Correction, caught in review after this shipped
+                          (2026-11-26): the status word used to sit on its
+                          own third line here, and the Booking ID was cut
+                          entirely to make room for it within the
+                          client's own four-line budget — but the client
+                          had separately, months earlier, required the
+                          Booking ID on every card ("on the units when
+                          checking in the booking ID must be visible in
+                          every room card and the name" — still named in
+                          `listUnits`'s own comment, units/service.ts).
+                          Dropping a stated requirement to fit inside a
+                          budget the client raised was not a trade-off
+                          this session was free to make on its own.
+                          Fixed by cutting the status word instead — it
+                          is the one genuinely redundant line, since the
+                          tile's own colour already encodes status
+                          (decision 41's entire point: "a cashier reads
+                          the room board by colour, not by text") — and
+                          putting the Booking ID back in its place. Kept
+                          to four lines max, still per the client's own
+                          "four lines of text on a tile meant to be read
+                          by colour is the risk": name, code, guest,
+                          Booking ID when occupied; just name and code
+                          otherwise. The full status badge (for the one
+                          real gap this leaves — OUT_OF_ORDER and BLOCKED
+                          share the same "danger" colour family and used
+                          to be told apart by label text too, per this
+                          file's own `UNIT_STATUS_CLASSES` comment) is
+                          still one click away in the drawer, which has
+                          never stopped showing it.
 
                           The unit type asked for on this line does NOT
                           fit: tried literally (screenshotted at 1600px,
@@ -2394,28 +2419,39 @@ export function UnitsPage() {
                         {unit.name}
                       </span>
                       <span className={`w-full truncate font-mono ${CAPTION}`}>{unit.code}</span>
-                      <span className="text-sm font-semibold uppercase tracking-wide">
-                        {unit.isActive ? UNIT_STATUS_LABELS[unit.status] : 'Inactive'}
-                      </span>
-                      {/* Cashier-tab plan, Stage C (2026-11-05), revised
-                          by decision 43: a guest name on an occupied
-                          tile is what keeps a room with a real guest
-                          legible at a glance — kept, as the fourth line.
-                          The CONFIRMED-vs-CHECKED_IN distinction (decision
+                      {/* Inactive is the one state colour alone can't
+                          convey (an inactive unit keeps its last real
+                          status's own tile colour, dimmed via the
+                          opacity-50 wrapper below) — the only reason
+                          this line still exists at all now that the
+                          status word itself is gone. */}
+                      {!unit.isActive && (
+                        <span className="text-sm font-semibold uppercase tracking-wide">Inactive</span>
+                      )}
+                      {/* Correction, caught in review (2026-11-26): the
+                          Booking ID was cut from this card entirely in
+                          decision 43/45's round, to make room for the
+                          status word within the client's own four-line
+                          budget — but the client's own, months-earlier
+                          instruction was explicit: "the booking ID must
+                          be visible in every room card and the name."
+                          Restored here, in the status word's old slot —
+                          the status word was the actually-redundant
+                          line, since the tile's own colour already
+                          carries that signal (decision 41). The
+                          CONFIRMED-vs-CHECKED_IN distinction (decision
                           16's own stated mitigation, "a CONFIRMED,
                           pre-arrival booking must not look identical to
-                          a real guest in the room") stays load-bearing,
-                          so it's folded inline rather than dropped —
-                          "Not arrived" appended on the same line, not a
-                          second one. The full Booking ID + status badge
-                          moved to the drawer (see UnitDetailDrawer
-                          above), which is now the only place it's
-                          spelled out in full. */}
+                          a real guest in the room") stays folded into
+                          the guest line rather than its own line. */}
                       {unit.currentBooking && (
-                        <span className="mt-1 w-full truncate border-t border-current/20 pt-1 text-[11px] font-medium leading-tight text-ink">
-                          {unit.currentBooking.guestName}
-                          {unit.currentBooking.status === 'CONFIRMED' ? ' · Not arrived' : ''}
-                        </span>
+                        <>
+                          <span className="mt-1 w-full truncate border-t border-current/20 pt-1 text-[11px] font-medium leading-tight text-ink">
+                            {unit.currentBooking.guestName}
+                            {unit.currentBooking.status === 'CONFIRMED' ? ' · Not arrived' : ''}
+                          </span>
+                          <span className={`w-full truncate ${CAPTION}`}>Booking {unit.currentBooking.referenceNo}</span>
+                        </>
                       )}
                     </button>
                     );

@@ -30,6 +30,7 @@ vi.mock('../../../src/adapters/realtime/index.js', () => ({
 
 const { createApp } = await import('../../../src/app.js');
 const { signAccessToken } = await import('../../../src/modules/auth/tokens.js');
+const { Prisma } = await import('@prisma/client');
 
 function userWithRole(roleKey: string, overrides: Partial<Record<string, unknown>> = {}) {
   return {
@@ -554,6 +555,33 @@ describe('PATCH /api/v1/units/:id', () => {
     expect(res.body.error.code).toBe('UNIT_CODE_TAKEN');
     expect(res.body.error.message).toBe('Unit code "R12" is already in use');
     expect(mockPrisma.unit.update).not.toHaveBeenCalled();
+  });
+
+  // Caught in review, 2026-11-26: the pre-check above is read-then-
+  // write with no transaction, so a concurrent rename can still land
+  // between the check and the write — this is the fallback that turns
+  // that raw unique-constraint violation into the same readable 409,
+  // rather than a 500.
+  it('falls back to a readable 409 if the unique-constraint violation surfaces anyway (a race the pre-check missed)', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_MANAGER'));
+    mockPrisma.unit.findFirst
+      .mockResolvedValueOnce(fakeUnit({ code: 'R01' }))
+      .mockResolvedValueOnce(null); // pre-check sees no conflict...
+    mockPrisma.unit.update.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+        code: 'P2002',
+        clientVersion: 'test',
+        meta: { target: ['code'] },
+      }),
+    );
+
+    const res = await request(createApp())
+      .patch('/api/v1/units/unit_1')
+      .set('Cookie', authCookie())
+      .send({ code: 'R12' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('UNIT_CODE_TAKEN');
   });
 
   // The client's own scenario, named explicitly: "the client has already

@@ -9094,6 +9094,12 @@ room pricing only ever counted nights. Built now, reviewed separately
 from the five smaller fixes above, exactly as planned, with the two
 answers the client had already given.
 
+**Schema change — run `npx prisma db push` before the next live test.**
+A new `ChargeType` enum plus three new columns: `FolioCharge.chargeType`,
+`FolioCharge.parentChargeId` (the extra-person link described below),
+and `BookingUnit.pax`. Without the push, the API will fail against the
+old schema the moment a room charge is posted.
+
 A room charge now carries an explicit Overnight/Day tour choice, made
 by the cashier next to that room's own charge controls — never guessed
 from matching check-in and check-out dates, since a quiet date-based
@@ -9130,3 +9136,72 @@ three packages. `apps/api` billings suite 95/95, bookings suite 88/88.
 4-guest booking in a 2-capacity room, showing the room's own price,
 the guest-count field, and the itemized extra-person charge together
 before anything is posted.
+
+### Second review of the two commits above: one regression reverted, one BIR fix, one cascade gap closed, day-tour extra-person billing asked and built (spec.md §13 decision 48), 2026-11-26
+
+A second pass over 55e619d and 80bd240 against source, not against the
+plan. Three things were confirmed correct and left alone (the unit-type
+pricing decision, the `parentChargeId` self-relation and its paired
+transaction). Five things needed fixing, and two smaller notes were
+folded into the same pass.
+
+**The Booking ID is back on the room tile.** The room-board redraw had
+quietly dropped it to fit decision 43's four-line budget — but "the
+booking ID must be visible in every room card" was a stated requirement
+from months earlier, not a trade-off anyone was free to make to satisfy
+a layout constraint, even one the client himself raised. Fixed by
+removing the actually-redundant line instead: the status word on an
+occupied tile duplicates what the tile's own colour already says
+(decision 41's whole point), so it's the line that goes, not the
+Booking ID. An occupied tile now shows the guest name, an arrival note
+when relevant, and `Booking {referenceNo}`, in the slot the status
+word used to occupy. The status word still renders for the one case
+colour doesn't cover — an inactive unit.
+
+**The 80bd240 entry above now says to run `npx prisma db push`** — it
+had added a new enum and three new columns without the call-out every
+other schema-changing entry in this file makes.
+
+**The extra-person line's unit price is now an actual rate.** It used
+to print as `qty: extraPersons, unitPrice: extraPersonRate × nights` —
+same total, but a unit price that matches no configured rate, in the
+one column a BIR receipt has to get right. Now `qty: extraPersons ×
+nights, unitPrice: extraPersonRate`, with the description spelling out
+what the quantity counts (`Extra person × 2 guests × 2 nights`).
+
+**Day tours now bill extra persons too — asked before it was built.**
+The original build billed day tours at flat admission only, with no
+extra-person line at all, which was never actually decided — it just
+fell out of "per night" not dividing by zero nights. Put to the client
+as three options (per-head-over-capacity charged once; a separate
+day-tour extra-person rate; or deliberately nothing). **Chosen: per
+head, over capacity, charged once**, at the plan's existing
+extra-person rate — no new rate-plan field, no per-night multiplier
+since a day tour has no night count. The "Guests (for extra-person
+billing)" field on the billing screen, previously hidden for day
+tours, now always shows.
+
+**The revert cascade can no longer soft-delete a receipted charge
+through its parent.** Reverting a room charge used to check only the
+room charge's own receipt status before cascading to its extra-person
+child; it now checks the child first too, and refuses the whole
+revert — naming the child — if the child alone is already on an
+issued receipt.
+
+Two smaller notes folded into this same pass, as asked: `updateUnit`'s
+code-collision check now also catches Prisma's `P2002` as a fallback,
+so a race the read-then-write pre-check misses still comes back as a
+readable 409 instead of a raw 500. `BillingPage.tsx`'s two "(Ready
+only)" room pickers (Move-to, Assign-another-room) now show the same
+explicit empty state `CashierPage.tsx` already has, closing the gap
+decision 44 flagged but left out of scope at the time.
+
+Verification: `npm run typecheck`/`lint`/`build` clean across all
+three packages. `apps/api` 788/800 — the 9 failures are pre-existing
+and environment-caused, confirmed by re-running the same files with
+every change in this round stashed out and getting the identical 9
+failures either way. `apps/web` 246/246. Screenshotted the room board
+at 1600px with the Booking ID restored and no status-word text, and
+Manage Rooms with a 10-guest stay in a 6-capacity Day Tour Cottage
+billing flat admission plus a separate, charged-once extra-person
+line, alongside the fixed "Assign another room" empty state.

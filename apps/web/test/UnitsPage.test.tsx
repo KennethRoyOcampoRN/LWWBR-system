@@ -532,10 +532,16 @@ describe('UnitsPage — unit card booking summary', () => {
     // guest name plus the CONFIRMED-vs-CHECKED_IN distinction folded
     // into that same line, not a separate "Booked (not arrived)" line.
     await waitFor(() => expect(screen.getByText('Jane Dela Cruz · Not arrived')).toBeInTheDocument());
-    expect(screen.queryByText('Booking ID EXT-200')).not.toBeInTheDocument();
+    // Correction, caught in review (2026-11-26): the Booking ID must be
+    // visible on every card — a client requirement from months earlier,
+    // cut by mistake when decision 43 moved it into the drawer to make
+    // room for the (since-removed) status word. Back on the tile, in
+    // its own short form; the drawer keeps the fuller "Booking ID …"
+    // phrasing.
+    expect(screen.getByText('Booking EXT-200')).toBeInTheDocument();
 
     // The full detail — Booking ID and the status badge — lives in the
-    // drawer once opened, not lost.
+    // drawer once opened too, not lost.
     await user.click(screen.getByText(/Jane Dela Cruz/));
     expect(await screen.findByText('Booking ID EXT-200')).toBeInTheDocument();
     expect(screen.getByText('Booked (not arrived)')).toBeInTheDocument();

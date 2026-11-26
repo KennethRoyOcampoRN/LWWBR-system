@@ -361,9 +361,12 @@ describe('App', () => {
     // Status badge stays CLEANING regardless — bookings never drive it.
     expect(await screen.findByText(/Booked: Jane Dela Cruz/)).toBeInTheDocument();
     expect(screen.getByText(/ref LWW-260823-0003/)).toBeInTheDocument();
-    // Status badge is unaffected by the booking — still CLEANING (shown
-    // twice: the grid tile behind the drawer, and the drawer's own badge).
-    expect(screen.getAllByText('Cleaning').length).toBe(2);
+    // Status badge is unaffected by the booking — still CLEANING. Shown
+    // once now (the drawer's own badge) — the grid tile dropped its own
+    // status word in review (2026-11-26) to make room for the Booking
+    // ID the client had separately required on every card; the tile's
+    // colour still carries status on its own.
+    expect(screen.getAllByText('Cleaning').length).toBe(1);
 
     const markCleanedButton = await screen.findByRole('button', { name: /mark cleaned/i });
     await user.click(markCleanedButton);
@@ -527,7 +530,12 @@ describe('App', () => {
 
     await waitFor(() => expect(screen.getByRole('link', { name: 'Units' })).toBeInTheDocument());
     await userEvent.setup().click(screen.getByRole('link', { name: 'Units' }));
-    await waitFor(() => expect(screen.getByText('Cleaning')).toBeInTheDocument());
+    // The grid tile dropped its own status word in review (2026-11-26,
+    // caught restoring the Booking ID the client had separately
+    // required) — colour is now the only on-tile status signal, so
+    // this asserts the tile's own className rather than status text.
+    const tile = (await screen.findByText('R03')).closest('button')!;
+    await waitFor(() => expect(tile.className).toContain('bg-info-50'));
 
     await waitFor(() => expect(capturedRealtimeHandlers).not.toBeNull());
 
@@ -549,8 +557,8 @@ describe('App', () => {
       });
     });
 
-    await waitFor(() => expect(screen.getByText('Cleaned')).toBeInTheDocument());
-    expect(screen.queryByText('Cleaning')).not.toBeInTheDocument();
+    await waitFor(() => expect(tile.className).toContain('bg-success-50/60'));
+    expect(tile.className).not.toContain('bg-info-50');
     expect(screen.getByRole('img', { name: /note: finished early/i })).toBeInTheDocument();
 
     // A stale/out-of-order broadcast (lower version than what's already
@@ -567,7 +575,7 @@ describe('App', () => {
         note: null,
       });
     });
-    expect(screen.getByText('Cleaned')).toBeInTheDocument();
+    expect(tile.className).toContain('bg-success-50/60');
   });
 
   it('refreshes the open drawer\'s Timeline list live when a realtime broadcast changes this unit — real bug, reported live 2026-08-23', async () => {

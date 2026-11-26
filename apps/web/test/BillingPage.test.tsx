@@ -217,13 +217,19 @@ describe('BillingPage', () => {
       if (url.includes('/bookings/booking_1/rate-plans/price')) {
         const params = new URL(url, 'http://localhost').searchParams;
         if (params.get('chargeType') === 'DAY_TOUR') {
-          return jsonResponse(200, { unitPrice: 1200, qty: 1, amount: 1200, extraPerson: null, warning: null });
+          return jsonResponse(200, {
+            unitPrice: 1200,
+            qty: 1,
+            amount: 1200,
+            extraPerson: { qty: 2, unitPrice: 299.99, amount: 599.98, description: 'Extra person × 2 guests — Couple B (R01)' },
+            warning: null,
+          });
         }
         return jsonResponse(200, {
           unitPrice: 1100,
           qty: 2,
           amount: 2200,
-          extraPerson: { qty: 2, unitPrice: 899.97, amount: 1799.94, description: 'Extra person × 2 — Couple B (R01)' },
+          extraPerson: { qty: 4, unitPrice: 299.99, amount: 1199.96, description: 'Extra person × 2 guests × 2 nights — Couple B (R01)' },
           warning: null,
         });
       }
@@ -255,11 +261,13 @@ describe('BillingPage', () => {
     await user.tab();
     await waitFor(() => expect(lastPaxPatchBody).toEqual({ pax: 4 }));
 
-    // Switch to Day tour — the extra-person line and its own fields
-    // disappear, since extra-person billing only applies overnight.
+    // Switch to Day tour — extra-person billing applies there too now
+    // (client decision, 2026-11-26), charged once rather than per
+    // night; the guest-count field stays visible, and the preview
+    // updates to the day-tour mock's own extra-person line.
     await user.selectOptions(screen.getByLabelText('Overnight / Day tour'), 'DAY_TOUR');
-    await waitFor(() => expect(screen.queryByText(/Extra person × 2/)).not.toBeInTheDocument());
-    expect(screen.queryByLabelText('Guests (for extra-person billing)')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/Extra person × 2 guests — Couple B/)).toBeInTheDocument());
+    expect(screen.getByLabelText('Guests (for extra-person billing)')).toBeInTheDocument();
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeEnabled());
     await user.click(screen.getByRole('button', { name: 'Charge room to folio' }));
@@ -309,6 +317,50 @@ describe('BillingPage', () => {
 
     await waitFor(() => expect(screen.getByText(/2 guests over capacity weren't billed/)).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeEnabled();
+  });
+
+  // Flagged in decision 44 as a shared bug with CashierPage's own
+  // "no rooms Ready" picker, fixed here (2026-11-26): both the Move-to
+  // and Assign-another-room pickers used to render an unexplained empty
+  // "Select…" with every room Dirty, read as broken rather than correct.
+  it("explains plainly when no rooms are Ready, in both Move-to and Assign-another-room pickers", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+      if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
+      if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
+        return jsonResponse(200, { folioCharges: [] });
+      }
+      if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
+      if (url.includes('/bookings/booking_1/rate-plans/price')) {
+        return jsonResponse(200, { unitPrice: 1100, qty: 2, amount: 2200, extraPerson: null, warning: null });
+      }
+      if (url.includes('/bookings/booking_1/rate-plans')) {
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard' }], suggestedRatePlanId: 'plan_1' });
+      }
+      if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
+        return jsonResponse(200, emptyPreview);
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    window.history.pushState({}, '', '/billing/booking_1');
+
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Bill guest' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getAllByText('Roel Villagomez').length).toBeGreaterThan(0));
+    await user.click(screen.getByRole('button', { name: 'Manage rooms' }));
+
+    // Assign-another-room's own empty state, always visible on this panel.
+    expect(screen.getAllByText(/No rooms are currently Ready/).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('link', { name: 'Units' })[0]).toHaveAttribute('href', '/units');
+
+    // Move-to's own, only once "Move" is opened for a room.
+    await user.click(screen.getByRole('button', { name: 'Move' }));
+    expect(screen.getAllByText(/No rooms are currently Ready/).length).toBe(2);
   });
 
   // Bug caught in review, 2026-11-06 (spec.md §13 decision 16): a 422

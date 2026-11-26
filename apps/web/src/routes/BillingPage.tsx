@@ -19,7 +19,7 @@ import {
   type ReceiptDeductionTypeKey,
 } from '@lwwbr/shared';
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
@@ -1701,25 +1701,26 @@ export function BillingPage() {
                                       />
                                     </Field>
                                   )}
-                                  {/* Spec.md §13 decision 38: per-room guest
-                                      count — only meaningful for an overnight
-                                      stay, since extra-person billing is
-                                      scoped to that branch only. Saved on
-                                      blur, not on every keystroke. */}
-                                  {chargeType === 'OVERNIGHT' && (
-                                    <Field label="Guests (for extra-person billing)">
-                                      <input
-                                        type="number"
-                                        min={1}
-                                        className={INPUT_CLASSES}
-                                        defaultValue={bu.pax ?? ''}
-                                        onBlur={(e) => {
-                                          const value = e.target.value.trim();
-                                          void setRoomPax(bu.id, value ? Number(value) : null);
-                                        }}
-                                      />
-                                    </Field>
-                                  )}
+                                  {/* Spec.md §13 decision 38, extended by
+                                      client decision 2026-11-26: a day
+                                      tour bills extra persons too (once,
+                                      not per night — a day-tour cottage
+                                      is exactly where a group goes over
+                                      capacity), so this is no longer
+                                      Overnight-only. Saved on blur, not
+                                      on every keystroke. */}
+                                  <Field label="Guests (for extra-person billing)">
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      className={INPUT_CLASSES}
+                                      defaultValue={bu.pax ?? ''}
+                                      onBlur={(e) => {
+                                        const value = e.target.value.trim();
+                                        void setRoomPax(bu.id, value ? Number(value) : null);
+                                      }}
+                                    />
+                                  </Field>
                                   {/* Relabeled 2026-11-06 (item 4's fix): the
                                       client read "Add room" (which only assigns a
                                       unit, addUnitToBooking below) as the way to
@@ -1801,6 +1802,16 @@ export function BillingPage() {
                                   </option>
                                 ))}
                               </select>
+                              {/* Flagged in decision 44, fixed here: shares
+                                  CashierPage's own "no rooms Ready" empty-
+                                  state bug — an unexplained empty "Select…"
+                                  read as broken rather than correct. */}
+                              {readyUnits.length === 0 && (
+                                <p className="mt-1 text-xs text-ink-secondary">
+                                  No rooms are currently Ready. A room must be marked Ready before it can
+                                  be assigned — see <Link to="/units" className="font-medium text-brand-600 hover:underline">Units</Link>.
+                                </p>
+                              )}
                             </Field>
                             <Button type="button" onClick={() => void handleMoveUnit(bu.unitId)} disabled={roomActionBusy || !moveToUnitId}>
                               Confirm move
@@ -1846,6 +1857,12 @@ export function BillingPage() {
                         </option>
                       ))}
                     </select>
+                    {readyUnits.length === 0 && (
+                      <p className="mt-1 text-xs text-ink-secondary">
+                        No rooms are currently Ready. A room must be marked Ready before it can be
+                        assigned — see <Link to="/units" className="font-medium text-brand-600 hover:underline">Units</Link>.
+                      </p>
+                    )}
                   </Field>
                   {/* Relabeled 2026-11-06 (item 4's fix): this only assigns a
                       unit (addUnitToBooking) — it never bills anything. The

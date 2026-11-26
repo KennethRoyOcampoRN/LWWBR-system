@@ -592,9 +592,14 @@ describe('Folio charges', () => {
       expect(created).toHaveLength(2);
       const extraLine = created[1]!;
       expect(extraLine.parentChargeId).toBe('charge_1');
-      expect(extraLine.qty).toBe(2); // 4 guests - 2 capacity = 2 extra
-      expect(extraLine.unitPrice).toBe(899.97); // 299.99 × 3 nights
-      expect(extraLine.description).toBe('Extra person × 2 — Family Room (R01)');
+      // Caught in review, 2026-11-26: qty is the real guest-nights count
+      // (2 extra guests × 3 nights = 6), unitPrice is the plan's own
+      // extraPersonRate unmodified — not a derived number matching no
+      // rate in any plan. Same total (1799.94) either way.
+      expect(extraLine.qty).toBe(6);
+      expect(extraLine.unitPrice).toBe(299.99);
+      expect(extraLine.amount).toBe(1799.94);
+      expect(extraLine.description).toBe('Extra person × 2 guests × 3 nights — Family Room (R01)');
       expect(extraLine.sourceId).toBe('bu_1');
       expect(extraLine.source).toBe('ROOM');
     });
@@ -681,8 +686,78 @@ describe('Folio charges', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.amount).toBe(4500);
-      expect(res.body.extraPerson).toEqual({ qty: 2, unitPrice: 899.97, description: 'Extra person × 2 — Family Room (R01)', amount: 1799.94 });
+      expect(res.body.extraPerson).toEqual({
+        qty: 6,
+        unitPrice: 299.99,
+        description: 'Extra person × 2 guests × 3 nights — Family Room (R01)',
+        amount: 1799.94,
+      });
       expect(mockPrisma.folioCharge.create).not.toHaveBeenCalled();
+    });
+
+    // Client decision, 2026-11-26: day tours get extra-person billing
+    // too — raised in review as a real gap (a day-tour cottage is
+    // exactly where a beach resort gets a large group into a small-
+    // capacity unit) rather than quietly built one way or the other.
+    // Per head over capacity, charged *once* — not per night, since a
+    // day tour has no night count to multiply by — at the plan's
+    // existing extraPersonRate (no separate day-tour rate).
+    it('bills extra persons on a day tour per head, charged once — not per night', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+      mockPrisma.booking.findFirst.mockResolvedValue(booking);
+      // 8 guests in a 6-capacity cottage, day tour, ₱299.99/extra person.
+      mockPrisma.bookingUnit.findFirst.mockResolvedValue(
+        bookingUnitFixture({ pax: 8, unit: { id: 'unit_1', code: 'C01', unitType: roomType({ defaultCapacity: 6, name: 'Day Tour Cottage' }) } }),
+      );
+      mockPrisma.ratePlanRate.findUnique.mockResolvedValue({ rate: 1500, dayTourRate: 2500, extraPersonRate: 299.99 });
+      let created: Record<string, unknown>[] = [];
+      mockPrisma.folioCharge.create.mockImplementation(({ data }: { data: Record<string, unknown> }) => {
+        const row = { id: `charge_${created.length + 1}`, ...data };
+        created.push(row);
+        return Promise.resolve(row);
+      });
+
+      const res = await request(createApp())
+        .post('/api/v1/bookings/booking_1/folio-charges')
+        .set('Cookie', authCookie())
+        .send({ source: 'ROOM', sourceId: 'bu_1', ratePlanId: 'plan_1', chargeType: 'DAY_TOUR' });
+
+      expect(res.status).toBe(201);
+      expect(res.body.folioCharge.unitPrice).toBe(2500);
+      expect(res.body.folioCharge.warning).toBeNull();
+      expect(created).toHaveLength(2);
+      const extraLine = created[1]!;
+      expect(extraLine.parentChargeId).toBe('charge_1');
+      // 8 guests - 6 capacity = 2 extra, charged once (qty 2, not ×
+      // nights — a day tour has no night count).
+      expect(extraLine.qty).toBe(2);
+      expect(extraLine.unitPrice).toBe(299.99);
+      expect(extraLine.amount).toBe(599.98);
+      expect(extraLine.description).toBe('Extra person × 2 guests — Day Tour Cottage (C01)');
+    });
+
+    it('still bills the day tour at its flat admission and warns by name when over capacity but the plan has no extraPersonRate', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+      mockPrisma.booking.findFirst.mockResolvedValue(booking);
+      mockPrisma.bookingUnit.findFirst.mockResolvedValue(
+        bookingUnitFixture({ pax: 8, unit: { id: 'unit_1', code: 'C01', unitType: roomType({ defaultCapacity: 6, name: 'Day Tour Cottage' }) } }),
+      );
+      mockPrisma.ratePlanRate.findUnique.mockResolvedValue({ rate: 1500, dayTourRate: 2500, extraPersonRate: null });
+      mockPrisma.folioCharge.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+        Promise.resolve({ id: 'charge_1', ...data }),
+      );
+
+      const res = await request(createApp())
+        .post('/api/v1/bookings/booking_1/folio-charges')
+        .set('Cookie', authCookie())
+        .send({ source: 'ROOM', sourceId: 'bu_1', ratePlanId: 'plan_1', chargeType: 'DAY_TOUR' });
+
+      expect(res.status).toBe(201);
+      expect(res.body.folioCharge.amount).toBe(2500);
+      expect(res.body.folioCharge.warning).toBe(
+        "2 guests over capacity weren't billed — no extra-person rate set for Day Tour Cottage under Standard",
+      );
+      expect(mockPrisma.folioCharge.create).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -690,6 +765,7 @@ describe('Folio charges', () => {
     it('deleting the room charge also deletes its paired, never-receipted extra-person line', async () => {
       mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
       mockPrisma.folioCharge.findFirst.mockResolvedValue({ id: 'charge_1', deletedAt: null, parentChargeId: null });
+      mockPrisma.folioCharge.findMany.mockResolvedValue([{ id: 'charge_2' }]);
       mockPrisma.receiptLine.findFirst.mockResolvedValue(null);
       mockPrisma.folioCharge.updateMany.mockResolvedValue({ count: 1 });
 
@@ -697,8 +773,12 @@ describe('Folio charges', () => {
 
       expect(res.status).toBe(204);
       expect(mockPrisma.folioCharge.update).toHaveBeenCalledWith({ where: { id: 'charge_1' }, data: { deletedAt: expect.any(Date) } });
-      expect(mockPrisma.folioCharge.updateMany).toHaveBeenCalledWith({
+      expect(mockPrisma.folioCharge.findMany).toHaveBeenCalledWith({
         where: { parentChargeId: 'charge_1', deletedAt: null },
+        select: { id: true },
+      });
+      expect(mockPrisma.folioCharge.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['charge_2'] } },
         data: { deletedAt: expect.any(Date) },
       });
     });
@@ -712,6 +792,34 @@ describe('Folio charges', () => {
 
       expect(res.status).toBe(204);
       expect(mockPrisma.folioCharge.update).toHaveBeenCalledWith({ where: { id: 'charge_2' }, data: { deletedAt: expect.any(Date) } });
+      expect(mockPrisma.folioCharge.findMany).not.toHaveBeenCalled();
+      expect(mockPrisma.folioCharge.updateMany).not.toHaveBeenCalled();
+    });
+
+    // Caught in review, 2026-11-26: the two charges are normally posted
+    // (and therefore normally receipted) together, so this is a defensive
+    // guard against a case that shouldn't normally arise — but "normally"
+    // isn't a real guarantee, and the whole point of the parent's own
+    // receipted-check is that a receipted charge is immutable. The
+    // child must be checked too, not assumed safe because the parent
+    // wasn't receipted.
+    it("refuses to revert a room charge whose paired extra-person line is already receipted, even though the room charge itself isn't", async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+      mockPrisma.folioCharge.findFirst.mockResolvedValue({ id: 'charge_1', deletedAt: null, parentChargeId: null });
+      mockPrisma.folioCharge.findMany.mockResolvedValue([{ id: 'charge_2' }]);
+      // First call (the parent, charge_1) finds nothing; second call
+      // (the child, charge_2) finds a receipt line — the child is
+      // already on an issued receipt.
+      mockPrisma.receiptLine.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 'rl_1', sourceChargeId: 'charge_2' });
+
+      const res = await request(createApp()).delete('/api/v1/folio-charges/charge_1').set('Cookie', authCookie());
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('ALREADY_RECEIPTED');
+      expect(res.body.error.message).toContain('charge_2');
+      expect(mockPrisma.folioCharge.update).not.toHaveBeenCalled();
       expect(mockPrisma.folioCharge.updateMany).not.toHaveBeenCalled();
     });
   });

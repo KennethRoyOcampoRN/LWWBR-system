@@ -1,4 +1,5 @@
 import { TZDate } from '@date-fns/tz';
+import { Prisma } from '@prisma/client';
 import {
   BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY,
   canOverrideAutomaticTransition,
@@ -440,7 +441,24 @@ export async function updateUnit(id: string, input: UpdateUnitInput) {
       );
     }
   }
-  return prisma.unit.update({ where: { id }, data: input });
+  // Caught in review, 2026-11-26: the conflict check above is read-then-
+  // write with no transaction — at 16 units the race is theoretical, but
+  // its real job is turning a raw unique-constraint violation into a
+  // readable 409, and that job isn't done if the write itself can still
+  // surface one (a concurrent rename landing between the check and this
+  // write). Caught here as a fallback with the same generic message —
+  // deliberately generic, since by this point the request-time read
+  // already said which row it conflicted with and a second read here to
+  // re-derive "which code, which row" would reintroduce the exact race
+  // this is guarding against.
+  try {
+    return await prisma.unit.update({ where: { id }, data: input });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      throw new ApiError(409, 'UNIT_CODE_TAKEN', `Unit code "${input.code}" is already in use`);
+    }
+    throw err;
+  }
 }
 
 // Spec.md §13 decision 36 (2026-11-19), reversing the 2026-08-25 design
