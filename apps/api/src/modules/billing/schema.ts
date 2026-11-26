@@ -1,4 +1,11 @@
-import { FOLIO_CHARGE_SOURCE_KEYS, PAYMENT_KIND_KEYS, PAYMENT_METHOD_KEYS, PAYMENT_STATUS_KEYS, RECEIPT_DEDUCTION_TYPE_KEYS } from '@lwwbr/shared';
+import {
+  CHARGE_TYPE_KEYS,
+  FOLIO_CHARGE_SOURCE_KEYS,
+  PAYMENT_KIND_KEYS,
+  PAYMENT_METHOD_KEYS,
+  PAYMENT_STATUS_KEYS,
+  RECEIPT_DEDUCTION_TYPE_KEYS,
+} from '@lwwbr/shared';
 import { z } from 'zod';
 
 // Build plan stage 3 (spec.md §13 decision 13, 2026-11-04): folio
@@ -62,6 +69,16 @@ export const postFolioChargeSchema = z
     // bypass shape as issueReceipt's confirmDuplicateBillingNumber, never
     // defaulted true by this schema.
     confirmRatePlanMismatch: z.boolean().default(false),
+    // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): ROOM-only,
+    // same shape as ratePlanId — identified explicitly by the cashier,
+    // never inferred from identical check-in/check-out dates. Optional,
+    // defaulting to OVERNIGHT in priceRoomCharge so nothing existing
+    // breaks.
+    chargeType: z.enum(CHARGE_TYPE_KEYS).optional(),
+  })
+  .refine((data) => data.source === 'ROOM' || data.chargeType === undefined, {
+    message: 'chargeType only applies to ROOM charges.',
+    path: ['chargeType'],
   })
   .refine((data) => data.source !== 'ROOM' || data.unitPrice === undefined, {
     message: "Room charges are priced automatically from the unit type's rate — do not submit unitPrice.",
@@ -114,6 +131,10 @@ export const previewRoomChargeQuerySchema = z.object({
   bookingUnitId: z.string().min(1),
   ratePlanId: z.string().min(1),
   checkOutDate: z.string().date().optional(),
+  // Spec.md §13 decision 38: previews the exact charge a real post would
+  // create, day-tour pricing included — defaults to OVERNIGHT, same as
+  // postFolioChargeSchema's own chargeType.
+  chargeType: z.enum(CHARGE_TYPE_KEYS).optional(),
 });
 export type PreviewRoomChargeQuery = z.infer<typeof previewRoomChargeQuerySchema>;
 

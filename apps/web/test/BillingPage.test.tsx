@@ -189,6 +189,128 @@ describe('BillingPage', () => {
     expect(screen.getByText('Running Balance')).toBeInTheDocument();
   });
 
+  // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): day-tour
+  // pricing and the extra-person line, both wired end to end through
+  // the Manage Rooms screen.
+  it('charges a day tour when selected, and shows the extra-person line and warning from the price preview before posting', async () => {
+    const user = userEvent.setup();
+    let lastFolioChargeBody: Record<string, unknown> | null = null;
+    let lastPaxPatchBody: Record<string, unknown> | null = null;
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+      if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
+      if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
+        return jsonResponse(200, { folioCharges: [] });
+      }
+      if (url.endsWith('/bookings/booking_1/folio-charges') && init?.method === 'POST') {
+        lastFolioChargeBody = JSON.parse(init.body as string);
+        return jsonResponse(201, { folioCharge: { id: 'charge_1', ...lastFolioChargeBody, description: 'Couple B (R01) — Day tour' } });
+      }
+      if (url.endsWith('/bookings/booking_1/units/bu_1/pax') && init?.method === 'PATCH') {
+        lastPaxPatchBody = JSON.parse(init.body as string);
+        return jsonResponse(200, { bookingUnit: { id: 'bu_1', ...lastPaxPatchBody } });
+      }
+      if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
+      if (url.includes('/bookings/booking_1/rate-plans/price')) {
+        const params = new URL(url, 'http://localhost').searchParams;
+        if (params.get('chargeType') === 'DAY_TOUR') {
+          return jsonResponse(200, { unitPrice: 1200, qty: 1, amount: 1200, extraPerson: null, warning: null });
+        }
+        return jsonResponse(200, {
+          unitPrice: 1100,
+          qty: 2,
+          amount: 2200,
+          extraPerson: { qty: 2, unitPrice: 899.97, amount: 1799.94, description: 'Extra person × 2 — Couple B (R01)' },
+          warning: null,
+        });
+      }
+      if (url.includes('/bookings/booking_1/rate-plans')) {
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard' }], suggestedRatePlanId: 'plan_1' });
+      }
+      if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
+        return jsonResponse(200, emptyPreview);
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    window.history.pushState({}, '', '/billing/booking_1');
+
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Bill guest' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getAllByText('Roel Villagomez').length).toBeGreaterThan(0));
+    await user.click(screen.getByRole('button', { name: 'Manage rooms' }));
+
+    // Default is Overnight — the extra-person preview from the mock
+    // above renders once the plan/preview resolve.
+    await waitFor(() => expect(screen.getByText(/Extra person × 2/)).toBeInTheDocument());
+
+    // Set the guest count — saved on blur, via the pax PATCH endpoint.
+    const guestsInput = screen.getByLabelText('Guests (for extra-person billing)');
+    await user.clear(guestsInput);
+    await user.type(guestsInput, '4');
+    await user.tab();
+    await waitFor(() => expect(lastPaxPatchBody).toEqual({ pax: 4 }));
+
+    // Switch to Day tour — the extra-person line and its own fields
+    // disappear, since extra-person billing only applies overnight.
+    await user.selectOptions(screen.getByLabelText('Overnight / Day tour'), 'DAY_TOUR');
+    await waitFor(() => expect(screen.queryByText(/Extra person × 2/)).not.toBeInTheDocument());
+    expect(screen.queryByLabelText('Guests (for extra-person billing)')).not.toBeInTheDocument();
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Charge room to folio' }));
+
+    await waitFor(() => expect(lastFolioChargeBody).toMatchObject({ source: 'ROOM', chargeType: 'DAY_TOUR' }));
+  });
+
+  // Spec.md §13 decision 38: "never block, never silent" — the warning
+  // renders as a plain note beside the room's own price preview, and
+  // never disables Charge room to folio.
+  it('shows the non-blocking over-capacity warning without disabling the charge button', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+      if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
+      if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
+        return jsonResponse(200, { folioCharges: [] });
+      }
+      if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
+      if (url.includes('/bookings/booking_1/rate-plans/price')) {
+        return jsonResponse(200, {
+          unitPrice: 1100,
+          qty: 2,
+          amount: 2200,
+          extraPerson: null,
+          warning: "2 guests over capacity weren't billed — no extra-person rate set for Couple B under Standard",
+        });
+      }
+      if (url.includes('/bookings/booking_1/rate-plans')) {
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard' }], suggestedRatePlanId: 'plan_1' });
+      }
+      if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
+        return jsonResponse(200, emptyPreview);
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    window.history.pushState({}, '', '/billing/booking_1');
+
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Bill guest' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getAllByText('Roel Villagomez').length).toBeGreaterThan(0));
+    await user.click(screen.getByRole('button', { name: 'Manage rooms' }));
+
+    await waitFor(() => expect(screen.getByText(/2 guests over capacity weren't billed/)).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeEnabled();
+  });
+
   // Bug caught in review, 2026-11-06 (spec.md §13 decision 16): a 422
   // from this action used to set chargeError, rendered in the Folio
   // section — but the trigger button lives in the Rooms section, which

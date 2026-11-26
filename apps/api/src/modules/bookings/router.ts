@@ -10,6 +10,7 @@ import {
   moveBookingUnitSchema,
   resolveConfirmedBookingSchema,
   searchBookingsQuerySchema,
+  setBookingUnitPaxSchema,
 } from './schema.js';
 import {
   addUnitToBooking,
@@ -22,6 +23,7 @@ import {
   moveBookingUnit,
   resolveConfirmedBooking,
   searchBookings,
+  setBookingUnitPax,
 } from './service.js';
 
 export const bookingsRouter = Router();
@@ -157,6 +159,21 @@ bookingsRouter.post(
     const body = addUnitToBookingSchema.parse(req.body);
     const booking = await addUnitToBooking(req.params.bookingId as string, body, req.authUser!);
     res.status(200).json({ booking });
+  }),
+);
+
+// Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): corrects a
+// room's own guest count after the fact. folio:charge-gated, not a
+// booking:* permission — the same actor already trusted to choose a
+// rate plan and confirm a rate-plan-mismatch override is the right one
+// to correct a count before charging.
+bookingsRouter.patch(
+  '/bookings/:bookingId/units/:bookingUnitId/pax',
+  requirePermission('folio:charge'),
+  asyncHandler(async (req, res) => {
+    const body = setBookingUnitPaxSchema.parse(req.body);
+    const bookingUnit = await setBookingUnitPax(req.params.bookingId as string, req.params.bookingUnitId as string, body.pax);
+    res.status(200).json({ bookingUnit });
   }),
 );
 

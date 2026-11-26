@@ -580,6 +580,25 @@ model BookingUnit {
   // because occupiedTo: null was still the right answer for every row
   // that existed so far.
   releasedAt   DateTime?
+  // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): a guest
+  // count for *this room's own stay*, same per-assignment granularity
+  // occupiedFrom/occupiedTo already use and for the identical reason
+  // (decision 16) — a multi-room booking has no way to attribute one
+  // whole-booking count to a specific room. `Booking.pax`/`childrenPax`
+  // are dead since the 2026-08-24 check-in redesign deliberately
+  // stopped collecting them; this does not resurrect them or read from
+  // them. Nullable, optional at both points a room is attached to a
+  // booking (walk-up check-in, pre-arrival creation) — a front desk
+  // that doesn't know yet, or doesn't need to care, types nothing, same
+  // "collect only what's asked for" posture as every other optional
+  // field added since that redesign. A null stays null forever for an
+  // existing row — there is no historical source to backfill it from
+  // (unlike decision 37's rate migration, where the old value genuinely
+  // existed on UnitType). Editable afterward via PATCH
+  // /bookings/:bookingId/units/:bookingUnitId/pax, gated folio:charge —
+  // the same actor already trusted to choose a rate plan is the right
+  // one to correct a guest count before charging.
+  pax          Int?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?
@@ -647,6 +666,18 @@ enum FolioChargeStatus {
   VOIDED
 }
 
+// Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): ROOM-only —
+// identified explicitly by the cashier when charging a room, never
+// inferred from identical check-in/check-out dates (the client's own
+// instruction: a silent date-based rule risks misclassifying a real
+// overnight stay as a day tour). Defaults to OVERNIGHT so nothing
+// existing breaks; `postFolioChargeSchema`'s own refinement rejects
+// this for any non-ROOM source, same shape as ratePlanId.
+enum ChargeType {
+  OVERNIGHT
+  DAY_TOUR
+}
+
 model FolioCharge {
   id          String            @id @default(cuid())
   bookingId   String
@@ -657,6 +688,21 @@ model FolioCharge {
   unitPrice   Decimal           @db.Decimal(12, 2)
   amount      Decimal           @db.Decimal(12, 2)
   status      FolioChargeStatus @default(POSTED)
+  chargeType  ChargeType        @default(OVERNIGHT)
+  // Spec.md §13 decision 38: set only on an extra-person line, pointing
+  // back at the room charge it was billed alongside — both share
+  // `source: 'ROOM'` and the same `sourceId` (the billed BookingUnit),
+  // so this self-relation is what actually tells the two apart, rather
+  // than parsing the extra-person line's own description text. Null on
+  // every ordinary charge, including the room line itself. Lets
+  // `deleteFolioCharge` cascade a room-charge revert onto its paired
+  // extra-person line while leaving the room charge untouched if the
+  // extra-person line alone is deleted — the client's own two stated
+  // behaviors — and lets `BillingPage.tsx`'s "already charged" lookup
+  // find the room's own charge (`parentChargeId: null`) without an
+  // extra-person line it now sits alongside being mistaken for a second
+  // room charge on the same assignment.
+  parentChargeId String?
   postedById  String
   postedAt    DateTime
   voidedById  String?
@@ -685,6 +731,8 @@ model FolioCharge {
   ratePlan     RatePlan?             @relation(fields: [ratePlanId], references: [id])
   receiptLines ReceiptLine[]
   overrides    FolioChargeOverride[]
+  parentCharge FolioCharge?          @relation("FolioChargeExtraPerson", fields: [parentChargeId], references: [id])
+  childCharges FolioCharge[]         @relation("FolioChargeExtraPerson")
 
   @@index([bookingId, status])
 }

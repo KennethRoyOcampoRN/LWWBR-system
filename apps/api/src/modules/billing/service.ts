@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import {
   BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY,
   PAYMENT_METHOD_LABELS,
+  type ChargeTypeKey,
   type PaymentMethodKey,
   type ReceiptDeductionTypeKey,
 } from '@lwwbr/shared';
@@ -180,18 +181,65 @@ function resolveManilaDate(dateStr: string): Date {
 // creation; a walk-up's just gets filled in lazily, at the moment
 // billing actually needs it, which is the only moment this app ever
 // learns it.
+interface PricedRoomCharge {
+  unitPrice: number;
+  qty: number;
+  description: string;
+  chargeType: ChargeTypeKey;
+  // Spec.md §13 decision 38: null unless this stay is over its room
+  // type's default capacity by a known amount with a plan-level rate to
+  // bill it at — itemized separately rather than folded into unitPrice
+  // above, so nightly-rate revenue and extra-person revenue stay
+  // distinguishable in any report that ever cares about the difference.
+  extraPerson: { unitPrice: number; qty: number; description: string } | null;
+  // Non-blocking, surfaced wherever the cashier is already looking
+  // (the price preview and the posted charge's own response) rather
+  // than silently charging less than the stay actually owes.
+  warning: string | null;
+}
+
 async function priceRoomCharge(
   bookingId: string,
   bookingUnitId: string,
   ratePlanId: string,
+  chargeType: ChargeTypeKey = 'OVERNIGHT',
   cashierCheckOutDate?: string,
-): Promise<{ unitPrice: number; qty: number; description: string }> {
+): Promise<PricedRoomCharge> {
   const bookingUnit = await prisma.bookingUnit.findFirst({
     where: { id: bookingUnitId, bookingId, deletedAt: null },
     include: { unit: { include: { unitType: true } }, booking: true },
   });
   if (!bookingUnit) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'sourceId must be an existing room assignment on this booking.');
+  }
+
+  const { rate, dayTourRate, extraPersonRate, ratePlanName } = await resolveRatePlanRate(ratePlanId, bookingUnit.unit.unitType.id);
+  // Spec.md §13 decision 29: the plan's own name appears on the
+  // description — and so on the printed receipt — whenever it isn't
+  // "Standard" (every room defaults to that plan, so naming it on an
+  // ordinary receipt would be noise, not information). A guest asking
+  // why a night costs ₱2,500 should see "Christmas rate," the client's
+  // own example.
+  const planSuffix = ratePlanName === 'Standard' ? '' : ` — ${ratePlanName}`;
+
+  // Spec.md §13 decision 38: day tour skips the whole night-count
+  // resolution below — there is no overnight span to resolve — and
+  // prices at one flat admission. A day tour's own missing-rate case is
+  // a true fail-loud, unlike a room's (which always has a known nightly
+  // rate to fall back to): "charging what you can" here is zero, which
+  // is not a safe partial amount, so this 422s rather than falling back
+  // to the nightly rate (which would overcharge the guest — the exact
+  // failure mode the client flagged and must never happen).
+  if (chargeType === 'DAY_TOUR') {
+    if (dayTourRate === null) {
+      throw new ApiError(
+        422,
+        'RATE_PLAN_DAYTOUR_RATE_MISSING',
+        `"${ratePlanName}" has no day-tour rate set for ${bookingUnit.unit.unitType.name} — set one in Rate Plans before charging a day tour under it.`,
+      );
+    }
+    const description = `${bookingUnit.unit.unitType.name} (${bookingUnit.unit.code}) — Day tour${planSuffix}`;
+    return { unitPrice: dayTourRate, qty: 1, description, chargeType: 'DAY_TOUR', extraPerson: null, warning: null };
   }
 
   const from = bookingUnit.occupiedFrom ?? bookingUnit.booking.arrivalDate;
@@ -217,17 +265,36 @@ async function priceRoomCharge(
     await prisma.bookingUnit.update({ where: { id: bookingUnit.id }, data: { occupiedFrom: from, occupiedTo: to } });
   }
 
-  const { rate, ratePlanName } = await resolveRatePlanRate(ratePlanId, bookingUnit.unit.unitType.id);
-  // Spec.md §13 decision 29: the plan's own name appears on the
-  // description — and so on the printed receipt — whenever it isn't
-  // "Standard" (every room defaults to that plan, so naming it on an
-  // ordinary receipt would be noise, not information). A guest asking
-  // why a night costs ₱2,500 should see "Christmas rate," the client's
-  // own example.
-  const planSuffix = ratePlanName === 'Standard' ? '' : ` — ${ratePlanName}`;
   const description = `${bookingUnit.unit.unitType.name} (${bookingUnit.unit.code})${planSuffix}`;
 
-  return { unitPrice: rate, qty: nights, description };
+  // Spec.md §13 decision 38: per head, per night, above the room type's
+  // default capacity — a 4-guest stay in a 2-capacity room at
+  // ₱1,500/night with a ₱299.99 extra-person rate bills
+  // 1500 + (2 × 299.99) per night. `pax` null and a missing
+  // extraPersonRate get the identical non-blocking treatment — the room
+  // still bills at its normal amount, and the cashier is told exactly
+  // why extra-person billing didn't happen, naming how many guests (or
+  // that the count isn't on file) rather than staying quiet about it.
+  let extraPerson: PricedRoomCharge['extraPerson'] = null;
+  let warning: string | null = null;
+  if (bookingUnit.pax == null) {
+    warning = "Guest count for this room isn't on file — extra-person billing wasn't checked.";
+  } else {
+    const extraPersons = Math.max(0, bookingUnit.pax - bookingUnit.unit.unitType.defaultCapacity);
+    if (extraPersons > 0) {
+      if (extraPersonRate !== null) {
+        extraPerson = {
+          qty: extraPersons,
+          unitPrice: roundMoney(extraPersonRate * nights),
+          description: `Extra person × ${extraPersons} — ${bookingUnit.unit.unitType.name} (${bookingUnit.unit.code})`,
+        };
+      } else {
+        warning = `${extraPersons} guest${extraPersons === 1 ? '' : 's'} over capacity weren't billed — no extra-person rate set for ${bookingUnit.unit.unitType.name} under ${ratePlanName}`;
+      }
+    }
+  }
+
+  return { unitPrice: rate, qty: nights, description, chargeType: 'OVERNIGHT', extraPerson, warning };
 }
 
 // Spec.md §13 decision 31 (2026-11-16): the Rooms-section rate-
@@ -245,10 +312,17 @@ export async function previewRoomCharge(
   bookingId: string,
   bookingUnitId: string,
   ratePlanId: string,
+  chargeType: ChargeTypeKey = 'OVERNIGHT',
   cashierCheckOutDate?: string,
 ) {
-  const priced = await priceRoomCharge(bookingId, bookingUnitId, ratePlanId, cashierCheckOutDate);
-  return { ...priced, amount: roundMoney(priced.qty * priced.unitPrice) };
+  const priced = await priceRoomCharge(bookingId, bookingUnitId, ratePlanId, chargeType, cashierCheckOutDate);
+  return {
+    ...priced,
+    amount: roundMoney(priced.qty * priced.unitPrice),
+    extraPerson: priced.extraPerson
+      ? { ...priced.extraPerson, amount: roundMoney(priced.extraPerson.qty * priced.extraPerson.unitPrice) }
+      : null,
+  };
 }
 
 // Spec.md §13 decision 29 (2026-11-15): backs the cashier-facing picker
@@ -304,6 +378,9 @@ export async function postFolioCharge(bookingId: string, input: PostFolioChargeI
   let unitPrice: number;
   let description: string;
   let ratePlanId: string | null;
+  let chargeType: ChargeTypeKey = 'OVERNIGHT';
+  let extraPerson: PricedRoomCharge['extraPerson'] = null;
+  let warning: string | null = null;
   if (input.source === 'ROOM') {
     // input.sourceId/ratePlanId's presence is already guaranteed by the
     // schema's own refinements; these checks exist only because those
@@ -337,11 +414,14 @@ export async function postFolioCharge(bookingId: string, input: PostFolioChargeI
         );
       }
     }
-    const priced = await priceRoomCharge(bookingId, input.sourceId, input.ratePlanId, input.checkOutDate);
+    const priced = await priceRoomCharge(bookingId, input.sourceId, input.ratePlanId, input.chargeType, input.checkOutDate);
     qty = priced.qty;
     unitPrice = priced.unitPrice;
     description = priced.description;
     ratePlanId = input.ratePlanId;
+    chargeType = priced.chargeType;
+    extraPerson = priced.extraPerson;
+    warning = priced.warning;
   } else {
     if (input.unitPrice === undefined) {
       throw new ApiError(422, 'VALIDATION_ERROR', 'unitPrice is required.');
@@ -355,21 +435,50 @@ export async function postFolioCharge(bookingId: string, input: PostFolioChargeI
     ratePlanId = null;
   }
 
-  const charge = await prisma.folioCharge.create({
-    data: {
-      bookingId,
-      source: input.source,
-      sourceId: input.sourceId,
-      description,
-      qty,
-      unitPrice,
-      ratePlanId,
-      amount: roundMoney(qty * unitPrice),
-      postedById: actor.id,
-      postedAt: new Date(),
-    },
+  // Spec.md §13 decision 38: the extra-person line, when there is one,
+  // is created in the same transaction as the room charge it's paired
+  // with — the two must exist together or not at all, never one without
+  // the other (a crash between them would otherwise leave an
+  // unexplained orphan room charge with a guest count over capacity and
+  // nothing billed for it, indistinguishable from the "rate missing"
+  // warning case it's supposed to be paired with).
+  const charge = await prisma.$transaction(async (tx) => {
+    const roomCharge = await tx.folioCharge.create({
+      data: {
+        bookingId,
+        source: input.source,
+        sourceId: input.sourceId,
+        description,
+        qty,
+        unitPrice,
+        ratePlanId,
+        chargeType,
+        amount: roundMoney(qty * unitPrice),
+        postedById: actor.id,
+        postedAt: new Date(),
+      },
+    });
+    if (extraPerson) {
+      await tx.folioCharge.create({
+        data: {
+          bookingId,
+          source: input.source,
+          sourceId: input.sourceId,
+          parentChargeId: roomCharge.id,
+          description: extraPerson.description,
+          qty: extraPerson.qty,
+          unitPrice: extraPerson.unitPrice,
+          ratePlanId,
+          chargeType,
+          amount: roundMoney(extraPerson.qty * extraPerson.unitPrice),
+          postedById: actor.id,
+          postedAt: new Date(),
+        },
+      });
+    }
+    return roomCharge;
   });
-  return folioChargeToJson(charge);
+  return { ...folioChargeToJson(charge), warning };
 }
 
 // True once some non-voided Receipt's own ReceiptLine references this
@@ -403,6 +512,13 @@ async function isReferencedByAnIssuedReceipt(chargeId: string): Promise<boolean>
 // (voidReceipt below), which releases every one of its charges back
 // to "current," unreceipted, and therefore deletable by this same
 // function — no separate charge-level undo is needed once that's done.
+// Spec.md §13 decision 38: reverting a room charge cascades to its
+// paired extra-person line (the two were posted together as one
+// decision, so a reverted room charge leaving a dangling, now-
+// unexplained extra-person charge behind would be worse than deleting
+// neither); deleting just the extra-person line — `existing.
+// parentChargeId` already set — leaves the room charge alone, the
+// default behavior below with no extra code needed for that direction.
 export async function deleteFolioCharge(id: string, _actor: BillingActor) {
   const existing = await prisma.folioCharge.findFirst({ where: { id, deletedAt: null } });
   if (!existing) {
@@ -415,7 +531,13 @@ export async function deleteFolioCharge(id: string, _actor: BillingActor) {
       'This charge is already on an issued receipt — void that receipt instead of deleting the charge.',
     );
   }
-  await prisma.folioCharge.update({ where: { id }, data: { deletedAt: new Date() } });
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    await tx.folioCharge.update({ where: { id }, data: { deletedAt: now } });
+    if (existing.parentChargeId === null) {
+      await tx.folioCharge.updateMany({ where: { parentChargeId: id, deletedAt: null }, data: { deletedAt: now } });
+    }
+  });
   return { id };
 }
 

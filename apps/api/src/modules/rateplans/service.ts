@@ -155,7 +155,17 @@ export async function deleteRatePlanRate(ratePlanId: string, unitTypeId: string,
 // one room type it's missing 422s exactly the way any other plan's gap
 // would. This is what billing/service.ts's priceRoomCharge calls to
 // turn a cashier's chosen ratePlanId into an actual number.
-export async function resolveRatePlanRate(ratePlanId: string, unitTypeId: string): Promise<{ rate: number; ratePlanName: string }> {
+// Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): dayTourRate/
+// extraPersonRate returned alongside rate — one resolved call, not a
+// second query, now that priceRoomCharge needs all three. Both stay
+// nullable: a plan can have a nightly rate with no day-tour or
+// extra-person rate set yet for a given room type, which is a real,
+// expected gap (see priceRoomCharge's own handling of each), not an
+// error at this layer the way a missing nightly rate already is.
+export async function resolveRatePlanRate(
+  ratePlanId: string,
+  unitTypeId: string,
+): Promise<{ rate: number; dayTourRate: number | null; extraPersonRate: number | null; ratePlanName: string }> {
   const plan = await prisma.ratePlan.findFirst({ where: { id: ratePlanId, deletedAt: null } });
   if (!plan || !plan.isActive) {
     throw new ApiError(
@@ -172,7 +182,16 @@ export async function resolveRatePlanRate(ratePlanId: string, unitTypeId: string
       `"${plan.name}" has no rate set for this room type yet — set one in Rate Plans before charging a room under it.`,
     );
   }
-  return { rate: Number(rate.rate), ratePlanName: plan.name };
+  return {
+    rate: Number(rate.rate),
+    // `?? null`, not a strict null check: real Prisma rows always carry
+    // both columns (null or a value), but a test mock that only sets
+    // `{ rate }` leaves these `undefined` — treated the same as `null`
+    // here rather than producing `Number(undefined)` (NaN).
+    dayTourRate: rate.dayTourRate == null ? null : Number(rate.dayTourRate),
+    extraPersonRate: rate.extraPersonRate == null ? null : Number(rate.extraPersonRate),
+    ratePlanName: plan.name,
+  };
 }
 
 // Spec.md §13 decision 29: "remembered" half of the per-booking rate

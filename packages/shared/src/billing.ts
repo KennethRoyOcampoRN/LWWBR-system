@@ -19,6 +19,16 @@ export const FOLIO_CHARGE_SOURCE_LABELS: Record<FolioChargeSourceKey, string> = 
 export const FOLIO_CHARGE_STATUS_KEYS = ['POSTED', 'VOIDED'] as const;
 export type FolioChargeStatusKey = (typeof FOLIO_CHARGE_STATUS_KEYS)[number];
 
+// Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): ROOM-only —
+// identified explicitly by the cashier, never inferred from identical
+// check-in/check-out dates. Defaults to OVERNIGHT.
+export const CHARGE_TYPE_KEYS = ['OVERNIGHT', 'DAY_TOUR'] as const;
+export type ChargeTypeKey = (typeof CHARGE_TYPE_KEYS)[number];
+export const CHARGE_TYPE_LABELS: Record<ChargeTypeKey, string> = {
+  OVERNIGHT: 'Overnight',
+  DAY_TOUR: 'Day tour',
+};
+
 export const PAYMENT_METHOD_KEYS = ['GCASH', 'BANK', 'CASH', 'CARD', 'OTHER'] as const;
 export type PaymentMethodKey = (typeof PAYMENT_METHOD_KEYS)[number];
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethodKey, string> = {

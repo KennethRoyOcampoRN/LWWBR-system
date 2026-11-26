@@ -28,7 +28,15 @@ export const checkInBookingSchema = z.object({
   // groups rooms back together by this string.
   externalBookingId: z.string().trim().min(1).max(200),
   checkInDate: z.string().date(),
-  units: z.array(z.object({ unitId: z.string().min(1) })).min(1).max(10),
+  // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): optional,
+  // per room — a walk-up booking can assign several rooms in one
+  // submission, and a guest count is a fact about one room's own stay
+  // (BookingUnit.pax), not the booking as a whole. Not required: a
+  // front desk that doesn't know yet, or doesn't need to care for a
+  // stay within capacity, types nothing — same "collect only what's
+  // asked for" posture as every other optional field added since the
+  // 2026-08-24 redesign.
+  units: z.array(z.object({ unitId: z.string().min(1), pax: z.number().int().positive().optional() })).min(1).max(10),
   // Spec §7.5: "A unit that simply isn't READY yet at check-in raises a
   // warning the front desk acknowledges rather than a hard block — real
   // check-ins happen while the room is still being finished." First
@@ -124,8 +132,24 @@ export const createPreArrivalBookingSchema = z.object({
   checkOutDate: z.string().date(),
   unitId: z.string().min(1),
   notes: z.string().trim().max(2000).optional(),
+  // Spec.md §13 decision 38: one room per call already (unlike
+  // checkInBookingSchema's own units array), so a single optional count.
+  pax: z.number().int().positive().optional(),
 });
 export type CreatePreArrivalBookingInput = z.infer<typeof createPreArrivalBookingSchema>;
+
+// Spec.md §13 decision 38: editable afterward by whoever already
+// controls billing inputs — the same actor trusted to choose a rate
+// plan and confirm a mismatch override is the right one to correct a
+// guest count before charging, not a separate admin permission.
+// Nullable, not just optional: clearing a previously-set count back to
+// "not on file" is a real action (a miscount corrected to unknown
+// rather than to a specific wrong number), distinct from omitting the
+// field entirely.
+export const setBookingUnitPaxSchema = z.object({
+  pax: z.number().int().positive().nullable(),
+});
+export type SetBookingUnitPaxInput = z.infer<typeof setBookingUnitPaxSchema>;
 
 // Resolves a CONFIRMED (pre-arrival) booking one of three ways — the
 // guest actually arrives, or doesn't. All three gated booking:checkin

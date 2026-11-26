@@ -117,6 +117,12 @@ export async function getBooking(id: string) {
       // the field stops appearing for that room automatically.
       releasedAt: bu.releasedAt,
       occupiedTo: bu.occupiedTo,
+      // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): so the
+      // Manage Rooms screen can show/edit this room's own guest count
+      // without a second round trip. The over-capacity comparison
+      // itself happens server-side, in priceRoomCharge, against the
+      // actual UnitType.defaultCapacity — never duplicated here.
+      pax: bu.pax,
       unit: {
         id: bu.unit.id,
         code: bu.unit.code,
@@ -261,7 +267,7 @@ export async function checkInBooking(input: CheckInBookingInput, actor: BookingA
       startAt: new Date(),
       notes: input.notes,
       createdById: actor.id,
-      units: { create: unitIds.map((unitId) => ({ unitId })) },
+      units: { create: input.units.map((u) => ({ unitId: u.unitId, pax: u.pax ?? null })) },
     },
   });
 
@@ -392,7 +398,7 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
       startAt: new Date(),
       notes: input.notes,
       createdById: actor.id,
-      units: { create: [{ unitId: unit.id, occupiedFrom, occupiedTo }] },
+      units: { create: [{ unitId: unit.id, occupiedFrom, occupiedTo, pax: input.pax ?? null }] },
     },
   });
 
@@ -913,4 +919,23 @@ export async function addUnitToBooking(bookingId: string, input: AddUnitToBookin
   }
 
   return getBooking(bookingId);
+}
+
+// Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): corrects a
+// room's own guest count after the fact — gated folio:charge (not a
+// booking:* permission) at the router, since the actor trusted to
+// choose a rate plan and confirm a rate-plan-mismatch override is the
+// right one to correct a count before charging, not a separate admin
+// permission. Scoped to a specific BookingUnit row, not the booking as
+// a whole — the same per-assignment granularity occupiedFrom/occupiedTo
+// already use, for the identical reason: a multi-room booking has no
+// single "the" guest count.
+export async function setBookingUnitPax(bookingId: string, bookingUnitId: string, pax: number | null) {
+  const bookingUnit = await prisma.bookingUnit.findFirst({
+    where: { id: bookingUnitId, bookingId, deletedAt: null },
+  });
+  if (!bookingUnit) {
+    throw new ApiError(422, 'VALIDATION_ERROR', 'bookingUnitId must be an existing room assignment on this booking.');
+  }
+  return prisma.bookingUnit.update({ where: { id: bookingUnitId }, data: { pax } });
 }

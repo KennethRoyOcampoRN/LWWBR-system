@@ -82,7 +82,13 @@ billingRouter.get(
   requirePermission('folio:charge'),
   asyncHandler(async (req, res) => {
     const query = previewRoomChargeQuerySchema.parse(req.query);
-    const result = await previewRoomCharge(req.params.bookingId as string, query.bookingUnitId, query.ratePlanId, query.checkOutDate);
+    const result = await previewRoomCharge(
+      req.params.bookingId as string,
+      query.bookingUnitId,
+      query.ratePlanId,
+      query.chargeType,
+      query.checkOutDate,
+    );
     res.status(200).json(result);
   }),
 );

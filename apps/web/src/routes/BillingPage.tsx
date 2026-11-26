@@ -1,4 +1,6 @@
 import {
+  CHARGE_TYPE_KEYS,
+  CHARGE_TYPE_LABELS,
   FOLIO_CHARGE_SOURCE_KEYS,
   FOLIO_CHARGE_SOURCE_LABELS,
   isBookableUnitKind,
@@ -9,6 +11,7 @@ import {
   RECEIPT_DEDUCTION_TYPE_KEYS,
   RECEIPT_DEDUCTION_TYPE_LABELS,
   type BookingStatusKey,
+  type ChargeTypeKey,
   type FolioChargeSourceKey,
   type PaymentKindKey,
   type PaymentMethodKey,
@@ -146,6 +149,10 @@ interface BookingUnitRow {
   // one newly added via addUnitToBooking.
   occupiedTo: string | null;
   unit: { id: string; code: string; name: string; status: string; unitTypeName: string };
+  // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): this room's
+  // own guest count, null when never recorded — cashier-editable via
+  // PATCH .../units/:bookingUnitId/pax (setPax below).
+  pax: number | null;
 }
 
 interface BookingDetail {
@@ -179,6 +186,12 @@ interface FolioChargeRow {
   // "already posted" from "not yet charged" per room, rather than
   // leaving double-posting to the cashier's own memory.
   sourceId: string | null;
+  // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): null on the
+  // room's own charge; set to that charge's id on the paired extra-
+  // person line. This is what tells the two apart now that a room's
+  // "already charged" lookup can no longer assume .find() finds the
+  // only charge on that assignment — see postedCharge below.
+  parentChargeId: string | null;
   description: string;
   qty: number;
   unitPrice: number;
@@ -348,8 +361,26 @@ export function BillingPage() {
   // plan, per room, fetched from the same pricing function a real
   // charge uses (GET .../rate-plans/price), never computed client-side.
   const [roomPricePreviews, setRoomPricePreviews] = useState<
-    Record<string, { status: 'loading' } | { status: 'error'; message: string } | { status: 'ok'; unitPrice: number; qty: number; amount: number }>
+    Record<
+      string,
+      | { status: 'loading' }
+      | { status: 'error'; message: string }
+      | {
+          status: 'ok';
+          unitPrice: number;
+          qty: number;
+          amount: number;
+          // Spec.md §13 decision 38: mirrors a real charge's own shape —
+          // previewed before anything posts, never computed client-side.
+          extraPerson: { qty: number; unitPrice: number; amount: number; description: string } | null;
+          warning: string | null;
+        }
+    >
   >({});
+  // Spec.md §13 decision 38: per room, "Overnight" (default) or "Day
+  // tour" — the cashier's own explicit choice, never inferred from
+  // dates. Submitted with both the preview request and the real charge.
+  const [roomChargeTypes, setRoomChargeTypes] = useState<Record<string, ChargeTypeKey>>({});
   // Spec.md §13 decision 29: the client's own concern — a three-room
   // booking drifting across plans unnoticed. Set when postRoomCharge's
   // own POST 409s RATE_PLAN_MISMATCH; confirming retries the same call
@@ -521,15 +552,32 @@ export function BillingPage() {
     if (!bookingId || booking === 'loading' || booking === 'error' || !selectedRatePlanId) return;
     const activeUnitsForPricing = booking.units.filter((u) => !u.releasedAt);
     for (const bu of activeUnitsForPricing) {
-      const alreadyCharged = folioCharges.some((c) => c.source === 'ROOM' && c.sourceId === bu.id && c.status !== 'VOIDED');
+      // Spec.md §13 decision 38: `.parentChargeId == null` is now load-
+      // bearing, not just a style choice — a never-receipted extra-
+      // person line sits right alongside the room's own charge with the
+      // identical source/sourceId, and would otherwise be mistaken for
+      // the room having already been charged twice.
+      const alreadyCharged = folioCharges.some(
+        (c) => c.source === 'ROOM' && c.sourceId === bu.id && c.status !== 'VOIDED' && c.parentChargeId == null,
+      );
       if (alreadyCharged) continue;
+      const chargeType = roomChargeTypes[bu.id] ?? 'OVERNIGHT';
       const checkOutDate = bu.occupiedTo ? undefined : roomCheckOutDates[bu.id];
-      if (!bu.occupiedTo && !checkOutDate) continue; // nothing to price yet — the checkout-date field below still needs filling in
+      // A day tour never needs a checkout date — it skips night-count
+      // resolution entirely — so the "nothing to price yet" guard below
+      // only applies to an overnight stay.
+      if (chargeType === 'OVERNIGHT' && !bu.occupiedTo && !checkOutDate) continue;
       setRoomPricePreviews((prev) => ({ ...prev, [bu.id]: { status: 'loading' } }));
-      const params = new URLSearchParams({ bookingUnitId: bu.id, ratePlanId: selectedRatePlanId });
+      const params = new URLSearchParams({ bookingUnitId: bu.id, ratePlanId: selectedRatePlanId, chargeType });
       if (checkOutDate) params.set('checkOutDate', checkOutDate);
       api
-        .get<{ unitPrice: number; qty: number; amount: number }>(`/bookings/${bookingId}/rate-plans/price?${params}`)
+        .get<{
+          unitPrice: number;
+          qty: number;
+          amount: number;
+          extraPerson: { qty: number; unitPrice: number; amount: number; description: string } | null;
+          warning: string | null;
+        }>(`/bookings/${bookingId}/rate-plans/price?${params}`)
         .then((res) => setRoomPricePreviews((prev) => ({ ...prev, [bu.id]: { status: 'ok', ...res } })))
         .catch((err) =>
           setRoomPricePreviews((prev) => ({
@@ -538,7 +586,21 @@ export function BillingPage() {
           })),
         );
     }
-  }, [bookingId, booking, selectedRatePlanId, folioCharges, roomCheckOutDates]);
+  }, [bookingId, booking, selectedRatePlanId, folioCharges, roomCheckOutDates, roomChargeTypes]);
+
+  // Spec.md §13 decision 38: PATCH .../units/:bookingUnitId/pax — the
+  // guest-count correction, called on blur rather than on every
+  // keystroke (same reasoning as roomCheckOutDates' own typed-then-
+  // submitted shape) so a half-typed number never fires a request.
+  async function setRoomPax(bookingUnitId: string, pax: number | null) {
+    if (!bookingId) return;
+    try {
+      await api.patch(`/bookings/${bookingId}/units/${bookingUnitId}/pax`, { pax });
+      refetchBooking();
+    } catch (err) {
+      setRoomActionError(err instanceof ApiRequestError ? err.message : 'Could not update the guest count.');
+    }
+  }
 
   async function handlePostCharge() {
     if (!bookingId) return;
@@ -654,6 +716,7 @@ export function BillingPage() {
         source: 'ROOM',
         sourceId: bookingUnitId,
         ratePlanId: selectedRatePlanId,
+        chargeType: roomChargeTypes[bookingUnitId] ?? 'OVERNIGHT',
         checkOutDate,
         confirmRatePlanMismatch: confirmed,
       });
@@ -1531,12 +1594,15 @@ export function BillingPage() {
                 {activeUnits.length === 0 && <EmptyState message="No rooms currently held by this booking." />}
                 <ul className="flex flex-col gap-2">
                   {activeUnits.map((bu) => {
+                    const chargeType = roomChargeTypes[bu.id] ?? 'OVERNIGHT';
                     // Item 2's fix: a walk-up room has never had occupiedTo
                     // set — this app never collects a checkout date for it
                     // any other way — so the cashier supplies one here before
                     // the charge can be priced. A pre-arrival room (occupiedTo
                     // already set at booking time) never shows this field.
-                    const needsCheckOutDate = !bu.occupiedTo;
+                    // Spec.md §13 decision 38: a day tour skips night-count
+                    // resolution entirely, so it never needs one either.
+                    const needsCheckOutDate = chargeType === 'OVERNIGHT' && !bu.occupiedTo;
                     // Spec.md §13 decision 31 (2026-11-16): the rate-
                     // visibility fix — null while there's nothing to
                     // price yet (a walk-up room's checkout date not
@@ -1549,9 +1615,17 @@ export function BillingPage() {
                     // sourceId on a ROOM charge is this same BookingUnit's own
                     // id (postFolioChargeSchema's own comment), so this is an
                     // exact match, not a guess by description text.
+                    // Spec.md §13 decision 38: `.find` was never safe
+                    // once a room charge could sit alongside a paired
+                    // extra-person line sharing the same source/sourceId
+                    // — `parentChargeId == null` is what actually picks
+                    // out the room's own charge now, not the first match.
                     const postedCharge = folioCharges.find(
-                      (c) => c.source === 'ROOM' && c.sourceId === bu.id && c.status !== 'VOIDED',
+                      (c) => c.source === 'ROOM' && c.sourceId === bu.id && c.status !== 'VOIDED' && c.parentChargeId == null,
                     );
+                    const extraPersonCharge = postedCharge
+                      ? folioCharges.find((c) => c.parentChargeId === postedCharge.id && c.status !== 'VOIDED')
+                      : undefined;
                     return (
                       <li key={bu.id} className="flex flex-col gap-2 rounded-lg border border-gray-200 p-3">
                         <div className="flex flex-col gap-2">
@@ -1573,6 +1647,18 @@ export function BillingPage() {
                                 <span className="rounded-full bg-success-50 px-2 py-1 text-xs font-medium text-success-600">
                                   Charged to folio ({formatPeso(postedCharge.amount)})
                                 </span>
+                                {/* Spec.md §13 decision 38: itemized, not
+                                    folded into the room line above — a
+                                    paired, never-receipted extra-person
+                                    charge reverts along with the room
+                                    charge (revertRoomCharge's own
+                                    cascade), so it never needs its own
+                                    Revert button here. */}
+                                {extraPersonCharge && (
+                                  <span className="rounded-full bg-info-50 px-2 py-1 text-xs font-medium text-info-600">
+                                    {extraPersonCharge.description} ({formatPeso(extraPersonCharge.amount)})
+                                  </span>
+                                )}
                                 {postedCharge.hasBeenReceipted ? (
                                   <span className="text-xs text-ink-secondary">
                                     On an issued receipt — void that receipt to correct it.
@@ -1586,6 +1672,25 @@ export function BillingPage() {
                             ) : (
                               <div className="flex flex-col gap-2">
                                 <div className="flex flex-wrap items-end gap-2">
+                                  {/* Spec.md §13 decision 38: the
+                                      cashier's own explicit choice, next to
+                                      this room's own charge controls,
+                                      mirroring how rate-plan choice already
+                                      works — visible, cashier-controlled,
+                                      never inferred from dates. */}
+                                  <Field label="Overnight / Day tour">
+                                    <select
+                                      className={INPUT_CLASSES}
+                                      value={chargeType}
+                                      onChange={(e) => setRoomChargeTypes((t) => ({ ...t, [bu.id]: e.target.value as ChargeTypeKey }))}
+                                    >
+                                      {CHARGE_TYPE_KEYS.map((key) => (
+                                        <option key={key} value={key}>
+                                          {CHARGE_TYPE_LABELS[key]}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </Field>
                                   {needsCheckOutDate && (
                                     <Field label="Checkout date (walk-up — not on file)">
                                       <input
@@ -1593,6 +1698,25 @@ export function BillingPage() {
                                         className={INPUT_CLASSES}
                                         value={roomCheckOutDates[bu.id] ?? ''}
                                         onChange={(e) => setRoomCheckOutDates((d) => ({ ...d, [bu.id]: e.target.value }))}
+                                      />
+                                    </Field>
+                                  )}
+                                  {/* Spec.md §13 decision 38: per-room guest
+                                      count — only meaningful for an overnight
+                                      stay, since extra-person billing is
+                                      scoped to that branch only. Saved on
+                                      blur, not on every keystroke. */}
+                                  {chargeType === 'OVERNIGHT' && (
+                                    <Field label="Guests (for extra-person billing)">
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        className={INPUT_CLASSES}
+                                        defaultValue={bu.pax ?? ''}
+                                        onBlur={(e) => {
+                                          const value = e.target.value.trim();
+                                          void setRoomPax(bu.id, value ? Number(value) : null);
+                                        }}
                                       />
                                     </Field>
                                   )}
@@ -1632,9 +1756,28 @@ export function BillingPage() {
                                 )}
                                 {selectedRatePlanId && pricePreview?.status === 'ok' && (
                                   <p className="text-xs text-ink-secondary">
-                                    {formatPeso(pricePreview.unitPrice)} × {pricePreview.qty} night{pricePreview.qty === 1 ? '' : 's'} ={' '}
+                                    {formatPeso(pricePreview.unitPrice)} × {pricePreview.qty}{' '}
+                                    {chargeType === 'DAY_TOUR' ? 'admission' : `night${pricePreview.qty === 1 ? '' : 's'}`} ={' '}
                                     <span className="font-medium text-ink">{formatPeso(pricePreview.amount)}</span>
                                   </p>
+                                )}
+                                {/* Spec.md §13 decision 38: the extra-person
+                                    line, itemized and shown before it's
+                                    actually posted — same "see it before you
+                                    commit" precedent as the room price
+                                    preview just above. */}
+                                {selectedRatePlanId && pricePreview?.status === 'ok' && pricePreview.extraPerson && (
+                                  <p className="text-xs text-ink-secondary">
+                                    + {pricePreview.extraPerson.description}:{' '}
+                                    <span className="font-medium text-ink">{formatPeso(pricePreview.extraPerson.amount)}</span>
+                                  </p>
+                                )}
+                                {/* Non-blocking by design (decision 38's own
+                                    "never block, never silent") — a plain
+                                    note, not a danger-colored alert; nothing
+                                    here stops Charge room to folio above. */}
+                                {selectedRatePlanId && pricePreview?.status === 'ok' && pricePreview.warning && (
+                                  <p className="text-xs text-warning-600">{pricePreview.warning}</p>
                                 )}
                               </div>
                             )}

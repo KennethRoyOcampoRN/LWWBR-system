@@ -172,7 +172,7 @@ describe('POST /api/v1/bookings/checkin — redesign 2026-08-24 (client decision
           guestName: 'Jane Dela Cruz',
           status: 'CHECKED_IN',
           createdById: 'user_1',
-          units: { create: [{ unitId: 'unit_1' }] },
+          units: { create: [{ unitId: 'unit_1', pax: null }] },
         }),
       }),
     );
@@ -188,6 +188,31 @@ describe('POST /api/v1/bookings/checkin — redesign 2026-08-24 (client decision
     // No rate/pax/departureDate anywhere — Check-in never collects them.
     expect(mockPrisma.booking.create.mock.calls[0]?.[0]?.data).not.toHaveProperty('totalAmount');
     expect(mockPrisma.booking.create.mock.calls[0]?.[0]?.data).not.toHaveProperty('rate');
+  });
+
+  // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): a walk-up
+  // booking can assign several rooms in one submission — each room's own
+  // guest count, not one number shared across all of them.
+  it('passes each room\'s own optional pax through onto its BookingUnit row', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('ADMIN_STAFF'));
+    mockPrisma.unit.findMany.mockResolvedValue([fakeUnit(), fakeUnit({ id: 'unit_2', code: 'R02' })]);
+    mockPrisma.booking.create.mockResolvedValue({ id: 'booking_1' });
+    mockPrisma.unit.findFirst.mockResolvedValue(fakeUnitForTransition());
+    mockPrisma.booking.findFirst.mockResolvedValue(fakeBookingWithUnits());
+
+    const res = await request(createApp())
+      .post('/api/v1/bookings/checkin')
+      .set('Cookie', authCookie())
+      .send(validCheckInBody({ units: [{ unitId: 'unit_1', pax: 4 }, { unitId: 'unit_2' }] }));
+
+    expect(res.status).toBe(201);
+    expect(mockPrisma.booking.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          units: { create: [{ unitId: 'unit_1', pax: 4 }, { unitId: 'unit_2', pax: null }] },
+        }),
+      }),
+    );
   });
 
   it('does not create a duplicate referenceNo constraint issue — the same external ID can be reused across separate check-ins', async () => {
@@ -1168,7 +1193,7 @@ describe('POST /api/v1/bookings/pre-arrival', () => {
           referenceNo: 'EXT-200',
           guestName: 'Jane Dela Cruz',
           status: 'CONFIRMED',
-          units: { create: [{ unitId: 'unit_1', occupiedFrom: expect.any(Date), occupiedTo: expect.any(Date) }] },
+          units: { create: [{ unitId: 'unit_1', occupiedFrom: expect.any(Date), occupiedTo: expect.any(Date), pax: null }] },
         }),
       }),
     );
@@ -1216,6 +1241,91 @@ describe('POST /api/v1/bookings/pre-arrival', () => {
 
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe('UNIT_NOT_BOOKABLE');
+  });
+
+  // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): a guest
+  // count for this one room's own stay, optional, one room per call
+  // already so a single field rather than checkInBookingSchema's own
+  // per-unit array.
+  it('passes an optional pax through onto the created BookingUnit', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.unit.findFirst.mockResolvedValue(fakeBookableUnit());
+    mockPrisma.booking.create.mockResolvedValue({ id: 'booking_1' });
+    mockPrisma.booking.findFirst.mockResolvedValue(fakeBookingWithUnits({ status: 'CONFIRMED' }));
+
+    const res = await request(createApp())
+      .post('/api/v1/bookings/pre-arrival')
+      .set('Cookie', authCookie())
+      .send(validPreArrivalBody({ pax: 4 }));
+
+    expect(res.status).toBe(201);
+    expect(mockPrisma.booking.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          units: { create: [{ unitId: 'unit_1', occupiedFrom: expect.any(Date), occupiedTo: expect.any(Date), pax: 4 }] },
+        }),
+      }),
+    );
+  });
+});
+
+// Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): the cashier-
+// facing correction for a guest count after check-in — gated
+// folio:charge, not a booking:* permission, since the actor already
+// trusted to choose a rate plan is the right one to correct a count
+// before charging.
+describe('PATCH /api/v1/bookings/:bookingId/units/:bookingUnitId/pax', () => {
+  it('requires folio:charge', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('HOUSEKEEPING_STAFF', { department: 'HOUSEKEEPING' }));
+    const res = await request(createApp())
+      .patch('/api/v1/bookings/booking_1/units/bu_1/pax')
+      .set('Cookie', authCookie())
+      .send({ pax: 4 });
+    expect(res.status).toBe(403);
+  });
+
+  it('sets a guest count on an existing room assignment', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.bookingUnit.findFirst.mockResolvedValue({ id: 'bu_1', bookingId: 'booking_1', deletedAt: null });
+    mockPrisma.bookingUnit.update.mockResolvedValue({ id: 'bu_1', pax: 4 });
+
+    const res = await request(createApp())
+      .patch('/api/v1/bookings/booking_1/units/bu_1/pax')
+      .set('Cookie', authCookie())
+      .send({ pax: 4 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.bookingUnit.pax).toBe(4);
+    expect(mockPrisma.bookingUnit.update).toHaveBeenCalledWith({ where: { id: 'bu_1' }, data: { pax: 4 } });
+  });
+
+  // Nullable, not just optional: clearing a previously-set count back to
+  // "not on file" is a real, distinct action from never having set one.
+  it('clears a guest count back to null', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.bookingUnit.findFirst.mockResolvedValue({ id: 'bu_1', bookingId: 'booking_1', deletedAt: null });
+    mockPrisma.bookingUnit.update.mockResolvedValue({ id: 'bu_1', pax: null });
+
+    const res = await request(createApp())
+      .patch('/api/v1/bookings/booking_1/units/bu_1/pax')
+      .set('Cookie', authCookie())
+      .send({ pax: null });
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.bookingUnit.update).toHaveBeenCalledWith({ where: { id: 'bu_1' }, data: { pax: null } });
+  });
+
+  it('422s when bookingUnitId does not resolve to an existing room assignment on this booking', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.bookingUnit.findFirst.mockResolvedValue(null);
+
+    const res = await request(createApp())
+      .patch('/api/v1/bookings/booking_1/units/bu_1/pax')
+      .set('Cookie', authCookie())
+      .send({ pax: 4 });
+
+    expect(res.status).toBe(422);
+    expect(mockPrisma.bookingUnit.update).not.toHaveBeenCalled();
   });
 });
 

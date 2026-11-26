@@ -9084,3 +9084,49 @@ Cashier empty state, the tile hierarchy across five describe blocks,
 and the drawer's new Code/Sort order fields). Screenshotted the room
 board at 1600px with a realistic eight-tile mixed board and at phone
 width, confirming no truncation and the four-line cap holds.
+
+### Day-tour and extra-person pricing, built at last (spec.md §13 decision 47), 2026-11-26
+
+This was planned and approved weeks ago, then overtaken by the visual
+redesign before it ever shipped — the client could set a day-tour rate
+or an extra-person rate on a plan, and neither did anything, because
+room pricing only ever counted nights. Built now, reviewed separately
+from the five smaller fixes above, exactly as planned, with the two
+answers the client had already given.
+
+A room charge now carries an explicit Overnight/Day tour choice, made
+by the cashier next to that room's own charge controls — never guessed
+from matching check-in and check-out dates, since a quiet date-based
+rule risks misclassifying a real overnight stay. A day tour prices as
+one flat admission at the plan's day-tour rate; if that rate was never
+set, charging 422s outright rather than quietly falling back to the
+nightly rate, which would overcharge the guest — a room always has a
+safe nightly figure to fall back to, a day tour doesn't.
+
+Extra-person billing is per head, per night, above the room type's own
+capacity — a 4-guest stay in a 2-capacity room at ₱1,500/night with a
+₱299.99 extra-person rate now actually bills ₱1,500 + (2 × ₱299.99)
+per night, itemized as its own line on the folio rather than folded
+into the room's own figure. Guest count is captured per room (a
+multi-room booking has no single "the" headcount) and editable
+afterward from the billing screen itself. True to the client's own
+"never block, never silent": a stay that's over capacity with no
+guest count on file, or over capacity with no extra-person rate set,
+still bills the room at its normal amount and says plainly, right
+where the cashier is already looking, why the extra charge didn't
+happen — never a red alert, never something that stops the room from
+being charged.
+
+The one build-time question the original plan left open — what
+happens when a room's charge and its paired extra-person charge need
+to be reverted independently — is settled with a direct link between
+the two rather than guesswork from description text: reverting the
+room charge takes its extra-person line with it; deleting just the
+extra-person line leaves the room charge alone.
+
+Verification: `npm run typecheck`/`lint`/`build` clean across all
+three packages. `apps/api` billings suite 95/95, bookings suite 88/88.
+`apps/web` 245/245. Screenshotted the billing screen mid-stay with a
+4-guest booking in a 2-capacity room, showing the room's own price,
+the guest-count field, and the itemized extra-person charge together
+before anything is posted.
