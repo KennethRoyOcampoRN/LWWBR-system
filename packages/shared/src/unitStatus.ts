@@ -73,6 +73,16 @@ export interface UnitStatusTransition {
 export const UNIT_STATUS_TRANSITIONS: Record<UnitStatusKey, UnitStatusTransition[]> = {
   VACANT_DIRTY: [
     { to: 'CLEANING', permission: 'unit:update_status', trigger: 'manual' },
+    // Spec.md §13 decision 42 (2026-11-26), client decision: a direct
+    // VACANT_DIRTY -> READY hop, added alongside CLEANING/CLEANED rather
+    // than replacing them — at 16 units with one or two housekeepers,
+    // forcing every room through three clicks to turn a morning over is
+    // ceremony, not an audit trail. The client accepted the trade-off in
+    // the room's own name: a room that skips CLEANING/CLEANED has no
+    // event recording when cleaning started or finished, only that it
+    // went dirty -> ready. Whoever wants that record still has it
+    // available as the slower path.
+    { to: 'READY', permission: 'unit:update_status', trigger: 'manual' },
     { to: 'OUT_OF_ORDER', permission: 'unit:block', trigger: 'manual' },
     { to: 'BLOCKED', permission: 'unit:block', trigger: 'manual' },
   ],

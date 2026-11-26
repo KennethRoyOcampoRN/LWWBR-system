@@ -1262,6 +1262,37 @@ describe('Receipt issuance — numbering, reconciliation, duplicate warning', ()
     expect(res.body.receipt.billingNumberFull).toBe('83887-11052026-01');
   });
 
+  // Client testing feedback, 2026-11-26: "a unit's code must be
+  // editable... confirm renaming R12 leaves every issued receipt
+  // reading R12." Charge descriptions are built once, at post time,
+  // from the unit's code as it was *then* (see the ROOM-charge-pricing
+  // describe block above: `description: 'Family Room (R01)'`) and
+  // stored as a plain string on `FolioCharge`, never re-derived from a
+  // live `Unit` join — `gatherReceiptLines` reads `charge.description`
+  // directly (service.ts) and copies it verbatim into the new
+  // `ReceiptLine`. This pins that down: a charge posted against R01,
+  // issued here as if the room has since been renamed to R99 — this
+  // whole file's `mockPrisma` doesn't even define a `unit` model
+  // (billing never needs one), which is itself the structural proof
+  // that receipt issuance never looks a unit up at all — still reads
+  // "R01" on the receipt it produces.
+  it("keeps an issued receipt's line description exactly as it was posted, unaffected by a later unit code rename", async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    stubIssuance();
+    mockPrisma.receipt.findFirst.mockResolvedValue(null);
+    mockPrisma.folioCharge.findMany.mockResolvedValue([
+      { id: 'charge_1', description: 'Family Room (R01)', qty: 2, unitPrice: 1500, status: 'POSTED' },
+    ]);
+
+    const res = await request(createApp())
+      .post('/api/v1/bookings/booking_1/receipts')
+      .set('Cookie', authCookie())
+      .send({ billingNumberTyped: '83887', preparedByName: 'yssa', deductions: [] });
+
+    expect(res.status).toBe(201);
+    expect(res.body.receipt.lines[0].description).toBe('Family Room (R01)');
+  });
+
   // The actual money-correctness requirement: grandTotal, each
   // deduction, and totalAmountDue are never independent inputs — they
   // are computed from the submitted lines/deductions on the server, so

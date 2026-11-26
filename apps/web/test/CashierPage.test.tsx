@@ -104,4 +104,27 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Bill guest' })).toBeInTheDocument());
   });
+
+  it('explains plainly when no rooms are Ready, instead of an unexplained empty picker', async () => {
+    const user = userEvent.setup();
+    const dirtyUnit = { id: 'unit_2', code: 'R02', name: 'Room 2', type: 'ROOM', status: 'VACANT_DIRTY' };
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+      if (url.includes('/bookings/search')) return jsonResponse(200, { bookings: [] });
+      if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [dirtyUnit] });
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    window.history.pushState({}, '', '/cashier');
+
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New pre-arrival booking' })).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'New pre-arrival booking' }));
+
+    expect(await screen.findByText(/No rooms are currently Ready/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Units' })).toHaveAttribute('href', '/units');
+    expect(screen.queryByRole('option', { name: /R02/ })).not.toBeInTheDocument();
+  });
 });

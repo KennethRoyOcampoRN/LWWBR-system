@@ -414,10 +414,31 @@ export async function createUnit(input: CreateUnitInput) {
   });
 }
 
+// Client testing feedback, 2026-11-26: a unit's code must be editable.
+// `Unit.code` is `@unique` with no `deletedAt` scoping (decision 36 —
+// a soft-deleted room's code stays reserved forever, confirmed by
+// `createUnit`'s own identical check above), so renaming to a code a
+// deleted room already holds is a real case the client has already hit
+// ("the client has already deleted rooms"), not a hypothetical one.
+// Checked explicitly, before the write, so it 409s with a clear
+// explanation rather than letting Postgres's own unique-constraint
+// violation surface as an opaque 500.
 export async function updateUnit(id: string, input: UpdateUnitInput) {
   const existing = await prisma.unit.findFirst({ where: { id, deletedAt: null } });
   if (!existing) {
     throw new ApiError(404, 'NOT_FOUND', 'Unit not found');
+  }
+  if (input.code && input.code !== existing.code) {
+    const conflict = await prisma.unit.findFirst({ where: { code: input.code, NOT: { id } } });
+    if (conflict) {
+      throw new ApiError(
+        409,
+        'UNIT_CODE_TAKEN',
+        conflict.deletedAt
+          ? `Unit code "${input.code}" belongs to a deleted room and can never be reused`
+          : `Unit code "${input.code}" is already in use`,
+      );
+    }
   }
   return prisma.unit.update({ where: { id }, data: input });
 }

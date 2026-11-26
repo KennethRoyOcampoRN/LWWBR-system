@@ -247,6 +247,16 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
                 </option>
               ))}
             </select>
+            {/* Client testing feedback, 2026-11-26: with every room Dirty,
+                this rendered as an unexplained empty "Select…" — the
+                cashier couldn't tell whether that meant no rooms exist or
+                something had broken. Said plainly instead of left silent. */}
+            {readyUnits.length === 0 && (
+              <p className="mt-1 text-xs text-ink-secondary">
+                No rooms are currently Ready. A room must be marked Ready before a guest can be
+                booked into it — see <Link to="/units" className="font-medium text-brand-600 hover:underline">Units</Link>.
+              </p>
+            )}
           </Field>
           <Field label="Notes (optional)">
             <input className={INPUT_CLASSES} value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />

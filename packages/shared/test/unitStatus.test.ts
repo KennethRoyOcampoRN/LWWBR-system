@@ -20,10 +20,21 @@ describe('unit status transition table (spec §7.1, revised 2026-08-22: INSPECTE
     expect(canTransition('OCCUPIED', 'VACANT_DIRTY')).toBe(true);
   });
 
-  it('rejects skipping a step in the main cycle', () => {
+  it('rejects skipping a step in the main cycle, except the client-approved VACANT_DIRTY -> READY shortcut', () => {
     expect(canTransition('VACANT_DIRTY', 'CLEANED')).toBe(false);
-    expect(canTransition('VACANT_DIRTY', 'READY')).toBe(false);
     expect(canTransition('CLEANING', 'READY')).toBe(false);
+  });
+
+  it('allows VACANT_DIRTY -> READY directly (spec.md §13 decision 42), alongside the CLEANING/CLEANED path, not instead of it', () => {
+    // Client decision, 2026-11-26: at 16 units with one or two
+    // housekeepers, forcing a morning turnover through three manual
+    // clicks was ceremony, not an audit trail. Added, not substituted —
+    // VACANT_DIRTY -> CLEANING and CLEANED -> READY both still work for
+    // whoever wants a record of when cleaning started/finished.
+    const direct = getTransition('VACANT_DIRTY', 'READY');
+    expect(direct?.permission).toBe('unit:update_status');
+    expect(direct?.trigger).toBe('manual');
+    expect(canTransition('VACANT_DIRTY', 'CLEANING')).toBe(true);
   });
 
   it('rejects going backwards', () => {

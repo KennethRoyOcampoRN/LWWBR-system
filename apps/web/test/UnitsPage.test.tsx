@@ -165,6 +165,64 @@ describe('UnitsPage — unit management (real gap found live-testing, 2026-08-25
     await waitFor(() => expect(screen.getByRole('button', { name: 'Reactivate' })).toBeInTheDocument());
   });
 
+  // Client testing feedback, 2026-11-26: a unit's code and sort order
+  // must both be editable — this covers the frontend half, the API's
+  // own conflict handling (active-unit vs soft-deleted-unit collisions)
+  // is already covered by apps/api's own router tests.
+  it("edits a unit's code and sort order, and surfaces the server's own distinct 'belongs to a deleted room' message on conflict", async () => {
+    window.history.pushState({}, '', '/units');
+    const user = userEvent.setup();
+    let currentRoom = { ...room };
+    let patchAttempt = 0;
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: managerUser });
+      if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [currentRoom] });
+      if (url.endsWith('/unit-types')) return jsonResponse(200, { unitTypes: [{ id: 't1', name: 'Standard Room', defaultCapacity: 2, baseRate: 1500 }] });
+      if (url.match(/\/units\/unit_1\/timeline$/)) return jsonResponse(200, { events: [] });
+      if (url.match(/\/units\/unit_1\/bookings$/)) return jsonResponse(200, { bookings: [] });
+      if (url.match(/\/units\/unit_1$/) && init?.method === 'PATCH') {
+        patchAttempt += 1;
+        const body = JSON.parse(init.body as string);
+        if (patchAttempt === 1) {
+          return jsonResponse(409, {
+            error: { code: 'UNIT_CODE_TAKEN', message: 'Unit code "R09" belongs to a deleted room and can never be reused' },
+          });
+        }
+        currentRoom = { ...currentRoom, ...body };
+        return jsonResponse(200, { unit: currentRoom });
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByText('R01')).toBeInTheDocument());
+    await user.click(screen.getByText('R01'));
+    await waitFor(() => expect(screen.getByText('Unit details')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+
+    const codeInput = screen.getByLabelText('Code');
+    await user.clear(codeInput);
+    await user.type(codeInput, 'R09');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    expect(await screen.findByText('Unit code "R09" belongs to a deleted room and can never be reused')).toBeInTheDocument();
+    expect(currentRoom.code).toBe('R01');
+
+    await user.clear(codeInput);
+    await user.type(codeInput, 'R12');
+    const sortOrderInput = screen.getByLabelText('Sort order (within its group)');
+    await user.clear(sortOrderInput);
+    await user.type(sortOrderInput, '5');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(currentRoom.code).toBe('R12'));
+    expect(currentRoom.sortOrder).toBe(5);
+  });
+
   // Client decision, 2026-08-25: a real delete, but only for a unit with
   // zero real history. Delete is only offered once already inactive, and
   // confirms before actually deleting.
@@ -461,7 +519,8 @@ describe('UnitsPage — unit card booking summary', () => {
     });
   }
 
-  it('shows the guest name and booking ID on an OCCUPIED unit\'s card, with a distinct label for a CONFIRMED (pre-arrival) booking', async () => {
+  it('shows the guest name on an OCCUPIED unit\'s card, with "Not arrived" folded in for a CONFIRMED (pre-arrival) booking, and the full detail in the drawer', async () => {
+    const user = userEvent.setup();
     window.history.pushState({}, '', '/units');
     vi.stubGlobal(
       'fetch',
@@ -469,8 +528,16 @@ describe('UnitsPage — unit card booking summary', () => {
     );
     render(<App />);
 
-    await waitFor(() => expect(screen.getByText('Jane Dela Cruz')).toBeInTheDocument());
-    expect(screen.getByText('Booking ID EXT-200')).toBeInTheDocument();
+    // Spec.md §13 decision 43: the tile itself stays to four lines —
+    // guest name plus the CONFIRMED-vs-CHECKED_IN distinction folded
+    // into that same line, not a separate "Booked (not arrived)" line.
+    await waitFor(() => expect(screen.getByText('Jane Dela Cruz · Not arrived')).toBeInTheDocument());
+    expect(screen.queryByText('Booking ID EXT-200')).not.toBeInTheDocument();
+
+    // The full detail — Booking ID and the status badge — lives in the
+    // drawer once opened, not lost.
+    await user.click(screen.getByText(/Jane Dela Cruz/));
+    expect(await screen.findByText('Booking ID EXT-200')).toBeInTheDocument();
     expect(screen.getByText('Booked (not arrived)')).toBeInTheDocument();
   });
 
@@ -483,8 +550,7 @@ describe('UnitsPage — unit card booking summary', () => {
     render(<App />);
 
     await waitFor(() => expect(screen.getByText('Roel Villagomez')).toBeInTheDocument());
-    expect(screen.getByText('Checked in')).toBeInTheDocument();
-    expect(screen.queryByText('Booked (not arrived)')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Not arrived/)).not.toBeInTheDocument();
   });
 
   it('shows nothing extra when the unit has no currentBooking', async () => {
@@ -918,6 +984,31 @@ describe('UnitsPage — bulk status change', () => {
     });
   }
 
+  it('disables a bulk status option with 0 eligible rooms, rather than letting it fire a request that fails for everyone (client testing bug, 2026-11-26)', async () => {
+    const user = userEvent.setup();
+    const rooms = [dirtyRoom('u1', 'D01'), dirtyRoom('u2', 'D02')];
+    vi.stubGlobal('fetch', stubFetch(rooms));
+    window.history.pushState({}, '', '/units');
+    render(<App />);
+
+    const selectAllDirty = await screen.findByRole('button', { name: 'Select all Dirty (2)' });
+    await user.click(selectAllDirty);
+
+    const select = await screen.findByLabelText('Change selected rooms to');
+    // "Cleaned" is 0-of-2 for two Dirty rooms — Cleaned is only reachable
+    // via CLEANING first, never directly from Dirty — so the option
+    // itself must be unselectable, not just informative after the fact.
+    expect(within(select).getByRole('option', { name: 'Cleaned (0 of 2)' })).toBeDisabled();
+    expect(within(select).getByRole('option', { name: 'Cleaning (2 of 2)' })).not.toBeDisabled();
+
+    // A disabled option can't be chosen at all — selecting it is a no-op,
+    // so the target stays blank and Apply stays disabled, never reaching
+    // a state where a doomed request could be sent.
+    await user.selectOptions(select, 'CLEANED').catch(() => {});
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+    expect(screen.queryByText(/None of the selected rooms can become/)).not.toBeInTheDocument();
+  });
+
   it('"select all Dirty" shows the count and offers every status, annotated with how many of the selection can take it', async () => {
     const user = userEvent.setup();
     const rooms = [dirtyRoom('u1', 'D01'), dirtyRoom('u2', 'D02'), cleanedRoom('u3', 'C01')];
@@ -934,7 +1025,9 @@ describe('UnitsPage — bulk status change', () => {
     // show all options" — every manually-reachable status shows, not
     // only the one both Dirty rooms can actually take.
     expect(within(select).getByRole('option', { name: 'Cleaning (2 of 2)' })).toBeInTheDocument();
-    expect(within(select).getByRole('option', { name: 'Ready (0 of 2)' })).toBeInTheDocument();
+    // Spec.md §13 decision 42: VACANT_DIRTY -> READY is now a direct
+    // manual transition, so both Dirty rooms are eligible for Ready too.
+    expect(within(select).getByRole('option', { name: 'Ready (2 of 2)' })).toBeInTheDocument();
     expect(within(select).getByRole('option', { name: 'Cleaned (0 of 2)' })).toBeInTheDocument();
   });
 
@@ -953,7 +1046,9 @@ describe('UnitsPage — bulk status change', () => {
     // D01 (Dirty) can go to Cleaning; C01 (Cleaned) can go to Ready —
     // the old intersection would have offered neither.
     expect(within(select).getByRole('option', { name: 'Cleaning (1 of 2)' })).toBeInTheDocument();
-    expect(within(select).getByRole('option', { name: 'Ready (1 of 2)' })).toBeInTheDocument();
+    // Spec.md §13 decision 42: D01 (Dirty) can now also reach Ready
+    // directly, so both rooms are eligible, not just C01.
+    expect(within(select).getByRole('option', { name: 'Ready (2 of 2)' })).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 

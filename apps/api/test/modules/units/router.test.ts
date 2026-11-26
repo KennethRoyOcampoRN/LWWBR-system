@@ -504,6 +504,79 @@ describe('PATCH /api/v1/units/:id', () => {
     });
   });
 
+  // Client testing feedback, 2026-11-26: a unit's code must be
+  // renameable. The happy path makes one `findFirst` conflict-check call
+  // beyond the usual existence check, since `code` changed.
+  it("edits a unit's own code when no other unit holds it", async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_MANAGER'));
+    mockPrisma.unit.findFirst
+      .mockResolvedValueOnce(fakeUnit({ code: 'R01' })) // the existence check
+      .mockResolvedValueOnce(null); // the code-conflict check
+    mockPrisma.unit.update.mockResolvedValue(fakeUnit({ code: 'R12' }));
+
+    const res = await request(createApp())
+      .patch('/api/v1/units/unit_1')
+      .set('Cookie', authCookie())
+      .send({ code: 'R12' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.unit.code).toBe('R12');
+    expect(mockPrisma.unit.findFirst).toHaveBeenNthCalledWith(2, { where: { code: 'R12', NOT: { id: 'unit_1' } } });
+    expect(mockPrisma.unit.update).toHaveBeenCalledWith({ where: { id: 'unit_1' }, data: { code: 'R12' } });
+  });
+
+  it('skips the conflict check entirely when code is not actually changing', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_MANAGER'));
+    mockPrisma.unit.findFirst.mockResolvedValueOnce(fakeUnit({ code: 'R01' }));
+    mockPrisma.unit.update.mockResolvedValue(fakeUnit({ code: 'R01', name: 'Room 1 Deluxe' }));
+
+    const res = await request(createApp())
+      .patch('/api/v1/units/unit_1')
+      .set('Cookie', authCookie())
+      .send({ code: 'R01', name: 'Room 1 Deluxe' });
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.unit.findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects renaming to a code already held by another active unit', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_MANAGER'));
+    mockPrisma.unit.findFirst
+      .mockResolvedValueOnce(fakeUnit({ code: 'R01' }))
+      .mockResolvedValueOnce(fakeUnit({ id: 'unit_2', code: 'R12' }));
+
+    const res = await request(createApp())
+      .patch('/api/v1/units/unit_1')
+      .set('Cookie', authCookie())
+      .send({ code: 'R12' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('UNIT_CODE_TAKEN');
+    expect(res.body.error.message).toBe('Unit code "R12" is already in use');
+    expect(mockPrisma.unit.update).not.toHaveBeenCalled();
+  });
+
+  // The client's own scenario, named explicitly: "the client has already
+  // deleted rooms" — renaming into a deleted room's retained code is a
+  // real case, not hypothetical, and gets its own distinct message
+  // rather than the generic "already in use" one.
+  it('rejects renaming to a code already held by a soft-deleted unit, with a distinct message', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_MANAGER'));
+    mockPrisma.unit.findFirst
+      .mockResolvedValueOnce(fakeUnit({ code: 'R01' }))
+      .mockResolvedValueOnce(fakeUnit({ id: 'unit_2', code: 'R12', deletedAt: new Date() }));
+
+    const res = await request(createApp())
+      .patch('/api/v1/units/unit_1')
+      .set('Cookie', authCookie())
+      .send({ code: 'R12' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('UNIT_CODE_TAKEN');
+    expect(res.body.error.message).toBe('Unit code "R12" belongs to a deleted room and can never be reused');
+    expect(mockPrisma.unit.update).not.toHaveBeenCalled();
+  });
+
   // Soft-delete/deactivate, per the client's explicit request — same
   // isActive-toggle pattern as AmenityItem/MenuItem, no hard delete.
   it('deactivates a unit via isActive', async () => {

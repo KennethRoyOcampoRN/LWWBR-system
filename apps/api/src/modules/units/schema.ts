@@ -37,6 +37,15 @@ export const createUnitSchema = z.object({
 });
 
 export const updateUnitSchema = z.object({
+  // Client testing feedback, 2026-11-26: a unit's code must be
+  // renameable (a mislabeled room found after the fact, or a renumbering
+  // during a slow season). `Unit.code` is `@unique` across every row
+  // regardless of `deletedAt` (decision 36 — a deleted room's code is
+  // never freed), so a rename colliding with a deleted room's retained
+  // code is a real, expected case, not an edge case — see
+  // `updateUnit`'s own pre-check for how that's surfaced as a clear
+  // error rather than a raw constraint violation.
+  code: z.string().trim().min(1).max(20).optional(),
   name: z.string().trim().min(1).max(200).optional(),
   unitTypeId: z.string().min(1).optional(),
   type: z.enum(UNIT_KINDS).optional(),

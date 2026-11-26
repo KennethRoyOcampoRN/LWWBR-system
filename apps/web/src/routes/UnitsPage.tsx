@@ -46,6 +46,7 @@ interface UnitRow {
   type: string;
   capacity: number;
   floor: string | null;
+  sortOrder: number;
   // AnyUnitStatusKey, not the forward-only UnitStatusKey: a live unit
   // can still legitimately be sitting at a retired status (INSPECTED,
   // retired 2026-08-22) until someone force-corrects it after this
@@ -197,12 +198,14 @@ function UnitDetailDrawer({
   // realtime status update while editing can't silently overwrite an
   // in-progress form value.
   const [editingUnit, setEditingUnit] = useState(false);
+  const [editCode, setEditCode] = useState(unit.code);
   const [editType, setEditType] = useState<UnitKindKey>(unit.type as UnitKindKey);
   const [editUnitTypeId, setEditUnitTypeId] = useState(unit.unitTypeId);
   const [editName, setEditName] = useState(unit.name);
   const [editCapacity, setEditCapacity] = useState(String(unit.capacity));
   const [editFloor, setEditFloor] = useState(unit.floor ?? '');
   const [editNotes, setEditNotes] = useState(unit.notes ?? '');
+  const [editSortOrder, setEditSortOrder] = useState(String(unit.sortOrder));
   const [editError, setEditError] = useState<string | null>(null);
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [activeError, setActiveError] = useState<string | null>(null);
@@ -210,12 +213,14 @@ function UnitDetailDrawer({
   const startEditUnit = () => {
     setEditingUnit(true);
     setEditError(null);
+    setEditCode(unit.code);
     setEditType(unit.type as UnitKindKey);
     setEditUnitTypeId(unit.unitTypeId);
     setEditName(unit.name);
     setEditCapacity(String(unit.capacity));
     setEditFloor(unit.floor ?? '');
     setEditNotes(unit.notes ?? '');
+    setEditSortOrder(String(unit.sortOrder));
   };
   const cancelEditUnit = () => setEditingUnit(false);
 
@@ -225,12 +230,14 @@ function UnitDetailDrawer({
     setEditSubmitting(true);
     try {
       const res = await api.patch<{ unit: UnitRow }>(`/units/${unit.id}`, {
+        code: editCode.trim(),
         name: editName,
         type: editType,
         unitTypeId: editUnitTypeId,
         capacity: Number(editCapacity),
         floor: editFloor.trim() || null,
         notes: editNotes.trim() || null,
+        sortOrder: Number(editSortOrder),
       });
       onChanged({ ...unit, ...res.unit });
       setEditingUnit(false);
@@ -459,6 +466,23 @@ function UnitDetailDrawer({
       >
         {UNIT_STATUS_LABELS[unit.status]}
       </span>
+
+      {/* Decision 43's own tile rewrite keeps this drawer-only now — the
+          board tile dropped the Booking ID line to stay to four lines,
+          so this is the one place it's still readable. The status badge
+          (decision 16's own mitigation) is what tells staff a CONFIRMED,
+          not-yet-arrived booking apart from a guest actually in the
+          room. */}
+      {unit.currentBooking && (
+        <div className="flex flex-col gap-1 rounded border border-gray-200 p-3 text-sm">
+          <p className="font-medium text-ink">{unit.currentBooking.guestName}</p>
+          <p className={CAPTION}>Booking ID {unit.currentBooking.referenceNo}</p>
+          <StatusBadge variant={BOOKING_STATUS_BADGE_VARIANT[unit.currentBooking.status]}>
+            {BOOKING_STATUS_LABELS[unit.currentBooking.status]}
+          </StatusBadge>
+        </div>
+      )}
+
       {!unit.isActive && (
         <span className="inline-block w-fit rounded-full border border-gray-400 bg-gray-200 px-3 py-1 text-sm font-medium text-gray-800">
           Inactive
@@ -515,6 +539,25 @@ function UnitDetailDrawer({
                   {editError}
                 </p>
               )}
+              {/* Client testing feedback, 2026-11-26: "a unit's code must
+                  be editable" — a mislabeled room found after the fact,
+                  or a renumbering during a slow season, had no fix
+                  before this short of deleting and recreating the unit
+                  (which would also burn the old code forever, per
+                  decision 36). The server 409s with a specific message
+                  when the new code belongs to another unit, active or
+                  soft-deleted — surfaced here exactly as `editError`
+                  already surfaces any other save failure, no special
+                  handling needed. */}
+              <label className="flex flex-col gap-1 text-xs font-medium text-gray-600">
+                Code
+                <input
+                  required
+                  value={editCode}
+                  onChange={(e) => setEditCode(e.target.value)}
+                  className="rounded border border-gray-300 px-2 py-1 text-sm text-gray-900"
+                />
+              </label>
               <label className="flex flex-col gap-1 text-xs font-medium text-gray-600">
                 Type
                 <select
@@ -582,6 +625,26 @@ function UnitDetailDrawer({
                 <input
                   value={editNotes}
                   onChange={(e) => setEditNotes(e.target.value)}
+                  className="rounded border border-gray-300 px-2 py-1 text-sm text-gray-900"
+                />
+              </label>
+              {/* Client testing feedback, 2026-11-26: `Unit.sortOrder`
+                  and `listUnits`' own `[{ sortOrder: 'asc' }, { code:
+                  'asc' }]` ordering already existed server-side with no
+                  caller — the same backend-complete-no-caller shape this
+                  session already found with unit types. A plain number
+                  field is what's asked for here; see spec.md §13
+                  decision 46 for the proposal that typing an ordinal for
+                  each of 16+ rooms, watched all day on a board, is worse
+                  than dragging tiles into place, and why that's a
+                  separate, larger piece of work rather than built here. */}
+              <label className="flex flex-col gap-1 text-xs font-medium text-gray-600">
+                Sort order (within its group)
+                <input
+                  required
+                  type="number"
+                  value={editSortOrder}
+                  onChange={(e) => setEditSortOrder(e.target.value)}
                   className="rounded border border-gray-300 px-2 py-1 text-sm text-gray-900"
                 />
               </label>
@@ -1099,6 +1162,7 @@ function AddUnitForm({ unitTypes, onCreated }: { unitTypes: UnitTypeRow[]; onCre
   const [capacity, setCapacity] = useState('');
   const [floor, setFloor] = useState('');
   const [notes, setNotes] = useState('');
+  const [sortOrder, setSortOrder] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -1110,6 +1174,7 @@ function AddUnitForm({ unitTypes, onCreated }: { unitTypes: UnitTypeRow[]; onCre
     setCapacity('');
     setFloor('');
     setNotes('');
+    setSortOrder('');
     setError(null);
   };
 
@@ -1126,6 +1191,7 @@ function AddUnitForm({ unitTypes, onCreated }: { unitTypes: UnitTypeRow[]; onCre
         capacity: capacity ? Number(capacity) : undefined,
         floor: floor.trim() || undefined,
         notes: notes.trim() || undefined,
+        sortOrder: sortOrder ? Number(sortOrder) : undefined,
       });
       resetForm();
       setOpen(false);
@@ -1242,6 +1308,15 @@ function AddUnitForm({ unitTypes, onCreated }: { unitTypes: UnitTypeRow[]; onCre
           <input
             value={floor}
             onChange={(e) => setFloor(e.target.value)}
+            className="rounded border border-gray-300 px-2 py-1 text-sm"
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-xs font-medium text-gray-600">
+          Sort order (optional — within its group, defaults to 0)
+          <input
+            type="number"
+            value={sortOrder}
+            onChange={(e) => setSortOrder(e.target.value)}
             className="rounded border border-gray-300 px-2 py-1 text-sm"
           />
         </label>
@@ -2081,6 +2156,15 @@ export function UnitsPage() {
       allowedManualTransitions(u.status as UnitStatusKey, user?.permissions ?? {}).includes(status),
     ).length,
   }));
+  // Bug found in client testing, 2026-11-26: every bulkStatusOptions entry
+  // rendered as a selectable <option> regardless of eligibleCount, so
+  // choosing e.g. "Ready (0 of 10)" fired a request where every room
+  // failed and nothing visibly changed — read by the client as the app
+  // being broken, correctly. `selectedOption` backs both the zero-count
+  // warning below the select and the Apply button's own disabled check,
+  // so a doomed request can't be submitted at all, not just explained
+  // after the fact.
+  const selectedOption = bulkStatusOptions.find((o) => o.status === bulkTargetStatus);
   const canManageUnitTypes = Boolean(user?.permissions['unittype:manage']);
   // Spec.md §13 decision 29/30 (2026-11-15): rateplan:manage, not
   // unittype:manage — a materially different, money-sensitive concern,
@@ -2147,18 +2231,31 @@ export function UnitsPage() {
             >
               <option value="">Change status to…</option>
               {bulkStatusOptions.map(({ status, eligibleCount }) => (
-                <option key={status} value={status}>
+                <option key={status} value={status} disabled={eligibleCount === 0}>
                   {UNIT_STATUS_LABELS[status]} ({eligibleCount} of {bulkSelectedIds.size})
                 </option>
               ))}
             </select>
-            <Button type="button" onClick={() => void handleBulkApply()} disabled={!bulkTargetStatus || bulkApplying}>
+            <Button
+              type="button"
+              onClick={() => void handleBulkApply()}
+              disabled={!bulkTargetStatus || bulkApplying || selectedOption?.eligibleCount === 0}
+            >
               {bulkApplying ? 'Applying…' : 'Apply'}
             </Button>
             <Button type="button" variant="secondary" onClick={clearBulkSelection}>
               Clear
             </Button>
           </div>
+          {/* Said before applying, not just after a failed request — same
+              bug class as the disabled options above, for a browser or
+              assistive tech that still lets a disabled option through. */}
+          {selectedOption && selectedOption.eligibleCount === 0 && (
+            <p className="text-sm font-medium text-danger-600">
+              None of the selected rooms can become {UNIT_STATUS_LABELS[selectedOption.status]} right now —
+              choose a different status or a different selection.
+            </p>
+          )}
           {bulkSummary && <p className="text-sm font-medium">{bulkSummary}</p>}
           {bulkOutcome && bulkOutcome.size > 0 && (
             <ul className="flex flex-col gap-0.5 text-xs text-gray-700">
@@ -2262,31 +2359,62 @@ export function UnitsPage() {
                           !
                         </span>
                       )}
-                      {/* ml-5 reserves the checkbox's own absolute-
-                          positioned footprint (top-1.5 left-1.5, h-4
-                          w-4) — without it the bold mono code sits
-                          directly underneath, not beside, the
-                          checkbox. */}
-                      <span className={`font-mono text-xl font-bold leading-none ${canBulkStatus ? 'ml-5' : ''}`}>
-                        {unit.code}
+                      {/* Spec.md §13 decision 43 (2026-11-26): hierarchy
+                          swapped back from decision 40's code-dominant
+                          tile — the client wants the name read first,
+                          the code as a quiet secondary line, then
+                          status, then guest (only when occupied). `ml-5`
+                          on the name reserves the checkbox's own
+                          absolute-positioned footprint (top-1.5 left-1.5,
+                          h-4 w-4) — without it the name sits directly
+                          underneath, not beside, the checkbox. Kept to
+                          four lines max, per the client's own "four
+                          lines of text on a tile meant to be read by
+                          colour is the risk" — the booking ID + status
+                          badge that used to render here moved to the
+                          detail drawer (see UnitDetailDrawer above)
+                          rather than adding a fifth.
+
+                          The unit type asked for on this line does NOT
+                          fit: tried literally (screenshotted at 1600px,
+                          8 tiles across — the board's own working
+                          density from decision 40, kept here since nothing
+                          asked to undo it) and "Standard Room"/"Day Tour
+                          Cottage" truncated mid-word ("Standard R…"),
+                          worse than not showing it — a cashier scanning
+                          by colour would be reading garbled fragments,
+                          not type names. Proposed and applied: the type
+                          stays off the tile and lives in the drawer,
+                          which already shows it in full and unsquished
+                          (`{unitTypeName} · Capacity {unit.capacity}`,
+                          see UnitDetailDrawer's own header above) —
+                          one click away rather than crowded onto a line
+                          with no room for it. */}
+                      <span className={`w-full truncate text-base font-semibold leading-tight ${canBulkStatus ? 'ml-5' : ''}`}>
+                        {unit.name}
                       </span>
+                      <span className={`w-full truncate font-mono ${CAPTION}`}>{unit.code}</span>
                       <span className="text-sm font-semibold uppercase tracking-wide">
                         {unit.isActive ? UNIT_STATUS_LABELS[unit.status] : 'Inactive'}
                       </span>
-                      <span className={CAPTION}>{unit.name}</span>
-                      {/* Cashier-tab plan, Stage C (2026-11-05): the one
-                          thing that keeps an OCCUPIED-at-booking-time
-                          room (CONFIRMED, nobody there yet) from looking
-                          identical to a room with a real guest in it —
-                          decision 16's own stated mitigation for that
-                          cost, finally wired up. */}
+                      {/* Cashier-tab plan, Stage C (2026-11-05), revised
+                          by decision 43: a guest name on an occupied
+                          tile is what keeps a room with a real guest
+                          legible at a glance — kept, as the fourth line.
+                          The CONFIRMED-vs-CHECKED_IN distinction (decision
+                          16's own stated mitigation, "a CONFIRMED,
+                          pre-arrival booking must not look identical to
+                          a real guest in the room") stays load-bearing,
+                          so it's folded inline rather than dropped —
+                          "Not arrived" appended on the same line, not a
+                          second one. The full Booking ID + status badge
+                          moved to the drawer (see UnitDetailDrawer
+                          above), which is now the only place it's
+                          spelled out in full. */}
                       {unit.currentBooking && (
-                        <span className="mt-1 flex flex-col items-start gap-0.5 border-t border-current/20 pt-1 text-[11px] leading-tight text-ink-secondary">
-                          <span className="font-medium text-ink">{unit.currentBooking.guestName}</span>
-                          <span>Booking ID {unit.currentBooking.referenceNo}</span>
-                          <StatusBadge variant={BOOKING_STATUS_BADGE_VARIANT[unit.currentBooking.status]}>
-                            {BOOKING_STATUS_LABELS[unit.currentBooking.status]}
-                          </StatusBadge>
+                        <span className="mt-1 w-full truncate border-t border-current/20 pt-1 text-[11px] font-medium leading-tight text-ink">
+                          {unit.currentBooking.guestName}
+                          {unit.currentBooking.status === 'CONFIRMED' ? ' · Not arrived' : ''}
                         </span>
                       )}
                     </button>

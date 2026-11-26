@@ -9005,3 +9005,82 @@ Verification: `npm run typecheck`/`lint`/`build` clean, `apps/web`
 240/240 unchanged. Screenshotted Command Center at 1600px with
 realistic non-zero figures across every tile so the new hierarchy is
 actually visible.
+
+### Five fixes from client testing: housekeeping shortcut, two bugs, the room board tile redrawn again, unit code/sort order (spec.md §13 decisions 42-46), 2026-11-26
+
+Five separate items from a round of client testing, done together as
+one pass; a sixth, larger item (day-tour/extra-person pricing, planned
+back in decision 38 but never built) is deliberately held for its own
+separate review.
+
+**1. Dirty rooms can go straight to Ready.** The housekeeping cycle
+required three manual clicks (Dirty → Cleaning → Cleaned → Ready); at
+16 units turned by one or two housekeepers, that read as ceremony, not
+a meaningful audit trail. Added `VACANT_DIRTY → READY` as a direct
+manual transition, alongside the existing step-by-step path rather than
+replacing it — whoever wants a record of when cleaning started or
+finished still has it. Because the whole app reads this one shared
+transition table, the single-room button list, the bulk dropdown, and
+the server's own validator all picked this up automatically, no
+separate code paths to update.
+
+**2. A bulk status option with zero eligible rooms could still be
+applied.** Choosing "Ready (0 of 10)" used to fire a request where
+every room failed — read, correctly, as the app being broken. That
+option is now `disabled` outright, and if a zero-eligible status is
+somehow still selected, a plain warning says so and Apply itself stays
+disabled, before any request goes out rather than after one fails.
+
+**3. The Cashier room picker now explains an empty "Ready only" list.**
+With every room Dirty, the picker used to render a bare, unexplained
+"Select…" with nothing in it. It now says plainly that no rooms are
+currently Ready and links straight to Units.
+
+**4. The room board tile hierarchy flipped back — name first this
+time — and the unit type's crowding problem got solved by moving it,
+not squeezing it in.** The previous round made the room code the
+dominant element; this round's testing wanted the name to read first,
+with the code as a quiet secondary line, same status word, and the
+guest's name when occupied — four lines, no more. The unit type was
+asked for on that secondary line too, but tried literally at the
+board's real working density (eight tiles across at 1600px) it
+truncated mid-word ("Standard R…") — worse than not showing it at all.
+It now lives in the detail drawer instead, where it already renders in
+full. The CONFIRMED-vs-CHECKED_IN distinction (so a reserved-but-empty
+room never looks like one with a real guest in it) is folded into the
+guest line itself ("Jane Dela Cruz · Not arrived") rather than taking
+a line of its own; the full booking reference and status badge moved
+into the drawer, which didn't show booking detail at all before this.
+
+**5. A unit's code can be renamed, and `sortOrder` has a form field.**
+Renaming now checks for a conflict before writing and gives a genuinely
+different message depending on whether the colliding code belongs to
+an active unit ("already in use") or one that's been soft-deleted
+("belongs to a deleted room and can never be reused") — a real case
+at this property, since rooms have already been deleted here. Traced,
+not assumed: an issued receipt's line text is a frozen string set at
+posting time, never re-read from the unit's current code, so a rename
+leaves every past receipt exactly as it was; work orders, amenity
+requests, the timeline, and reports all join the unit live and
+correctly show a room's current code immediately. `Unit.sortOrder`
+already existed server-side with no form field anywhere — added as a
+plain number on both the add and edit forms, with the ordering
+confirmed to apply within each kind group (Rooms & Cottages / Common
+areas / Facilities) rather than across the whole page, matching how
+the grid is actually laid out. Proposed, not built this round: typing
+an ordinal for each of 16+ rooms is real friction on a board that's
+watched all day rather than form-filled; dragging tiles into place
+would read better, but it's materially more work (a batch-reorder
+endpoint, real touch support, reconciling against the live realtime
+broadcast already repainting the same grid) and is recommended as its
+own separate round.
+
+Verification: `npm run typecheck`/`lint` clean across all three
+packages. `packages/shared` 97/97 (new transition test). `apps/api`
+777/780 (3 pre-existing skips; new tests for the code-rename success/
+conflict/no-op cases and the receipt-immutability guarantee).
+`apps/web` 243/243 (new tests for the disabled bulk option, the
+Cashier empty state, the tile hierarchy across five describe blocks,
+and the drawer's new Code/Sort order fields). Screenshotted the room
+board at 1600px with a realistic eight-tile mixed board and at phone
+width, confirming no truncation and the four-line cap holds.
