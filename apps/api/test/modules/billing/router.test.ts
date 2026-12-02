@@ -765,7 +765,7 @@ describe('Folio charges', () => {
     it('deleting the room charge also deletes its paired, never-receipted extra-person line', async () => {
       mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
       mockPrisma.folioCharge.findFirst.mockResolvedValue({ id: 'charge_1', deletedAt: null, parentChargeId: null });
-      mockPrisma.folioCharge.findMany.mockResolvedValue([{ id: 'charge_2' }]);
+      mockPrisma.folioCharge.findMany.mockResolvedValue([{ id: 'charge_2', description: 'Extra person × 2 guests — Family Room (R01)', amount: 599.98 }]);
       mockPrisma.receiptLine.findFirst.mockResolvedValue(null);
       mockPrisma.folioCharge.updateMany.mockResolvedValue({ count: 1 });
 
@@ -775,7 +775,7 @@ describe('Folio charges', () => {
       expect(mockPrisma.folioCharge.update).toHaveBeenCalledWith({ where: { id: 'charge_1' }, data: { deletedAt: expect.any(Date) } });
       expect(mockPrisma.folioCharge.findMany).toHaveBeenCalledWith({
         where: { parentChargeId: 'charge_1', deletedAt: null },
-        select: { id: true },
+        select: { id: true, description: true, amount: true },
       });
       expect(mockPrisma.folioCharge.updateMany).toHaveBeenCalledWith({
         where: { id: { in: ['charge_2'] } },
@@ -806,7 +806,9 @@ describe('Folio charges', () => {
     it("refuses to revert a room charge whose paired extra-person line is already receipted, even though the room charge itself isn't", async () => {
       mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
       mockPrisma.folioCharge.findFirst.mockResolvedValue({ id: 'charge_1', deletedAt: null, parentChargeId: null });
-      mockPrisma.folioCharge.findMany.mockResolvedValue([{ id: 'charge_2' }]);
+      mockPrisma.folioCharge.findMany.mockResolvedValue([
+        { id: 'charge_2', description: 'Extra person × 2 guests — Family Room (R01)', amount: 599.98 },
+      ]);
       // First call (the parent, charge_1) finds nothing; second call
       // (the child, charge_2) finds a receipt line — the child is
       // already on an issued receipt.
@@ -818,7 +820,12 @@ describe('Folio charges', () => {
 
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe('ALREADY_RECEIPTED');
-      expect(res.body.error.message).toContain('charge_2');
+      // Review, 2026-12-02: the message must name the child line in terms
+      // a cashier reading the screen recognizes — its own description and
+      // amount — never the bare cuid, which means nothing to them.
+      expect(res.body.error.message).toContain('Extra person × 2 guests — Family Room (R01)');
+      expect(res.body.error.message).toContain('₱599.98');
+      expect(res.body.error.message).not.toContain('charge_2');
       expect(mockPrisma.folioCharge.update).not.toHaveBeenCalled();
       expect(mockPrisma.folioCharge.updateMany).not.toHaveBeenCalled();
     });

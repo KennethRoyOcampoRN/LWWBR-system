@@ -597,15 +597,18 @@ export async function deleteFolioCharge(id: string, _actor: BillingActor) {
   if (existing.parentChargeId === null) {
     const children = await prisma.folioCharge.findMany({
       where: { parentChargeId: id, deletedAt: null },
-      select: { id: true },
+      select: { id: true, description: true, amount: true },
     });
     childIds = children.map((c) => c.id);
-    for (const childId of childIds) {
-      if (await isReferencedByAnIssuedReceipt(childId)) {
+    for (const child of children) {
+      if (await isReferencedByAnIssuedReceipt(child.id)) {
         throw new ApiError(
           409,
           'ALREADY_RECEIPTED',
-          `This charge's paired extra-person line (${childId}) is already on an issued receipt — void that receipt instead of deleting the charge.`,
+          // Review, 2026-12-02: the cuid this used to print here is
+          // meaningless to a cashier looking at the screen — the line's
+          // own description and amount are what they're actually seeing.
+          `This charge's paired extra-person line ("${child.description}", ₱${Number(child.amount).toFixed(2)}) is already on an issued receipt — void that receipt instead of deleting the charge.`,
         );
       }
     }

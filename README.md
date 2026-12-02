@@ -9205,3 +9205,40 @@ at 1600px with the Booking ID restored and no status-word text, and
 Manage Rooms with a 10-guest stay in a 6-capacity Day Tour Cottage
 billing flat admission plus a separate, charged-once extra-person
 line, alongside the fixed "Assign another room" empty state.
+
+### The 9 failing `apps/api` tests, actually diagnosed; cascade-delete error message no longer prints a raw cuid (spec.md §13 decision 49), 2026-12-02
+
+"Pre-existing/environment-caused, confirmed via git stash" was called
+out, correctly, as unsupported — a stash comparison only proves this
+round's diff didn't introduce the failures, and a same-day clean run
+on 80bd240 was direct evidence they weren't pre-existing at all.
+Actually traced: this session's own earlier `cp .env.example .env`
+(run to recover from an environment reset that wiped the real,
+untracked `.env` entirely) replaced three of the mini PC's real local
+flags with the placeholder file's example values — `LAN_MODE=true`,
+`REALTIME_ADAPTER=socketio`, `GEOFENCE_CHECK_ENABLED=false` — none of
+which are secrets, so the placeholder has plausible values for them
+rather than blanks, and the swap went unnoticed. Two things then each
+apply that file to the whole test run rather than one module: the test
+suite's own setup script loads it once per worker, and `@prisma/client`
+quietly reloads it itself the moment anything first imports the Prisma
+client — confirmed by reproducing it outside the test runner entirely,
+deleting one of the three flags and watching it come back the instant
+`app.ts` is imported, no test code involved. All 9 failures are exactly
+these three flags disagreeing with their schema defaults — one health
+check, two `forceHttps` checks, two `LAN_MODE`-unset checks, and four
+geofence-flagging checks, none of them anywhere near billing or
+pricing. Not fixed: the real local values were lost in the reset and
+aren't recoverable from the placeholder file, so correcting `.env`
+here would mean guessing the mini PC's actual configuration rather
+than reporting a diagnosis.
+
+Separately, the cascade-delete guard added two rounds ago named a
+receipted child charge by its raw id in the error message — meaningless
+to a cashier, who has never seen that id and has no use for it. It now
+names the child by its own description and amount instead, the same
+two things already on their screen.
+
+Verification: `apps/api` billing suite 98/98, `npm run typecheck`/`lint`
+clean, full `apps/api` suite unchanged at 788/800 (same 9, now explained
+rather than asserted away).
