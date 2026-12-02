@@ -9280,3 +9280,40 @@ isolation.
 
 Verification: `packages/shared` 101/101, `apps/api` 788/800 (unchanged),
 `apps/web` 248/248, `npm run typecheck`/`lint` clean.
+
+### The `apps/api` test suite made hermetic — it no longer reads `apps/api/.env` at all (spec.md §13 decision 51), 2026-12-02
+
+The one-line version, in the reviewer's own words: test runs were
+reading developer configuration, so the suite measured the machine as
+much as the code. Last round traced 9 failures to `.env` getting
+reloaded mid-test-run; this round removes the thing doing the
+reloading. `LAN_MODE=true` is the client's own correct, deliberate
+setting for the mini PC — which meant the tests built to prove
+`forceHttps`/`LAN_MODE`/geofence behavior could never pass on the one
+machine they exist to protect, for as long as they kept reading that
+file. A suite that's red by design on its own deployment target is a
+suite everyone learns to ignore.
+
+The test setup file no longer touches `.env` at all. It sets every
+flag the suite depends on explicitly, so a run means the same thing
+everywhere — the mini PC, a laptop, a container, CI. The one deliberate
+exception is the database connection string, which stays genuinely
+machine-specific and is left to come from the real environment, not
+hardcoded here; nothing actually connects through it anyway since
+the database is mocked throughout.
+
+Confirmed, not assumed, that this actually closes the gap: re-ran the
+exact reproduction that found the problem last round, with the
+client's real settings still sitting in `.env` untouched. Deleting a
+flag still lets it get silently refilled from that file — that part
+of the mechanism can't be fixed from this side — but setting it
+explicitly instead of deleting it survives the same import untouched,
+which is the fix.
+
+Verified on the bar that matters: with a real database connection
+string supplied the way a real machine would supply it, and the
+client's actual mini PC settings left in `.env` exactly as they are,
+the full suite is green. In this session's own throwaway container,
+with no database connection configured at all, exactly one thing
+fails — missing database configuration, correctly attributed, not a
+hidden defect.

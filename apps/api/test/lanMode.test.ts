@@ -46,7 +46,14 @@ describe('LAN_MODE', () => {
 
   describe('forceHttps', () => {
     it('403s a plain HTTP request in production when LAN_MODE is unset — unaffected cloud behavior', async () => {
-      delete process.env.LAN_MODE;
+      // Spec.md §13 decision 51: explicit 'false', not `delete` — a
+      // deleted key is "currently absent," which is exactly what
+      // @prisma/client's own dotenv.config() (decision 49) refills from
+      // .env the moment the next import pulls in the Prisma client,
+      // racing this test's own setup. 'false' means the same thing to
+      // forceHttps.ts's `=== 'true'` check as unset does, without ever
+      // being absent for Prisma's reload to find and overwrite.
+      process.env.LAN_MODE = 'false';
       const { createApp } = await import('../src/app.js');
       const res = await request(createApp()).get('/api/v1/health');
       expect(res.status).toBe(403);
@@ -63,7 +70,10 @@ describe('LAN_MODE', () => {
 
   describe('helmet HSTS header', () => {
     it('is sent when LAN_MODE is unset — unaffected cloud behavior (helmet runs before forceHttps, so the header is present even on its 403)', async () => {
-      delete process.env.LAN_MODE;
+      // Same reasoning as the forceHttps test above (spec.md §13
+      // decision 51): explicit 'false' survives the next Prisma-client
+      // import; a deleted key doesn't.
+      process.env.LAN_MODE = 'false';
       const { createApp } = await import('../src/app.js');
       const res = await request(createApp()).get('/api/v1/health');
       expect(res.headers['strict-transport-security']).toBeDefined();
