@@ -9317,3 +9317,20 @@ the full suite is green. In this session's own throwaway container,
 with no database connection configured at all, exactly one thing
 fails — missing database configuration, correctly attributed, not a
 hidden defect.
+
+**Three corrections, same day, from review:** first, the database
+connection string actually lives in `.env` on both real machines, not
+in a shell variable — so the first version of this fix broke a plain
+`npm test` on a normal machine with a `ZodError` and zero tests.
+Fixed: the setup file now loads just that one value from `.env`, and
+only when it isn't already supplied another way — nothing else in the
+file is read, and a real shell or CI value still wins. Second, a
+comment in that file claimed nothing reads `.env` any more, which
+isn't true and contradicted this same day's own proof: the database
+library still reads it on its own, every time, same as before — what
+actually stops it from mattering is that nothing already set gets
+overwritten, not that reading stopped. Comment corrected to say that.
+Third, two test names still described deleting a setting that the fix
+had already changed to setting it directly instead — renamed to match
+what they actually do now, with a note on why the one remaining case
+isn't covered here.
