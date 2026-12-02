@@ -58,8 +58,15 @@ describe('dtr/service checkLocation — GEOFENCE_CHECK_ENABLED', () => {
     expect(mockPrisma.geofence.findMany).not.toHaveBeenCalled();
   });
 
-  it('flags NO_LOCATION for a missing location when GEOFENCE_CHECK_ENABLED is unset — unaffected cloud/HTTPS behavior', async () => {
-    delete process.env.GEOFENCE_CHECK_ENABLED;
+  it('flags NO_LOCATION for a missing location when GEOFENCE_CHECK_ENABLED=true — unaffected cloud/HTTPS behavior', async () => {
+    // Spec.md §13 decision 51 (correction, 2026-12-02): `delete` passed
+    // here by pure luck — `../../../src/lib/prisma.js` is `vi.mock`ed
+    // above, so @prisma/client itself is never actually imported and
+    // its own dotenv refill (decision 49) never fires in this file.
+    // Set explicitly, same as every other pinned flag in setup-env.ts,
+    // so this can't start failing the day that mock is loosened or
+    // this import chain gains a real Prisma hop.
+    process.env.GEOFENCE_CHECK_ENABLED = 'true';
     mockPrisma.geofence.findMany.mockResolvedValue([
       { id: 'geo_1', name: 'Main Resort', centerLat: 13.75, centerLng: 121.05, radiusMeters: 200 },
     ]);

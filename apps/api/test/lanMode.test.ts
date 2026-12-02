@@ -111,8 +111,14 @@ describe('LAN_MODE', () => {
       expect(options.secure).toBe(false);
     });
 
-    it('is on in production when LAN_MODE is unset — unaffected cloud behavior', async () => {
-      delete process.env.LAN_MODE;
+    it('is on in production when LAN_MODE=false — unaffected cloud behavior', async () => {
+      // Spec.md §13 decision 51 (correction, 2026-12-02): this one
+      // passed under the old `delete` by pure luck — cookies.js never
+      // pulls in the Prisma client, so decision 49's dotenv refill
+      // never fired here, unlike the forceHttps cases above. Luck is
+      // not a property of the test; set explicitly so it can't start
+      // failing the day this import chain gains one more hop.
+      process.env.LAN_MODE = 'false';
       const { setAccessCookie } = await import('../src/modules/auth/cookies.js');
       const cookieCalls: unknown[][] = [];
       const fakeRes = { cookie: (...args: unknown[]) => cookieCalls.push(args) };

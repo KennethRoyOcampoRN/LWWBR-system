@@ -9334,3 +9334,17 @@ Third, two test names still described deleting a setting that the fix
 had already changed to setting it directly instead — renamed to match
 what they actually do now, with a note on why the one remaining case
 isn't covered here.
+
+**Two more corrections, same round, found by review:** the decision-49
+diagnosis had been built from which tests were failing, which missed
+two more of the identical latent bug that happened to pass by luck —
+one test's imports never actually reached the database library, so
+nothing refilled what it deleted. Both fixed the same way as the
+first two. Separately, the database-URL fallback had been reading the
+*whole* configuration file instead of just the one setting it needed
+— on the mini PC that would have quietly pulled in a dozen other real
+values (a live file-storage key, a live email key, and more) into
+every test run, which is a worse failure than a red suite and gives
+no warning when it happens. Fixed to read only the two values it's
+actually after, nothing else in the file, confirmed by checking
+directly that nothing else leaked through.
