@@ -88,6 +88,11 @@ export const UNIT_STATUS_TRANSITIONS: Record<UnitStatusKey, UnitStatusTransition
   ],
   CLEANING: [
     { to: 'CLEANED', permission: 'unit:update_status', trigger: 'manual' },
+    // Spec.md §13 decision 50 (2026-12-02), client decision: a room
+    // found Ready during cleaning (a false-dirty tile, a quick touch-up)
+    // had nowhere to go but through CLEANED first — the same ceremony
+    // decision 42 already cut for VACANT_DIRTY -> READY, applied here.
+    { to: 'READY', permission: 'unit:update_status', trigger: 'manual' },
     { to: 'OUT_OF_ORDER', permission: 'unit:block', trigger: 'manual' },
     { to: 'BLOCKED', permission: 'unit:block', trigger: 'manual' },
   ],
@@ -104,6 +109,11 @@ export const UNIT_STATUS_TRANSITIONS: Record<UnitStatusKey, UnitStatusTransition
     // need the SYSTEM_ADMIN override below; only the two tied to M4's
     // booking flow still do.
     { to: 'READY', permission: 'unit:update_status', trigger: 'manual' },
+    // Spec.md §13 decision 50 (2026-12-02): a room found dirty again at
+    // final inspection — the other place decision 42's ceremony cut
+    // still bit — now has a direct way back to VACANT_DIRTY instead of
+    // only the force-correction panel.
+    { to: 'VACANT_DIRTY', permission: 'unit:update_status', trigger: 'manual' },
     { to: 'OUT_OF_ORDER', permission: 'unit:block', trigger: 'manual' },
     { to: 'BLOCKED', permission: 'unit:block', trigger: 'manual' },
   ],
@@ -111,6 +121,10 @@ export const UNIT_STATUS_TRANSITIONS: Record<UnitStatusKey, UnitStatusTransition
     // "READY -> OCCUPIED happens automatically on booking check-in." No
     // booking module yet (M4) to call this automatically.
     { to: 'OCCUPIED', permission: 'unit:manage', trigger: 'automatic' },
+    // Spec.md §13 decision 50 (2026-12-02): a Ready room found dirty
+    // again before anyone checked in (a spill, a false mark) can now go
+    // straight back to VACANT_DIRTY manually, same reasoning as above.
+    { to: 'VACANT_DIRTY', permission: 'unit:update_status', trigger: 'manual' },
     { to: 'OUT_OF_ORDER', permission: 'unit:block', trigger: 'manual' },
     { to: 'BLOCKED', permission: 'unit:block', trigger: 'manual' },
   ],
@@ -118,11 +132,30 @@ export const UNIT_STATUS_TRANSITIONS: Record<UnitStatusKey, UnitStatusTransition
     // "OCCUPIED -> VACANT_DIRTY happens automatically on check-out **and**
     // auto-creates a HOUSEKEEPING work order" — both the transition and
     // the auto-created ticket land with M4's check-out flow.
+    //
+    // Spec.md §13 decision 50 (2026-12-02): OCCUPIED is the one
+    // deliberate exception to that decision's otherwise-open graph —
+    // see the decision text. Left exactly as it was; nothing manual may
+    // enter or leave this status, in either direction.
     { to: 'VACANT_DIRTY', permission: 'unit:manage', trigger: 'automatic' },
     { to: 'OUT_OF_ORDER', permission: 'unit:block', trigger: 'manual' },
   ],
-  OUT_OF_ORDER: [{ to: 'VACANT_DIRTY', permission: 'unit:block', trigger: 'manual' }],
-  BLOCKED: [{ to: 'VACANT_DIRTY', permission: 'unit:block', trigger: 'manual' }],
+  // Spec.md §13 decision 50 (2026-12-02), client decision: a repaired or
+  // unblocked room used to have exactly one way out, to VACANT_DIRTY,
+  // which made the system-admin-only Force status correction panel —
+  // an emergency data-repair tool — the only way to do an ordinary
+  // thing. Both exits now open fully, gated to the same `unit:block`
+  // permission each already used for its own blocking direction.
+  OUT_OF_ORDER: [
+    { to: 'VACANT_DIRTY', permission: 'unit:block', trigger: 'manual' },
+    { to: 'READY', permission: 'unit:block', trigger: 'manual' },
+    { to: 'BLOCKED', permission: 'unit:block', trigger: 'manual' },
+  ],
+  BLOCKED: [
+    { to: 'VACANT_DIRTY', permission: 'unit:block', trigger: 'manual' },
+    { to: 'READY', permission: 'unit:block', trigger: 'manual' },
+    { to: 'OUT_OF_ORDER', permission: 'unit:block', trigger: 'manual' },
+  ],
 };
 
 // `from` is typed as UnitStatusKey (the forward-only 5 statuses), but

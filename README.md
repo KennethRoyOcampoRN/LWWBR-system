@@ -9242,3 +9242,41 @@ two things already on their screen.
 Verification: `apps/api` billing suite 98/98, `npm run typecheck`/`lint`
 clean, full `apps/api` suite unchanged at 788/800 (same 9, now explained
 rather than asserted away).
+
+### Out of Order and Blocked both open to Ready/each other; the same ceremony cut from Dirty->Ready extends to two more spots (spec.md §13 decision 50), 2026-12-02
+
+Found on a real board: a repaired room stuck at Out of order had
+exactly one manual way out, to Dirty, so the client's workaround was
+reaching for the system-admin-only Force status correction panel — an
+emergency repair tool being used for an everyday move. His words: "the
+user must be able to change to any status."
+
+Out of Order and Blocked now each open to the other two real exits
+(Ready, and each other), under the same permission each already used
+for its own blocking move. Cleaning can now go straight to Ready, and
+both Cleaned and Ready can go straight back to Dirty — the same
+shortcut already given to Dirty->Ready gets extended to the two other
+spots a room can legitimately be found dirty again or need a fast way
+back to Ready. The one thing this deliberately does not touch, in
+either direction, is Occupied — nothing manual may put a room into
+Occupied (it comes from a real booking) or take it out of one, and
+that stays true. The system-admin override stays the only way to
+touch Occupied at all.
+
+Worth saying plainly: the room board no longer enforces any particular
+housekeeping order — a room can be marked Ready without ever having
+been marked Cleaned. That's not an oversight. It's the client choosing
+speed over the paper trail for the second time (the first was the
+direct Dirty->Ready shortcut a few rounds back), and both times he's
+said so himself. The slower, fully-recorded path still works for
+whoever wants it; this only adds faster ones alongside it.
+
+Checked, not assumed, that the single-room drawer and the bulk-status
+dropdown both pick this up automatically, since both read from the
+same underlying table — tested an actual Out-of-order room through
+both, including clicking the real "Mark Ready" button and confirming
+it fires the real status request, not just checking the table in
+isolation.
+
+Verification: `packages/shared` 101/101, `apps/api` 788/800 (unchanged),
+`apps/web` 248/248, `npm run typecheck`/`lint` clean.

@@ -20,9 +20,19 @@ describe('unit status transition table (spec §7.1, revised 2026-08-22: INSPECTE
     expect(canTransition('OCCUPIED', 'VACANT_DIRTY')).toBe(true);
   });
 
-  it('rejects skipping a step in the main cycle, except the client-approved VACANT_DIRTY -> READY shortcut', () => {
+  it('rejects skipping VACANT_DIRTY -> CLEANED, the one hop decision 50 did not open', () => {
     expect(canTransition('VACANT_DIRTY', 'CLEANED')).toBe(false);
-    expect(canTransition('CLEANING', 'READY')).toBe(false);
+  });
+
+  it('allows CLEANING -> READY directly (spec.md §13 decision 50), the same shortcut decision 42 gave VACANT_DIRTY -> READY', () => {
+    // Client decision, 2026-12-02: a room found Ready mid-cleaning (a
+    // false-dirty tile, a quick touch-up) had nowhere to go but through
+    // CLEANED first. Added, not substituted — CLEANING -> CLEANED still
+    // works for whoever wants the slower, recorded path.
+    const direct = getTransition('CLEANING', 'READY');
+    expect(direct?.permission).toBe('unit:update_status');
+    expect(direct?.trigger).toBe('manual');
+    expect(canTransition('CLEANING', 'CLEANED')).toBe(true);
   });
 
   it('allows VACANT_DIRTY -> READY directly (spec.md §13 decision 42), alongside the CLEANING/CLEANED path, not instead of it', () => {
@@ -50,7 +60,7 @@ describe('unit status transition table (spec §7.1, revised 2026-08-22: INSPECTE
     expect(RETIRED_UNIT_STATUS_KEYS).toEqual(['INSPECTED']);
   });
 
-  it('allows OUT_OF_ORDER and BLOCKED from almost every state, both returning only to VACANT_DIRTY', () => {
+  it('allows OUT_OF_ORDER and BLOCKED from almost every state', () => {
     for (const status of UNIT_STATUS_KEYS) {
       if (status === 'OUT_OF_ORDER' || status === 'BLOCKED') continue;
       if (status === 'OCCUPIED') {
@@ -62,8 +72,54 @@ describe('unit status transition table (spec §7.1, revised 2026-08-22: INSPECTE
       expect(canTransition(status, 'OUT_OF_ORDER')).toBe(true);
       expect(canTransition(status, 'BLOCKED')).toBe(true);
     }
-    expect(UNIT_STATUS_TRANSITIONS.OUT_OF_ORDER.map((t) => t.to)).toEqual(['VACANT_DIRTY']);
-    expect(UNIT_STATUS_TRANSITIONS.BLOCKED.map((t) => t.to)).toEqual(['VACANT_DIRTY']);
+  });
+
+  it('opens OUT_OF_ORDER and BLOCKED to all three real exits (spec.md §13 decision 50), not only VACANT_DIRTY', () => {
+    // Client decision, 2026-12-02: a repaired or unblocked room used to
+    // have exactly one way out, forcing the system-admin-only Force
+    // status correction panel for an ordinary move. Both now open fully
+    // to each other and to READY, under the same unit:block permission
+    // each already used for its own blocking direction — OCCUPIED stays
+    // unreachable from either, by construction (see the test below).
+    for (const to of ['VACANT_DIRTY', 'READY', 'BLOCKED'] as const) {
+      const t = getTransition('OUT_OF_ORDER', to);
+      expect(t?.permission).toBe('unit:block');
+      expect(t?.trigger).toBe('manual');
+    }
+    for (const to of ['VACANT_DIRTY', 'READY', 'OUT_OF_ORDER'] as const) {
+      const t = getTransition('BLOCKED', to);
+      expect(t?.permission).toBe('unit:block');
+      expect(t?.trigger).toBe('manual');
+    }
+    expect(new Set(UNIT_STATUS_TRANSITIONS.OUT_OF_ORDER.map((t) => t.to))).toEqual(
+      new Set(['VACANT_DIRTY', 'READY', 'BLOCKED']),
+    );
+    expect(new Set(UNIT_STATUS_TRANSITIONS.BLOCKED.map((t) => t.to))).toEqual(
+      new Set(['VACANT_DIRTY', 'READY', 'OUT_OF_ORDER']),
+    );
+  });
+
+  it('allows CLEANED and READY back to VACANT_DIRTY directly (spec.md §13 decision 50) — the second ceremony cut', () => {
+    // Client decision, 2026-12-02: a room found dirty again at final
+    // inspection, or before anyone checked in, used to have no manual
+    // way back to VACANT_DIRTY either.
+    expect(getTransition('CLEANED', 'VACANT_DIRTY')?.permission).toBe('unit:update_status');
+    expect(getTransition('CLEANED', 'VACANT_DIRTY')?.trigger).toBe('manual');
+    expect(getTransition('READY', 'VACANT_DIRTY')?.permission).toBe('unit:update_status');
+    expect(getTransition('READY', 'VACANT_DIRTY')?.trigger).toBe('manual');
+  });
+
+  it("OCCUPIED stays the one exception to decision 50's otherwise-open graph — unreachable by any manual move, from any state", () => {
+    // Nothing manual may set a room to OCCUPIED (it's derived from a
+    // live BookingUnit) — unit:force_status is the only way to enter
+    // it. Decision 50 deliberately leaves OCCUPIED's own existing exits
+    // (the automatic VACANT_DIRTY, and the pre-existing manual
+    // OUT_OF_ORDER) untouched; it's entry into OCCUPIED that must stay
+    // impossible by any manual move, from every other state.
+    for (const from of UNIT_STATUS_KEYS) {
+      if (from === 'OCCUPIED') continue;
+      expect(UNIT_STATUS_TRANSITIONS[from].some((t) => t.to === 'OCCUPIED' && t.trigger === 'manual')).toBe(false);
+    }
   });
 
   it('CLEANED -> READY is now a normal manual transition gated by unit:update_status, not workorder:verify', () => {
@@ -103,8 +159,8 @@ describe('unit status transition table (spec §7.1, revised 2026-08-22: INSPECTE
 describe('allowedManualTransitions', () => {
   it('returns only manual transitions the given permissions actually grant', () => {
     const housekeeping = { 'unit:update_status': 'ALL' };
-    expect(allowedManualTransitions('CLEANING', housekeeping)).toEqual(['CLEANED']);
-    expect(allowedManualTransitions('CLEANED', housekeeping)).toEqual(['READY']);
+    expect(allowedManualTransitions('CLEANING', housekeeping)).toEqual(['CLEANED', 'READY']);
+    expect(allowedManualTransitions('CLEANED', housekeeping)).toEqual(['READY', 'VACANT_DIRTY']);
   });
 
   it('never includes automatic-only transitions, even for a caller with unit:manage', () => {

@@ -1134,4 +1134,74 @@ describe('UnitsPage — bulk status change', () => {
     expect(screen.queryByLabelText('Select room D01')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Select all Dirty/ })).not.toBeInTheDocument();
   });
+
+  // Spec.md §13 decision 50 (2026-12-02): both the drawer's own button
+  // list and this bulk dropdown read allowedManualTransitions/
+  // BULK_MANUAL_TARGET_STATUSES — this proves that's actually true for
+  // the newly-opened exits, not assumed, per the review's own standing
+  // concern ("a status change that looked available and did nothing").
+  it('offers Out of order -> Ready/Blocked as real bulk targets, not just back to Dirty (spec.md §13 decision 50)', async () => {
+    const user = userEvent.setup();
+    const blockUser = { ...managerUser, permissions: { ...managerUser.permissions, 'unit:block': 'ALL' } };
+    const outOfOrderRoom = {
+      id: 'u1', code: 'R01', name: 'Room R01', unitTypeId: 't1', type: 'ROOM', capacity: 2, floor: null,
+      status: 'OUT_OF_ORDER', version: 0, notes: null, isActive: true, sortOrder: 0, latestNote: null, currentBooking: null,
+    };
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: blockUser });
+      if (url.endsWith('/units')) return jsonResponse(200, { units: [outOfOrderRoom] });
+      if (url.endsWith('/unit-types')) return jsonResponse(200, { unitTypes: [] });
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    window.history.pushState({}, '', '/units');
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByLabelText('Select room R01')).toBeInTheDocument());
+    await user.click(screen.getByLabelText('Select room R01'));
+
+    const select = await screen.findByLabelText('Change selected rooms to');
+    expect(within(select).getByRole('option', { name: 'Dirty (1 of 1)' })).toBeInTheDocument();
+    expect(within(select).getByRole('option', { name: 'Ready (1 of 1)' })).toBeInTheDocument();
+    expect(within(select).getByRole('option', { name: 'Blocked (1 of 1)' })).toBeInTheDocument();
+  });
+
+  it('opens an Out of order room\'s own drawer and uses the real "Mark Ready" button, no Force status correction needed (spec.md §13 decision 50)', async () => {
+    const user = userEvent.setup();
+    const blockUser = { ...managerUser, permissions: { ...managerUser.permissions, 'unit:block': 'ALL' } };
+    const outOfOrderRoom = {
+      id: 'unit_1', code: 'R01', name: 'Room R01', unitTypeId: 't1', type: 'ROOM', capacity: 2, floor: null,
+      status: 'OUT_OF_ORDER', version: 2, notes: null, isActive: true, sortOrder: 0, latestNote: null, currentBooking: null,
+    };
+    let statusBody: unknown = null;
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: blockUser });
+      if (url.endsWith('/units')) return jsonResponse(200, { units: [outOfOrderRoom] });
+      if (url.endsWith('/unit-types')) return jsonResponse(200, { unitTypes: [] });
+      if (url.match(/\/units\/unit_1\/timeline$/)) return jsonResponse(200, { events: [] });
+      if (url.match(/\/units\/unit_1\/bookings$/)) return jsonResponse(200, { bookings: [] });
+      if (url.endsWith('/units/unit_1/status')) {
+        statusBody = init?.body ? JSON.parse(init.body as string) : null;
+        return jsonResponse(200, { id: 'unit_1', status: 'READY', version: 3 });
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    window.history.pushState({}, '', '/units');
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByText('R01')).toBeInTheDocument());
+    await user.click(screen.getByText('R01'));
+
+    // The system-admin-only Force status correction panel must not be
+    // what this test exercises — blockUser holds unit:block, not
+    // unit:force_status, so it isn't even rendered.
+    expect(screen.queryByText('Force status correction')).not.toBeInTheDocument();
+    const markReady = await screen.findByRole('button', { name: 'Mark Ready' });
+    await user.click(markReady);
+
+    await waitFor(() => expect(statusBody).toEqual({ toStatus: 'READY', version: 2 }));
+  });
 });
