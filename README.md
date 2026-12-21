@@ -9348,3 +9348,44 @@ every test run, which is a worse failure than a red suite and gives
 no warning when it happens. Fixed to read only the two values it's
 actually after, nothing else in the file, confirmed by checking
 directly that nothing else leaked through.
+
+### Billing summary stops reading an uncharged room as a settled bill (spec.md §13 decision 52), 2026-12-21
+
+The client's own screenshot: guest and room assigned, rate plan
+selected, "Amount due ₱0.00." The room charge is posted by hand from
+Manage rooms, not automatically, but the summary said nothing about
+that — and an unqualified ₱0.00 reads as settled, not as nothing
+posted yet. Even the client, who specified this exact screen, read it
+as the rate failing to appear. A cashier at a counter with a guest
+waiting would read it the same way, and the failure mode behind that
+misreading is a guest checked out on a bill nobody actually charged.
+
+Fixed where the cashier is already looking. When one or more assigned
+rooms have no posted charge, the summary now says so plainly right
+below Amount due — the count and which rooms, as a button, not just
+text — and clicking it jumps straight into Manage rooms with that room
+scrolled to and briefly highlighted. It's information, not a warning
+that blocks anything: this is the normal state of a booking before
+it's charged, so it reads calm, not alarming. The Amount due figure
+itself also gets a small note while any room is still uncharged, so
+the number is never read alone. The number isn't wrong and isn't
+changed — only a word next to it, since the zero itself is a true
+fact about the account right now.
+
+Deliberately did not make the charge post itself automatically. The
+client has now said twice that he expects the room cost to just
+appear — that may well be the right direction — but it's a real
+decision with consequences (what happens on a rate-plan change, a room
+move, a date correction) that deserves its own deliberate answer, not
+a side effect of fixing a confusing screen.
+
+Also investigated, not changed, per a direct question: can a rate plan
+be selected when it has no price set for the room being billed? Yes —
+confirmed in the code. The picker offers every active plan regardless
+of whether it covers the specific room's type; the gap is only caught
+later, when the cashier actually tries to price or post the charge.
+So the client's instinct was right twice over: he could, and did,
+pick a plan with nothing behind it for his room, and the picker never
+said so. Left as a reported finding, since the right fix (filtering
+the picker, or flagging an uncovered plan in it) is its own design
+decision, not a one-line patch.

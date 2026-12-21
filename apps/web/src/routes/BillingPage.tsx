@@ -425,6 +425,18 @@ export function BillingPage() {
   // so the draw/deduction actually appears or disappears live.
   const [applyAvailableCredit, setApplyAvailableCredit] = useState(true);
 
+  // Spec.md §13 decision 52 (2026-12-21), client testing: "Amount due
+  // ₱0.00" read as a settled bill rather than as "nothing posted yet" —
+  // the room charge isn't automatic, it's posted by hand from Manage
+  // rooms, and the summary said nothing about that gap. roomRefs/
+  // highlightedRoomId exist only to make the summary's own "N room(s)
+  // not yet charged" notice (below) a real jump-to-it link rather than
+  // information the cashier still has to go hunting for — clicking it
+  // opens Manage rooms and both scrolls to and briefly highlights the
+  // specific room's own row.
+  const roomRefs = useRef<Record<string, HTMLLIElement | null>>({});
+  const [highlightedRoomId, setHighlightedRoomId] = useState<string | null>(null);
+
   function draftBody() {
     return {
       guestContactNo: guestContactNo.trim() || null,
@@ -601,6 +613,24 @@ export function BillingPage() {
       setRoomActionError(err instanceof ApiRequestError ? err.message : 'Could not update the guest count.');
     }
   }
+
+  // Spec.md §13 decision 52 (2026-12-21): the summary card's "N room(s)
+  // not yet charged" notice is a real jump-to-it link, not just a
+  // count — opens Manage rooms (if it isn't already) and leaves it to
+  // the effect below to scroll to and briefly highlight that room's own
+  // row once it's in the DOM.
+  function goToUnchargedRoom(bookingUnitId: string) {
+    setRightPanel('manageRooms');
+    setHighlightedRoomId(bookingUnitId);
+  }
+
+  useEffect(() => {
+    if (!highlightedRoomId || rightPanel !== 'manageRooms') return;
+    const node = roomRefs.current[highlightedRoomId];
+    node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const timer = setTimeout(() => setHighlightedRoomId(null), 2500);
+    return () => clearTimeout(timer);
+  }, [highlightedRoomId, rightPanel]);
 
   async function handlePostCharge() {
     if (!bookingId) return;
@@ -1068,6 +1098,17 @@ export function BillingPage() {
   }
 
   const activeUnits = booking !== 'loading' && booking !== 'error' ? booking.units.filter((u) => !u.releasedAt) : [];
+  // Spec.md §13 decision 52 (2026-12-21): the exact "already charged"
+  // predicate Manage rooms uses for its own postedCharge lookup below,
+  // lifted up here so the summary card can say the same thing before
+  // the cashier ever opens that panel. `parentChargeId == null` is the
+  // same decision-38 guard — a never-receipted extra-person line shares
+  // source/sourceId with its parent room charge and must not be
+  // mistaken for the room itself having been charged.
+  const unchargedRooms = activeUnits.filter(
+    (bu) => !folioCharges.some((c) => c.source === 'ROOM' && c.sourceId === bu.id && c.status !== 'VOIDED' && c.parentChargeId == null),
+  );
+  const firstUnchargedRoom = unchargedRooms[0];
   // Spec.md §13 decision 19: the Payments section's own outstanding-
   // balance readout and the Deductions section's automatic-downpayment
   // readout both need the loaded preview, same narrowing idiom as
@@ -1227,7 +1268,48 @@ export function BillingPage() {
                       Command Center's KPI tiles already had before
                       this round. */}
                   <p className={NUMERIC_HERO}>{formatPeso(preview.outstandingBalance)}</p>
+                  {/* Spec.md §13 decision 52 (2026-12-21), client
+                      testing: a label beside the figure itself, not
+                      just the notice box below — the client's own
+                      report was misreading "Amount due ₱0.00" as
+                      "settled" without ever reading that far, so the
+                      number needs its own qualifier right where his
+                      eye actually lands, not only further down the
+                      card. Chosen over suppressing the "settled"
+                      reading some other way (graying the figure out,
+                      say) because the amount itself is correct and
+                      real — zero payments and zero discounts are true
+                      facts — only the *reading* of "zero therefore
+                      done" is wrong, so the fix is a word next to the
+                      number, not a different-looking number. */}
+                  {unchargedRooms.length > 0 && (
+                    <p className="mt-0.5 text-xs font-medium text-warning-600">
+                      Not final — {unchargedRooms.length} room{unchargedRooms.length === 1 ? '' : 's'} not yet charged
+                    </p>
+                  )}
                 </div>
+                {/* Spec.md §13 decision 52 (2026-12-21), client testing:
+                    the booking's own screenshot — Amount due ₱0.00 with
+                    nothing posted — read as a settled bill, not as "not
+                    charged yet." Information, not an error: this is the
+                    ordinary state of a booking before the cashier posts
+                    its room charge, so warning colour, never danger, and
+                    nothing here blocks anything. A button, not just
+                    text, so the cashier never has to work out which of
+                    the five buttons below leads to the missing step. */}
+                {firstUnchargedRoom && (
+                  <button
+                    type="button"
+                    onClick={() => goToUnchargedRoom(firstUnchargedRoom.id)}
+                    className="flex flex-col items-start gap-0.5 rounded-lg border border-warning-300 bg-warning-50 p-3 text-left text-sm text-warning-700 hover:bg-warning-100"
+                  >
+                    <span className="font-semibold">
+                      {unchargedRooms.length} room{unchargedRooms.length === 1 ? '' : 's'} not yet charged —{' '}
+                      {unchargedRooms.map((u) => u.unit.code).join(', ')}
+                    </span>
+                    <span className="text-xs underline">Go to Manage rooms</span>
+                  </button>
+                )}
                 {/* Spec.md §13 decisions 23/24: the whole-account
                     bridge — reads the exact same server-computed
                     fields the headline above reads, so this box's own
@@ -1627,7 +1709,15 @@ export function BillingPage() {
                       ? folioCharges.find((c) => c.parentChargeId === postedCharge.id && c.status !== 'VOIDED')
                       : undefined;
                     return (
-                      <li key={bu.id} className="flex flex-col gap-2 rounded-lg border border-gray-200 p-3">
+                      <li
+                        key={bu.id}
+                        ref={(node) => {
+                          roomRefs.current[bu.id] = node;
+                        }}
+                        className={`flex flex-col gap-2 rounded-lg border p-3 transition-colors ${
+                          highlightedRoomId === bu.id ? 'border-warning-500 bg-warning-50' : 'border-gray-200'
+                        }`}
+                      >
                         <div className="flex flex-col gap-2">
                           <span className="text-sm font-medium text-ink">
                             {bu.unit.code} — {bu.unit.name}

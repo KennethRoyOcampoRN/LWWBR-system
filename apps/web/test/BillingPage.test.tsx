@@ -189,6 +189,68 @@ describe('BillingPage', () => {
     expect(screen.getByText('Running Balance')).toBeInTheDocument();
   });
 
+  // Spec.md §13 decision 52 (2026-12-21), client testing: the client
+  // read "Amount due ₱0.00" with nothing posted as a settled bill, not
+  // as "not charged yet" — the room charge is posted by hand from
+  // Manage rooms, and the summary said nothing about the gap.
+  it('says plainly on the summary that a room has not been charged, qualifies Amount due, and jumps to that room in Manage rooms', async () => {
+    const user = userEvent.setup();
+    // jsdom has no real layout engine, so scrollIntoView is unimplemented
+    // — stub it so the click handler's own call doesn't throw.
+    Element.prototype.scrollIntoView = vi.fn();
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+      if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
+      if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      // No posted room charge at all — exactly the client's screenshot:
+      // guest and room assigned, rate plan selected, nothing charged.
+      if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
+        return jsonResponse(200, { folioCharges: [] });
+      }
+      if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
+      if (url.includes('/bookings/booking_1/rate-plans/price')) {
+        return jsonResponse(200, { unitPrice: 1100, qty: 2, amount: 2200, extraPerson: null, warning: null });
+      }
+      if (url.includes('/bookings/booking_1/rate-plans')) {
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'WEEKDAYS' }], suggestedRatePlanId: 'plan_1' });
+      }
+      if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
+        return jsonResponse(200, emptyPreview);
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    window.history.pushState({}, '', '/billing/booking_1');
+
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Bill guest' })).toBeInTheDocument());
+
+    // The summary's own notice, next to Amount due — names the count
+    // and the room, not just "not charged."
+    const notice = await screen.findByRole('button', { name: /1 room not yet charged — R01/ });
+    expect(within(notice).getByText('Go to Manage rooms')).toBeInTheDocument();
+
+    // The Amount due figure itself carries the same qualifier, so the
+    // ₱0.00 right above it is never read alone as "settled."
+    expect(screen.getByText('Not final — 1 room not yet charged')).toBeInTheDocument();
+
+    // Information, not an error — warning colour, nothing disabled.
+    expect(notice.className).toContain('border-warning-300');
+    expect(notice.className).not.toContain('danger');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // Clicking it is the actual jump: opens Manage rooms (closed by
+    // default) with no extra step to find which of the five buttons
+    // leads there.
+    expect(screen.queryByRole('button', { name: 'Charge room to folio' })).not.toBeInTheDocument();
+    await user.click(notice);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeInTheDocument());
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+  });
+
   // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): day-tour
   // pricing and the extra-person line, both wired end to end through
   // the Manage Rooms screen.
