@@ -3,6 +3,7 @@ import {
   BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY,
   isBookableUnitKind,
   type BookingStatusKey,
+  type ChargeTypeKey,
   type PermissionKey,
   type PermissionScope,
   type RoleKey,
@@ -19,7 +20,7 @@ import { applyAutomaticUnitStatusChange } from '../units/service.js';
 // Spec.md §13 decision 18 (2026-11-06): checkout's own warn-but-allow
 // balance check reads the same whole-account truth the printed receipt
 // does — one computation, not two independently-maintained ones.
-import { getFolioOutstandingBalance } from '../billing/service.js';
+import { getFolioOutstandingBalance, postFolioCharge } from '../billing/service.js';
 import type {
   AddUnitToBookingInput,
   CheckInBookingInput,
@@ -63,6 +64,38 @@ interface BookingActor {
   department: string;
   roles: readonly RoleKey[];
   permissions: Partial<Record<PermissionKey, PermissionScope>>;
+}
+
+// Spec.md §13 decision 53 (2026-12-21), item 5: "post the room charge
+// automatically on booking creation, once a plan and a room are both
+// present, through the existing postFolioCharge ROOM path — no new
+// pricing code." Called right after a BookingUnit exists, for each
+// room, once per creation call. Never allowed to fail the booking
+// itself — a guest and a room existing is the real event; the charge
+// is a convenience on top of it, and a gap here is never silent in the
+// way that matters: decision 52's own uncharged-room notice on the
+// billing summary catches exactly this case, by design, whatever the
+// reason (no checkout date yet on a walk-up OVERNIGHT room, the chosen
+// plan not covering this room's unit type, a rate-plan mismatch against
+// a sibling booking already charged under a different plan). The
+// button stays the one path for all of those — this call is the
+// exception getting handled automatically, not a replacement for it.
+async function tryAutoPostRoomCharge(
+  bookingId: string,
+  bookingUnitId: string,
+  ratePlanId: string,
+  chargeType: ChargeTypeKey,
+  actor: BookingActor,
+): Promise<void> {
+  try {
+    await postFolioCharge(
+      bookingId,
+      { source: 'ROOM', sourceId: bookingUnitId, ratePlanId, chargeType, confirmRatePlanMismatch: false },
+      { id: actor.id },
+    );
+  } catch (error) {
+    console.error(`Auto-post of room charge failed for booking ${bookingId}/unit ${bookingUnitId} — left uncharged:`, error);
+  }
 }
 
 // totalAmount/rate are nullable now (Prisma schema, 2026-08-24) — pricing
@@ -267,12 +300,27 @@ export async function checkInBooking(input: CheckInBookingInput, actor: BookingA
       startAt: new Date(),
       notes: input.notes,
       createdById: actor.id,
+      ratePlanId: input.ratePlanId ?? null,
       units: { create: input.units.map((u) => ({ unitId: u.unitId, pax: u.pax ?? null })) },
     },
+    include: { units: true },
   });
 
   for (const unit of units) {
     await applyAutomaticUnitStatusChange(unit.id, 'OCCUPIED', actor);
+  }
+
+  // Spec.md §13 decision 53, item 5: a walk-up room only auto-posts
+  // when it can actually be priced without a checkout date — true for
+  // DAY_TOUR (no night count to resolve), never true for OVERNIGHT
+  // here, since this form collects no checkout date at all (see this
+  // schema's own header comment). An OVERNIGHT walk-up room stays
+  // uncharged until the cashier supplies one from Manage Rooms — the
+  // same exception item 5 itself names.
+  if (input.ratePlanId && input.chargeType === 'DAY_TOUR') {
+    for (const bu of booking.units) {
+      await tryAutoPostRoomCharge(booking.id, bu.id, input.ratePlanId, input.chargeType, actor);
+    }
   }
 
   await prisma.checkInRecord.create({
@@ -398,11 +446,25 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
       startAt: new Date(),
       notes: input.notes,
       createdById: actor.id,
+      ratePlanId: input.ratePlanId ?? null,
       units: { create: [{ unitId: unit.id, occupiedFrom, occupiedTo, pax: input.pax ?? null }] },
     },
+    include: { units: true },
   });
 
   await applyAutomaticUnitStatusChange(unit.id, 'OCCUPIED', actor);
+
+  // Spec.md §13 decision 53, item 5: both dates are always known here
+  // (unlike the walk-up form above), so this is the normal case, not
+  // the exception — a pre-arrival room with a plan chosen posts right
+  // away, through the exact same postFolioCharge path the "Charge room
+  // to folio" button uses. A failure here (no rate for this plan/unit
+  // type, a cross-booking plan mismatch) leaves the room uncharged,
+  // exactly where decision 52's uncharged-room notice already catches
+  // it — never a reason to fail the booking itself.
+  if (input.ratePlanId) {
+    await tryAutoPostRoomCharge(booking.id, booking.units[0]!.id, input.ratePlanId, input.chargeType, actor);
+  }
 
   try {
     await getRealtimeAdapter().emit('property', 'booking.status.changed', {
@@ -861,8 +923,17 @@ export async function moveBookingUnit(bookingId: string, input: MoveBookingUnitI
   }
 
   await prisma.bookingUnit.update({ where: { id: activeAssignment.id }, data: { releasedAt: now, occupiedTo: now } });
+  // Bug found in review, 2026-12-21: this used to create the new
+  // assignment with no pax at all, silently dropping the guest count —
+  // a 4-guest booking moved to another room lost the headcount, and the
+  // extra-person line that should follow the guests never got billed.
+  // Decision 38's "never block, never silent" doesn't catch this: from
+  // priceRoomCharge's point of view there's no over-capacity guest
+  // count to warn about any more, just an unremarkable empty pax field.
+  // Carrying it across is what keeps a room move from being a quiet way
+  // to lose extra-person revenue.
   await prisma.bookingUnit.create({
-    data: { bookingId, unitId: input.toUnitId, occupiedFrom: now },
+    data: { bookingId, unitId: input.toUnitId, occupiedFrom: now, pax: activeAssignment.pax },
   });
 
   await applyAutomaticUnitStatusChange(activeAssignment.unit.id, 'VACANT_DIRTY', actor);

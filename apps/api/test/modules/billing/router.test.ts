@@ -5,8 +5,9 @@ const mockPrisma = {
   user: { findFirst: vi.fn() },
   fileObject: { findFirst: vi.fn() },
   setting: { findUnique: vi.fn() },
-  booking: { findFirst: vi.fn(), findMany: vi.fn() },
-  bookingUnit: { findFirst: vi.fn(), update: vi.fn() },
+  booking: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+  bookingUnit: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+  unit: { findMany: vi.fn() },
   folioCharge: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   folioChargeOverride: { create: vi.fn() },
   folioSettlement: { create: vi.fn(), findFirst: vi.fn() },
@@ -17,7 +18,7 @@ const mockPrisma = {
   fnbOrder: { findMany: vi.fn() },
   referenceSequence: { upsert: vi.fn(), findUnique: vi.fn() },
   ratePlan: { findFirst: vi.fn(), findMany: vi.fn() },
-  ratePlanRate: { findUnique: vi.fn() },
+  ratePlanRate: { findUnique: vi.fn(), findMany: vi.fn() },
   $transaction: vi.fn(),
 };
 
@@ -100,6 +101,14 @@ beforeEach(() => {
   // exercising the 409 can delete freely.
   mockPrisma.receiptLine.findFirst.mockResolvedValue(null);
   mockPrisma.payment.findMany.mockResolvedValue([]);
+  // listRatePlanOptionsForBooking/switchBookingRatePlan's own live-room
+  // gathering, and findUncoveredRooms/annotateRatePlanCoverage's own
+  // rate lookup — no live rooms and full coverage by default, so a test
+  // not specifically exercising decision 53's coverage/refusal logic
+  // sees an uneventful, fully-covered plan list.
+  mockPrisma.bookingUnit.findMany.mockResolvedValue([]);
+  mockPrisma.unit.findMany.mockResolvedValue([]);
+  mockPrisma.ratePlanRate.findMany.mockResolvedValue([]);
   // peekNextBillingNumber's own read — no ReferenceSequence row yet by
   // default, so the previewed number starts at -01. Tests asserting a
   // specific previewed number override this explicitly.
@@ -1027,36 +1036,34 @@ describe('Folio charges', () => {
 // room charge this informs. Admin CRUD on RatePlan itself is covered in
 // apps/api/test/modules/rateplans/router.test.ts.
 describe('GET /bookings/:bookingId/rate-plans — the cashier-facing suggestion endpoint', () => {
-  const bookingUnit = {
+  // Spec.md §13 decision 53 (2026-12-21): no longer keyed on a single
+  // bookingUnitId — gathers every live room itself now, since one plan
+  // governs the whole booking, not a per-room choice.
+  const liveBookingUnit = {
     id: 'bu_1',
     bookingId: 'booking_1',
     deletedAt: null,
+    releasedAt: null,
     occupiedFrom: new Date('2026-12-08T00:00:00.000Z'), // a Tuesday
     occupiedTo: new Date('2026-12-09T00:00:00.000Z'),
-    booking: { ...booking, departureDate: null },
+    unit: { id: 'unit_1', code: 'fam 1', unitType: { id: 'type_fam', name: 'Family' } },
   };
 
   it('refuses without folio:charge', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('POC_HOUSEKEEPING'));
-    const res = await request(createApp())
-      .get('/api/v1/bookings/booking_1/rate-plans')
-      .query({ bookingUnitId: 'bu_1' })
-      .set('Cookie', authCookie());
+    const res = await request(createApp()).get('/api/v1/bookings/booking_1/rate-plans').set('Cookie', authCookie());
     expect(res.status).toBe(403);
   });
 
   it('suggests the plan this booking group was last charged a room under ("remembered")', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     mockPrisma.booking.findFirst.mockResolvedValue(booking);
-    mockPrisma.bookingUnit.findFirst.mockResolvedValue(bookingUnit);
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([liveBookingUnit]);
     mockPrisma.folioCharge.findFirst.mockResolvedValue({ id: 'charge_other', ratePlanId: 'plan_xmas' });
     mockPrisma.ratePlan.findFirst.mockResolvedValue({ id: 'plan_xmas', name: 'December Xmas', isActive: true, deletedAt: null });
     mockPrisma.ratePlan.findMany.mockResolvedValue([{ id: 'plan_1', name: 'Standard' }, { id: 'plan_xmas', name: 'December Xmas' }]);
 
-    const res = await request(createApp())
-      .get('/api/v1/bookings/booking_1/rate-plans')
-      .query({ bookingUnitId: 'bu_1' })
-      .set('Cookie', authCookie());
+    const res = await request(createApp()).get('/api/v1/bookings/booking_1/rate-plans').set('Cookie', authCookie());
 
     expect(res.status).toBe(200);
     expect(res.body.suggestedRatePlanId).toBe('plan_xmas');
@@ -1067,7 +1074,7 @@ describe('GET /bookings/:bookingId/rate-plans — the cashier-facing suggestion 
   it('falls back to a date/weekday match ("date-match") when nothing has been charged yet', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     mockPrisma.booking.findFirst.mockResolvedValue(booking);
-    mockPrisma.bookingUnit.findFirst.mockResolvedValue(bookingUnit);
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([liveBookingUnit]);
     mockPrisma.folioCharge.findFirst.mockResolvedValue(null); // nothing remembered yet
     mockPrisma.ratePlan.findMany.mockResolvedValue([
       { id: 'plan_1', name: 'Standard', startDate: null, endDate: null, weekdayMask: null, isActive: true, createdAt: new Date('2026-01-01') },
@@ -1082,10 +1089,7 @@ describe('GET /bookings/:bookingId/rate-plans — the cashier-facing suggestion 
       },
     ]);
 
-    const res = await request(createApp())
-      .get('/api/v1/bookings/booking_1/rate-plans')
-      .query({ bookingUnitId: 'bu_1' })
-      .set('Cookie', authCookie());
+    const res = await request(createApp()).get('/api/v1/bookings/booking_1/rate-plans').set('Cookie', authCookie());
 
     expect(res.status).toBe(200);
     expect(res.body.suggestedRatePlanId).toBe('plan_xmas');
@@ -1095,17 +1099,14 @@ describe('GET /bookings/:bookingId/rate-plans — the cashier-facing suggestion 
   it('falls back to "Standard" ("standard-default") when nothing is remembered and no plan date-matches', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     mockPrisma.booking.findFirst.mockResolvedValue(booking);
-    mockPrisma.bookingUnit.findFirst.mockResolvedValue(bookingUnit);
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([liveBookingUnit]);
     mockPrisma.folioCharge.findFirst.mockResolvedValue(null);
     mockPrisma.ratePlan.findMany.mockResolvedValue([
       { id: 'plan_1', name: 'Standard', startDate: null, endDate: null, weekdayMask: null, isActive: true, createdAt: new Date('2026-01-01') },
     ]);
     mockPrisma.ratePlan.findFirst.mockResolvedValue({ id: 'plan_1', name: 'Standard', isActive: true, deletedAt: null });
 
-    const res = await request(createApp())
-      .get('/api/v1/bookings/booking_1/rate-plans')
-      .query({ bookingUnitId: 'bu_1' })
-      .set('Cookie', authCookie());
+    const res = await request(createApp()).get('/api/v1/bookings/booking_1/rate-plans').set('Cookie', authCookie());
 
     expect(res.status).toBe(200);
     expect(res.body.suggestedRatePlanId).toBe('plan_1');
@@ -1115,32 +1116,240 @@ describe('GET /bookings/:bookingId/rate-plans — the cashier-facing suggestion 
   it('suggests nothing ("none") when no rate plan exists at all yet', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     mockPrisma.booking.findFirst.mockResolvedValue(booking);
-    mockPrisma.bookingUnit.findFirst.mockResolvedValue(bookingUnit);
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([liveBookingUnit]);
     mockPrisma.folioCharge.findFirst.mockResolvedValue(null);
     mockPrisma.ratePlan.findMany.mockResolvedValue([]);
     mockPrisma.ratePlan.findFirst.mockResolvedValue(null);
 
-    const res = await request(createApp())
-      .get('/api/v1/bookings/booking_1/rate-plans')
-      .query({ bookingUnitId: 'bu_1' })
-      .set('Cookie', authCookie());
+    const res = await request(createApp()).get('/api/v1/bookings/booking_1/rate-plans').set('Cookie', authCookie());
 
     expect(res.status).toBe(200);
     expect(res.body.suggestedRatePlanId).toBe(null);
     expect(res.body.reason).toBe('none');
   });
 
-  it('422s when bookingUnitId does not resolve to an existing room assignment', async () => {
+  // Spec.md §13 decision 53: annotated, never filtered — a plan with no
+  // rate for a live room's unit type still shows, naming which room.
+  it("annotates, rather than hides, a plan that doesn't cover a live room's unit type", async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     mockPrisma.booking.findFirst.mockResolvedValue(booking);
-    mockPrisma.bookingUnit.findFirst.mockResolvedValue(null);
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([liveBookingUnit]);
+    mockPrisma.folioCharge.findFirst.mockResolvedValue(null);
+    mockPrisma.ratePlan.findMany.mockResolvedValue([{ id: 'plan_1', name: 'Standard' }, { id: 'plan_xmas', name: 'December Xmas' }]);
+    // Standard covers "Family"; December Xmas doesn't.
+    mockPrisma.ratePlanRate.findMany.mockResolvedValue([{ ratePlanId: 'plan_1', unitTypeId: 'type_fam' }]);
+
+    const res = await request(createApp()).get('/api/v1/bookings/booking_1/rate-plans').set('Cookie', authCookie());
+
+    expect(res.status).toBe(200);
+    expect(res.body.ratePlans).toEqual([
+      { id: 'plan_1', name: 'Standard', uncoveredUnits: [] },
+      { id: 'plan_xmas', name: 'December Xmas', uncoveredUnits: [{ unitCode: 'fam 1', unitTypeName: 'Family' }] },
+    ]);
+  });
+});
+
+describe('GET /rate-plans/for-new-booking — CashierPage.tsx picker, before a booking exists', () => {
+  it('refuses without booking:checkin', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('POC_HOUSEKEEPING'));
+    const res = await request(createApp())
+      .get('/api/v1/rate-plans/for-new-booking')
+      .query({ unitIds: 'unit_1', checkInDate: '2026-12-21' })
+      .set('Cookie', authCookie());
+    expect(res.status).toBe(403);
+  });
+
+  it('suggests and annotates against the room(s)/dates typed into the form, nothing persisted', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('ADMIN_STAFF'));
+    mockPrisma.unit.findMany.mockResolvedValue([{ id: 'unit_1', code: 'fam 1', unitTypeId: 'type_fam', unitType: { id: 'type_fam', name: 'Family' } }]);
+    mockPrisma.ratePlan.findMany.mockResolvedValue([{ id: 'plan_1', name: 'Standard', startDate: null, endDate: null, weekdayMask: null, isActive: true, createdAt: new Date('2026-01-01') }]);
+    mockPrisma.ratePlan.findFirst.mockResolvedValue({ id: 'plan_1', name: 'Standard', isActive: true, deletedAt: null });
+    mockPrisma.ratePlanRate.findMany.mockResolvedValue([{ ratePlanId: 'plan_1', unitTypeId: 'type_fam' }]);
 
     const res = await request(createApp())
-      .get('/api/v1/bookings/booking_1/rate-plans')
-      .query({ bookingUnitId: 'bu_bogus' })
+      .get('/api/v1/rate-plans/for-new-booking')
+      .query({ unitIds: 'unit_1', checkInDate: '2026-12-21', checkOutDate: '2026-12-23' })
       .set('Cookie', authCookie());
 
+    expect(res.status).toBe(200);
+    expect(res.body.suggestedRatePlanId).toBe('plan_1');
+    expect(res.body.ratePlans).toEqual([{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }]);
+    // Nothing writes — a plain GET, no create/update call anywhere.
+    expect(mockPrisma.booking.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('PATCH /bookings/:bookingId/rate-plan — switchBookingRatePlan (spec.md §13 decision 53)', () => {
+  const liveRoom = {
+    id: 'bu_1',
+    bookingId: 'booking_1',
+    deletedAt: null,
+    releasedAt: null,
+    pax: null,
+    unit: { id: 'unit_1', code: 'fam 1', unitType: { id: 'type_fam', name: 'Family', defaultCapacity: 4 } },
+  };
+  const liveRoomCharge = {
+    id: 'charge_1',
+    bookingId: 'booking_1',
+    source: 'ROOM',
+    sourceId: 'bu_1',
+    parentChargeId: null,
+    status: 'POSTED',
+    deletedAt: null,
+    chargeType: 'OVERNIGHT',
+    qty: 2,
+    unitPrice: 1500,
+    amount: 3000,
+    postedById: 'user_1',
+  };
+  const xmasRate = { rate: 2500, dayTourRate: null, extraPersonRate: null };
+
+  function mockNewPlanActive() {
+    mockPrisma.ratePlan.findFirst.mockResolvedValue({ id: 'plan_xmas', name: 'December Xmas', isActive: true, deletedAt: null });
+  }
+
+  it('refuses without folio:charge', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('POC_HOUSEKEEPING'));
+    const res = await request(createApp())
+      .patch('/api/v1/bookings/booking_1/rate-plan')
+      .set('Cookie', authCookie())
+      .send({ ratePlanId: 'plan_xmas' });
+    expect(res.status).toBe(403);
+  });
+
+  it('refuses when the chosen plan is not active', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.booking.findFirst.mockResolvedValue(booking);
+    mockPrisma.ratePlan.findFirst.mockResolvedValue(null);
+
+    const res = await request(createApp())
+      .patch('/api/v1/bookings/booking_1/rate-plan')
+      .set('Cookie', authCookie())
+      .send({ ratePlanId: 'plan_bogus' });
+
     expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('RATE_PLAN_INACTIVE');
+  });
+
+  it('refuses outright when a live room is already receipted, naming it', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.booking.findFirst.mockResolvedValue(booking);
+    mockNewPlanActive();
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([liveRoom]);
+    mockPrisma.folioCharge.findMany.mockResolvedValueOnce([liveRoomCharge]).mockResolvedValueOnce([]);
+    mockPrisma.receiptLine.findFirst.mockResolvedValue({ id: 'rl_1', sourceChargeId: 'charge_1' });
+
+    const res = await request(createApp())
+      .patch('/api/v1/bookings/booking_1/rate-plan')
+      .set('Cookie', authCookie())
+      .send({ ratePlanId: 'plan_xmas' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('ALREADY_RECEIPTED');
+    expect(res.body.error.message).toContain('fam 1');
+    expect(mockPrisma.booking.update).not.toHaveBeenCalled();
+  });
+
+  // Spec.md §13 decision 53, item 4's own correction: scoped to live
+  // rooms only — a released room's own receipt is frozen forever and
+  // is never a reason to refuse the switch.
+  it('does not refuse for a released room\'s receipted charge — only live rooms count', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.booking.findFirst.mockResolvedValue(booking);
+    mockNewPlanActive();
+    // Only the live room is gathered at all — the released room's
+    // BookingUnit row never appears in this query's own result.
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([liveRoom]);
+    mockPrisma.folioCharge.findMany.mockResolvedValueOnce([liveRoomCharge]).mockResolvedValueOnce([]);
+    mockPrisma.receiptLine.findFirst.mockResolvedValue(null);
+    mockPrisma.ratePlanRate.findUnique.mockResolvedValue({ rate: 2500, dayTourRate: null, extraPersonRate: null });
+    mockPrisma.ratePlanRate.findMany.mockResolvedValue([{ unitTypeId: 'type_fam' }]);
+
+    const res = await request(createApp())
+      .patch('/api/v1/bookings/booking_1/rate-plan')
+      .set('Cookie', authCookie())
+      .send({ ratePlanId: 'plan_xmas' });
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.booking.update).toHaveBeenCalledWith({ where: { id: 'booking_1' }, data: { ratePlanId: 'plan_xmas' } });
+  });
+
+  it('refuses all-or-nothing when a live room\'s unit type has no rate in the target plan, naming the room and type', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.booking.findFirst.mockResolvedValue(booking);
+    mockNewPlanActive();
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([liveRoom]);
+    // Only one findMany call happens here — with no live room charges,
+    // the function never reaches the (liveRoomCharges-gated) second
+    // call for extra-person children at all.
+    mockPrisma.folioCharge.findMany.mockResolvedValueOnce([]);
+    mockPrisma.ratePlanRate.findMany.mockResolvedValue([]); // no coverage at all
+
+    const res = await request(createApp())
+      .patch('/api/v1/bookings/booking_1/rate-plan')
+      .set('Cookie', authCookie())
+      .send({ ratePlanId: 'plan_xmas' });
+
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('RATE_PLAN_RATE_MISSING');
+    expect(res.body.error.message).toContain('fam 1');
+    expect(res.body.error.message).toContain('Family');
+    expect(mockPrisma.booking.update).not.toHaveBeenCalled();
+  });
+
+  it('re-prices the live room\'s charge atomically and returns the old/new totals', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.booking.findFirst.mockResolvedValue(booking);
+    mockNewPlanActive();
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([liveRoom]);
+    mockPrisma.folioCharge.findMany.mockResolvedValueOnce([liveRoomCharge]).mockResolvedValueOnce([]);
+    mockPrisma.receiptLine.findFirst.mockResolvedValue(null);
+    mockPrisma.ratePlanRate.findMany.mockResolvedValue([{ unitTypeId: 'type_fam' }]);
+    mockPrisma.ratePlanRate.findUnique.mockResolvedValue(xmasRate);
+    mockPrisma.folioCharge.update.mockResolvedValue({});
+
+    const res = await request(createApp())
+      .patch('/api/v1/bookings/booking_1/rate-plan')
+      .set('Cookie', authCookie())
+      .send({ ratePlanId: 'plan_xmas' });
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.booking.update).toHaveBeenCalledWith({ where: { id: 'booking_1' }, data: { ratePlanId: 'plan_xmas' } });
+    // qty (nights) stays 2 — the room's own charge already carries the
+    // real night count; only the rate itself changes.
+    expect(mockPrisma.folioCharge.update).toHaveBeenCalledWith({
+      where: { id: 'charge_1' },
+      data: expect.objectContaining({ unitPrice: 2500, amount: 5000, ratePlanId: 'plan_xmas' }),
+    });
+    expect(res.body).toMatchObject({
+      ratePlanId: 'plan_xmas',
+      ratePlanName: 'December Xmas',
+      oldTotal: 3000,
+      newTotal: 5000,
+      changes: [{ bookingUnitId: 'bu_1', unitCode: 'fam 1', oldAmount: 3000, newAmount: 5000 }],
+    });
+  });
+
+  it('refuses all-or-nothing when the new plan has no day-tour rate for a live room currently charged as DAY_TOUR', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.booking.findFirst.mockResolvedValue(booking);
+    mockNewPlanActive();
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([liveRoom]);
+    mockPrisma.folioCharge.findMany
+      .mockResolvedValueOnce([{ ...liveRoomCharge, chargeType: 'DAY_TOUR', qty: 1, unitPrice: 2500, amount: 2500 }])
+      .mockResolvedValueOnce([]);
+    mockPrisma.receiptLine.findFirst.mockResolvedValue(null);
+    mockPrisma.ratePlanRate.findMany.mockResolvedValue([{ unitTypeId: 'type_fam' }]); // base rate covered
+    mockPrisma.ratePlanRate.findUnique.mockResolvedValue({ rate: 2500, dayTourRate: null, extraPersonRate: null }); // but no day-tour rate
+
+    const res = await request(createApp())
+      .patch('/api/v1/bookings/booking_1/rate-plan')
+      .set('Cookie', authCookie())
+      .send({ ratePlanId: 'plan_xmas' });
+
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('RATE_PLAN_DAYTOUR_RATE_MISSING');
+    expect(mockPrisma.booking.update).not.toHaveBeenCalled();
   });
 });
 

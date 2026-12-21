@@ -1114,6 +1114,57 @@ describe('App', () => {
       await waitFor(() => expect(unitsCallCount).toBeGreaterThan(callsBeforeSubmit));
     });
 
+    // Spec.md §13 decision 53 (2026-12-21), item 1: the walk-up form's
+    // own picker — appears once a room is selected (coverage/suggestion
+    // depend on knowing which rooms), submitted with the check-in.
+    it('shows the rate plan and charge-type fields once a room is selected, and submits both with check-in', async () => {
+      const user = userEvent.setup();
+      const adminStaffUser = {
+        ...currentUser,
+        roles: ['ADMIN_STAFF'],
+        permissions: { 'unit:read': 'ALL', 'booking:checkin': 'ALL', 'booking:checkout': 'ALL' },
+      };
+      let checkinBody: unknown = null;
+      const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/auth/me')) return jsonResponse(200, { user: adminStaffUser });
+        if (url.endsWith('/units')) return jsonResponse(200, { units: [readyUnit] });
+        if (url.endsWith('/unit-types')) return jsonResponse(200, { unitTypes: [{ id: 'type_1', name: 'Standard' }] });
+        if (url.includes('/rate-plans/for-new-booking')) {
+          return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
+        }
+        if (url.endsWith('/bookings/checkin') && init?.method === 'POST') {
+          checkinBody = JSON.parse(init.body as string);
+          return jsonResponse(201, { booking: { id: 'booking_1', referenceNo: 'EXT-100', status: 'CHECKED_IN' } });
+        }
+        return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      render(<App />);
+
+      await waitFor(() => expect(screen.getByRole('link', { name: 'Units' })).toBeInTheDocument());
+      await user.click(screen.getByRole('link', { name: 'Units' }));
+      await waitFor(() => expect(screen.getByText('Check-in')).toBeInTheDocument());
+
+      // Not shown at all before a room is selected.
+      expect(screen.queryByText('Rate plan')).not.toBeInTheDocument();
+
+      await user.type(screen.getByLabelText('Guest name'), 'Arrival Guest');
+      await user.type(screen.getByLabelText('Booking ID'), 'EXT-100');
+      await user.click(screen.getByLabelText('R01 — Room 1'));
+
+      await waitFor(() => expect(screen.getByText('Rate plan')).toBeInTheDocument());
+      expect(await screen.findByText('Suggested: Standard')).toBeInTheDocument();
+      expect((screen.getByLabelText('Overnight / Day tour') as HTMLSelectElement).value).toBe('OVERNIGHT');
+
+      await user.selectOptions(screen.getByLabelText('Rate plan'), 'plan_1');
+      await user.selectOptions(screen.getByLabelText('Overnight / Day tour'), 'DAY_TOUR');
+      await user.click(screen.getByRole('button', { name: 'Check in' }));
+
+      await waitFor(() => expect(checkinBody).toMatchObject({ ratePlanId: 'plan_1', chargeType: 'DAY_TOUR' }));
+    });
+
     it('warns rather than hard-blocking check-in from a not-yet-Ready room, then checks in on acknowledge', async () => {
       const user = userEvent.setup();
       const dirtyUnit = { ...readyUnit, status: 'VACANT_DIRTY' };

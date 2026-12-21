@@ -1,5 +1,5 @@
-import { isBookableUnitKind, type BookingStatusKey } from '@lwwbr/shared';
-import { useEffect, useState, type FormEvent } from 'react';
+import { CHARGE_TYPE_KEYS, CHARGE_TYPE_LABELS, isBookableUnitKind, type BookingStatusKey, type ChargeTypeKey } from '@lwwbr/shared';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
@@ -9,6 +9,15 @@ import { PageHeader } from '../components/PageHeader.js';
 import { StatusBadge } from '../components/StatusBadge.js';
 import { BOOKING_STATUS_BADGE_VARIANT, BOOKING_STATUS_LABELS } from '../lib/bookingStyle.js';
 import { api, ApiRequestError } from '../lib/api.js';
+
+// Spec.md §13 decision 53 (2026-12-21): shared shape between this
+// form's own rate-plan picker and BillingPage.tsx's — a plan is never
+// hidden from the picker for lacking coverage, only annotated.
+interface RatePlanOption {
+  id: string;
+  name: string;
+  uncoveredUnits: { unitCode: string; unitTypeName: string }[];
+}
 
 interface BookingRow {
   id: string;
@@ -159,12 +168,58 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Spec.md §13 decision 53 (2026-12-21), item 1: the plan is chosen
+  // right here, where the cashier is already entering dates and a room
+  // — not left to BillingPage to ask for afterward. Defaulted to the
+  // same suggestion listRatePlanOptionsForBooking itself computes
+  // (listRatePlanOptionsForNewBooking, the pre-booking twin), shown and
+  // changeable, never silently applied.
+  const [ratePlanOptions, setRatePlanOptions] = useState<RatePlanOption[]>([]);
+  const [ratePlanId, setRatePlanId] = useState('');
+  const [suggestedRatePlanId, setSuggestedRatePlanId] = useState<string | null>(null);
+  // Spec.md §13 decision 53, item "charge type stays explicit": a
+  // default, not an inference — OVERNIGHT, or DAY_TOUR once check-in
+  // equals check-out, until the cashier changes it themselves (tracked
+  // by the ref below so the default never overwrites their own choice).
+  const [chargeType, setChargeType] = useState<ChargeTypeKey>('OVERNIGHT');
+  const chargeTypeTouched = useRef(false);
+
   useEffect(() => {
     api
       .get<{ units: ReadyUnit[] }>('/units')
       .then((res) => setReadyUnits(res.units.filter((u) => u.status === 'READY' && isBookableUnitKind(u.type))))
       .catch(() => setReadyUnits([]));
   }, []);
+
+  useEffect(() => {
+    if (!chargeTypeTouched.current && form.checkInDate && form.checkOutDate) {
+      setChargeType(form.checkInDate === form.checkOutDate ? 'DAY_TOUR' : 'OVERNIGHT');
+    }
+  }, [form.checkInDate, form.checkOutDate]);
+
+  useEffect(() => {
+    if (!form.unitId || !form.checkInDate) {
+      setRatePlanOptions([]);
+      setRatePlanId('');
+      setSuggestedRatePlanId(null);
+      return;
+    }
+    const params = new URLSearchParams({ unitIds: form.unitId, checkInDate: form.checkInDate });
+    if (form.checkOutDate) params.set('checkOutDate', form.checkOutDate);
+    api
+      .get<{ ratePlans: RatePlanOption[]; suggestedRatePlanId: string | null }>(`/rate-plans/for-new-booking?${params}`)
+      .then((res) => {
+        setRatePlanOptions(res.ratePlans);
+        setSuggestedRatePlanId(res.suggestedRatePlanId);
+      })
+      .catch(() => {
+        setRatePlanOptions([]);
+        setSuggestedRatePlanId(null);
+      });
+    // Deliberately not keyed on ratePlanId itself — this effect only
+    // re-suggests when the room/dates change, never clobbering a
+    // cashier's own manual pick a moment later.
+  }, [form.unitId, form.checkInDate, form.checkOutDate]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -178,8 +233,13 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
         checkOutDate: form.checkOutDate,
         unitId: form.unitId,
         notes: form.notes.trim() || undefined,
+        ratePlanId: ratePlanId || undefined,
+        chargeType,
       });
       setForm(EMPTY_PRE_ARRIVAL_FORM);
+      setRatePlanId('');
+      chargeTypeTouched.current = false;
+      setChargeType('OVERNIGHT');
       onCreated();
       navigate(`/billing/${res.booking.id}`);
     } catch (err) {
@@ -257,6 +317,40 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
                 booked into it — see <Link to="/units" className="font-medium text-brand-600 hover:underline">Units</Link>.
               </p>
             )}
+          </Field>
+          <Field
+            label="Rate plan"
+            hint={
+              !ratePlanId && suggestedRatePlanId
+                ? `Suggested: ${ratePlanOptions.find((p) => p.id === suggestedRatePlanId)?.name ?? ''}`
+                : undefined
+            }
+          >
+            <select className={INPUT_CLASSES} value={ratePlanId} onChange={(e) => setRatePlanId(e.target.value)}>
+              <option value="">Select…</option>
+              {ratePlanOptions.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                  {p.uncoveredUnits.length > 0 ? ' — no rate for this room' : ''}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Overnight / Day tour">
+            <select
+              className={INPUT_CLASSES}
+              value={chargeType}
+              onChange={(e) => {
+                chargeTypeTouched.current = true;
+                setChargeType(e.target.value as ChargeTypeKey);
+              }}
+            >
+              {CHARGE_TYPE_KEYS.map((key) => (
+                <option key={key} value={key}>
+                  {CHARGE_TYPE_LABELS[key]}
+                </option>
+              ))}
+            </select>
           </Field>
           <Field label="Notes (optional)">
             <input className={INPUT_CLASSES} value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />

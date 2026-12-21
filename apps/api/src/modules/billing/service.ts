@@ -13,7 +13,14 @@ import { roundMoney, sumMoney } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { billingNumberScope, formatBillingNumber } from '../../lib/receiptNo.js';
 import { listUnsettledChargeToRoomOrders } from '../fnb/service.js';
-import { checkRatePlanMismatch, listActiveRatePlans, resolveRatePlanRate, suggestRatePlanForBooking } from '../rateplans/service.js';
+import {
+  annotateRatePlanCoverage,
+  checkRatePlanMismatch,
+  findUncoveredRooms,
+  listActiveRatePlans,
+  resolveRatePlanRate,
+  suggestRatePlanForBooking,
+} from '../rateplans/service.js';
 import { getResortIdentityForSnapshot } from '../settings/service.js';
 import type {
   ChangePaymentStatusInput,
@@ -378,43 +385,47 @@ export async function previewRoomCharge(
   };
 }
 
-// Spec.md §13 decision 29 (2026-11-15): backs the cashier-facing picker
-// — GET /bookings/:bookingId/rate-plans, folio:charge-gated, same
-// permission required to actually post the room charge this informs.
-// Deliberately does not call priceRoomCharge itself (that would price
-// and write back BookingUnit.occupiedFrom/occupiedTo as a side effect
-// of a read-only suggestion call) — it resolves the same stay window
-// independently, read-only, and falls back to a provisional one-night
-// window only for the suggestion's own date-match logic if neither
-// occupiedTo/departureDate nor a cashier-supplied checkOutDate resolves
-// it yet; that fallback is never persisted and never shown as a real
-// date anywhere, so a wrong guess here costs nothing — the suggestion
-// is just a pre-selection the cashier can always override.
-export async function listRatePlanOptionsForBooking(
-  bookingId: string,
-  bookingUnitId: string,
-  cashierCheckOutDate?: string,
-) {
+// Spec.md §13 decision 29 (2026-11-15), reworked under decision 53
+// (2026-12-21): backs the cashier-facing picker — GET
+// /bookings/:bookingId/rate-plans, folio:charge-gated, same permission
+// required to actually post the room charge this informs. One plan
+// now governs the whole booking (decision 53), not a choice re-made per
+// room, so this no longer takes a bookingUnitId at all — it gathers
+// every live (releasedAt null) room itself, for both halves of the
+// response: the suggestion's own stay window (earliest live room's
+// start to latest live room's end, across the whole booking, not just
+// one room picked arbitrarily) and the per-plan coverage annotation
+// (decision 53's own findUncoveredRooms/annotateRatePlanCoverage —
+// shared, not reimplemented here). A booking with no live rooms at all
+// (everything released, or billed before any room was assigned) still
+// returns a real plan list, just with an empty annotation and a
+// same-day provisional window for the suggestion's own date-match
+// logic — never persisted, never shown as a real date, so a wrong
+// guess here costs nothing.
+export async function listRatePlanOptionsForBooking(bookingId: string) {
   const booking = await requireBooking(bookingId);
-  const bookingUnit = await prisma.bookingUnit.findFirst({
-    where: { id: bookingUnitId, bookingId, deletedAt: null },
-    include: { booking: true },
+  const liveUnits = await prisma.bookingUnit.findMany({
+    where: { bookingId, deletedAt: null, releasedAt: null },
+    include: { unit: { include: { unitType: true } } },
   });
-  if (!bookingUnit) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'bookingUnitId must be an existing room assignment on this booking.');
-  }
 
-  const stayFrom = bookingUnit.occupiedFrom ?? bookingUnit.booking.arrivalDate;
-  const stayTo =
-    bookingUnit.occupiedTo ??
-    bookingUnit.booking.departureDate ??
-    (cashierCheckOutDate ? resolveManilaDate(cashierCheckOutDate) : new Date(stayFrom.getTime() + MS_PER_NIGHT));
+  const starts = liveUnits.map((u) => (u.occupiedFrom ?? booking.arrivalDate).getTime());
+  const stayFrom = new Date(starts.length > 0 ? Math.min(...starts) : booking.arrivalDate.getTime());
+  const ends = liveUnits.map((u) => (u.occupiedTo ?? booking.departureDate ?? new Date(stayFrom.getTime() + MS_PER_NIGHT)).getTime());
+  const stayTo = new Date(ends.length > 0 ? Math.max(...ends) : stayFrom.getTime() + MS_PER_NIGHT);
 
   const bookingIds = await gatherBookingIdsForBilling(booking);
-  const [ratePlans, suggestion] = await Promise.all([
+  const [activePlans, suggestion] = await Promise.all([
     listActiveRatePlans(),
     suggestRatePlanForBooking(bookingIds, stayFrom, stayTo),
   ]);
+  const rooms = liveUnits.map((u) => ({
+    bookingUnitId: u.id,
+    unitCode: u.unit.code,
+    unitTypeId: u.unit.unitType.id,
+    unitTypeName: u.unit.unitType.name,
+  }));
+  const ratePlans = await annotateRatePlanCoverage(activePlans, rooms);
   return { ratePlans, suggestedRatePlanId: suggestion.ratePlanId, reason: suggestion.reason };
 }
 
@@ -556,6 +567,217 @@ async function isReferencedByAnIssuedReceipt(chargeId: string): Promise<boolean>
 // so this still shows up there with no special-case code, exactly the
 // way every other soft-delete in this codebase already does.
 //
+// Spec.md §13 decision 53 (2026-12-21): the client's own stated
+// requirement — "the rates of every room selected will automatically
+// change based on the rate plan selected" — built as one atomic
+// operation per booking, not a per-room re-price a cashier triggers
+// individually. Three refusal rules, checked in this order, each
+// all-or-nothing for the whole booking:
+//
+// (1) Scoped to live rooms only (`releasedAt: null`) throughout — a
+// released room's own charge is already frozen forever (checked out,
+// done) and is not "a room selected" any more in the client's own
+// words, so it never factors into either the receipted-refusal below
+// or the coverage check, and is never touched by the re-price.
+//
+// (2) Refuse outright if any *live* room's own ROOM charge (or its
+// paired extra-person line) is already on an issued receipt. A
+// released room's receipt is left alone entirely (rule 1) — this is
+// specifically about a live room receipted mid-stay (a partial
+// payment receipt), where "re-price it anyway" would silently rewrite
+// a number already handed to the guest on paper. Refusing is a
+// deliberate call, not the only option — see this function's own
+// header comment history for why allow-the-unreceipted-rooms was
+// rejected: a booking priced on two plans simultaneously is exactly
+// what this whole feature exists to prevent, and it would still be
+// true even if the only receipted room were live rather than released.
+//
+// (3) Refuse outright if the new plan has no rate for any live room's
+// unit type (`findUncoveredRooms`, shared with the picker's own
+// annotation — one function, not two) — or, a gap that function
+// doesn't check since it isn't base-rate coverage: no day-tour rate
+// for a live room currently charged as DAY_TOUR. A partial re-price
+// across a multi-room booking is the worst outcome available here, so
+// this never happens — either every live room re-prices, or none do.
+export async function switchBookingRatePlan(bookingId: string, newRatePlanId: string, actor: BillingActor) {
+  await requireBooking(bookingId);
+  const newPlan = await prisma.ratePlan.findFirst({ where: { id: newRatePlanId, deletedAt: null, isActive: true } });
+  if (!newPlan) {
+    throw new ApiError(422, 'RATE_PLAN_INACTIVE', 'This rate plan is no longer active — pick a different one.');
+  }
+
+  const liveUnits = await prisma.bookingUnit.findMany({
+    where: { bookingId, deletedAt: null, releasedAt: null },
+    include: { unit: { include: { unitType: true } } },
+  });
+  const liveUnitIds = liveUnits.map((u) => u.id);
+
+  const liveRoomCharges =
+    liveUnitIds.length === 0
+      ? []
+      : await prisma.folioCharge.findMany({
+          where: { bookingId, source: 'ROOM', sourceId: { in: liveUnitIds }, status: 'POSTED', deletedAt: null, parentChargeId: null },
+        });
+  const extraPersonChildren =
+    liveRoomCharges.length === 0
+      ? []
+      : await prisma.folioCharge.findMany({
+          where: { parentChargeId: { in: liveRoomCharges.map((c) => c.id) }, status: 'POSTED', deletedAt: null },
+        });
+  const childByParentId = new Map(extraPersonChildren.map((c) => [c.parentChargeId!, c]));
+
+  for (const charge of [...liveRoomCharges, ...extraPersonChildren]) {
+    if (await isReferencedByAnIssuedReceipt(charge.id)) {
+      const unit = liveUnits.find((u) => u.id === charge.sourceId);
+      throw new ApiError(
+        409,
+        'ALREADY_RECEIPTED',
+        `${unit?.unit.code ?? 'A room'} is already receipted while still in-house — switch refused. Check that room out (or void its receipt) before switching the booking's plan.`,
+      );
+    }
+  }
+
+  const rooms = liveUnits.map((u) => ({
+    bookingUnitId: u.id,
+    unitCode: u.unit.code,
+    unitTypeId: u.unit.unitType.id,
+    unitTypeName: u.unit.unitType.name,
+  }));
+  const uncovered = await findUncoveredRooms(newRatePlanId, rooms);
+  if (uncovered.length > 0) {
+    const names = uncovered.map((r) => `${r.unitCode} (${r.unitTypeName})`).join(', ');
+    throw new ApiError(
+      422,
+      'RATE_PLAN_RATE_MISSING',
+      `"${newPlan.name}" has no rate set for: ${names}. Switch refused — set the missing rate(s) first, or choose a different plan.`,
+    );
+  }
+
+  // Resolved once per distinct unit type actually present, not once per
+  // room — a 3-room booking of the same unit type doesn't need the same
+  // lookup three times.
+  const resolvedByUnitTypeId = new Map<string, { rate: number; dayTourRate: number | null; extraPersonRate: number | null; ratePlanName: string }>();
+  for (const unit of liveUnits) {
+    if (!resolvedByUnitTypeId.has(unit.unit.unitType.id)) {
+      resolvedByUnitTypeId.set(unit.unit.unitType.id, await resolveRatePlanRate(newRatePlanId, unit.unit.unitType.id));
+    }
+  }
+  // findUncoveredRooms only checks RatePlanRate.rate's own presence
+  // (decision 53's own scope, matching resolveRatePlanRate's "always
+  // required" column) — it says nothing about dayTourRate, which stays
+  // nullable even on a covered row. A live room currently charged as
+  // DAY_TOUR needs that specific column, so it gets its own all-or-
+  // nothing check here rather than silently pricing at 0 or throwing
+  // mid-transaction.
+  const dayTourGaps: { unitCode: string; unitTypeName: string }[] = [];
+  for (const charge of liveRoomCharges) {
+    if (charge.chargeType !== 'DAY_TOUR') continue;
+    const unit = liveUnits.find((u) => u.id === charge.sourceId)!;
+    if (resolvedByUnitTypeId.get(unit.unit.unitType.id)!.dayTourRate === null) {
+      dayTourGaps.push({ unitCode: unit.unit.code, unitTypeName: unit.unit.unitType.name });
+    }
+  }
+  if (dayTourGaps.length > 0) {
+    const names = dayTourGaps.map((r) => `${r.unitCode} (${r.unitTypeName})`).join(', ');
+    throw new ApiError(
+      422,
+      'RATE_PLAN_DAYTOUR_RATE_MISSING',
+      `"${newPlan.name}" has no day-tour rate set for: ${names}. Switch refused — set the missing rate(s) first, or choose a different plan.`,
+    );
+  }
+
+  const changes: { bookingUnitId: string; unitCode: string; oldAmount: number; newAmount: number }[] = [];
+  let oldTotal = 0;
+  let newTotal = 0;
+  const planSuffix = newPlan.name === 'Standard' ? '' : ` — ${newPlan.name}`;
+
+  await prisma.$transaction(async (tx) => {
+    await tx.booking.update({ where: { id: bookingId }, data: { ratePlanId: newRatePlanId } });
+
+    for (const charge of liveRoomCharges) {
+      const unit = liveUnits.find((u) => u.id === charge.sourceId)!;
+      const resolved = resolvedByUnitTypeId.get(unit.unit.unitType.id)!;
+      const child = childByParentId.get(charge.id);
+      const oldAmount = Number(charge.amount) + (child ? Number(child.amount) : 0);
+
+      const newUnitPrice = charge.chargeType === 'DAY_TOUR' ? resolved.dayTourRate! : resolved.rate;
+      const newAmount = roundMoney(charge.qty * newUnitPrice);
+      const description =
+        charge.chargeType === 'DAY_TOUR'
+          ? `${unit.unit.unitType.name} (${unit.unit.code}) — Day tour${planSuffix}`
+          : `${unit.unit.unitType.name} (${unit.unit.code})${planSuffix}`;
+      await tx.folioCharge.update({
+        where: { id: charge.id },
+        data: { unitPrice: newUnitPrice, amount: newAmount, description, ratePlanId: newRatePlanId },
+      });
+
+      const nights = charge.chargeType === 'OVERNIGHT' ? charge.qty : 1;
+      const { extraPerson } = priceExtraPersons({
+        pax: unit.pax,
+        defaultCapacity: unit.unit.unitType.defaultCapacity,
+        extraPersonRate: resolved.extraPersonRate,
+        perNight: charge.chargeType === 'OVERNIGHT',
+        nights,
+        unitTypeName: unit.unit.unitType.name,
+        unitCode: unit.unit.code,
+        ratePlanName: newPlan.name,
+      });
+
+      let newExtraAmount = 0;
+      if (extraPerson) {
+        newExtraAmount = roundMoney(extraPerson.qty * extraPerson.unitPrice);
+        if (child) {
+          await tx.folioCharge.update({
+            where: { id: child.id },
+            data: { qty: extraPerson.qty, unitPrice: extraPerson.unitPrice, amount: newExtraAmount, description: extraPerson.description, ratePlanId: newRatePlanId },
+          });
+        } else {
+          // The new plan bills an extra person this room didn't have
+          // one for before (pax recorded after the original charge, or
+          // the new plan is simply the first to have an extraPersonRate
+          // for this unit type) — never block, never silent (decision
+          // 38) applies here exactly as it does to a fresh charge.
+          await tx.folioCharge.create({
+            data: {
+              bookingId,
+              source: 'ROOM',
+              sourceId: unit.id,
+              parentChargeId: charge.id,
+              description: extraPerson.description,
+              qty: extraPerson.qty,
+              unitPrice: extraPerson.unitPrice,
+              ratePlanId: newRatePlanId,
+              chargeType: charge.chargeType,
+              amount: newExtraAmount,
+              postedById: actor.id,
+              postedAt: new Date(),
+            },
+          });
+        }
+      } else if (child) {
+        // The new plan can't bill an extra person for this room any
+        // more (no extraPersonRate, or the guest count no longer over
+        // capacity) — the old extra-person line is stale under the new
+        // plan and is reverted the same way any other stale charge is,
+        // not left posted at a rate that no longer applies to anything.
+        await tx.folioCharge.update({ where: { id: child.id }, data: { deletedAt: new Date() } });
+      }
+
+      changes.push({ bookingUnitId: unit.id, unitCode: unit.unit.code, oldAmount: roundMoney(oldAmount), newAmount: roundMoney(newAmount + newExtraAmount) });
+      oldTotal += oldAmount;
+      newTotal += newAmount + newExtraAmount;
+    }
+  });
+
+  return {
+    ratePlanId: newRatePlanId,
+    ratePlanName: newPlan.name,
+    changes,
+    oldTotal: roundMoney(oldTotal),
+    newTotal: roundMoney(newTotal),
+  };
+}
+
 // Spec.md §13 decision 27 (2026-11-15): once a non-voided receipt
 // exists referencing this charge, it is no longer individually
 // touchable at all — per-charge void (voidFolioCharge) is removed

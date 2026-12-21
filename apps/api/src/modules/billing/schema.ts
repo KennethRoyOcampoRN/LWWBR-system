@@ -114,14 +114,34 @@ export const postFolioChargeSchema = z
   });
 export type PostFolioChargeInput = z.infer<typeof postFolioChargeSchema>;
 
-// Spec.md §13 decision 29 (2026-11-15): the cashier-facing rate-plan
-// picker's own query — same checkOutDate escape hatch postFolioCharge
-// already needs for a walk-up BookingUnit with no date on file yet.
-export const listRatePlanOptionsQuerySchema = z.object({
-  bookingUnitId: z.string().min(1),
+// Spec.md §13 decision 53 (2026-12-21): no longer takes a bookingUnitId
+// — one plan governs the whole booking now, not a per-room choice, so
+// the picker's own query has nothing left to parametrize. Kept as an
+// empty schema (not deleted) so the route handler still has something
+// to validate against if a future query param is ever added here.
+export const listRatePlanOptionsQuerySchema = z.object({});
+export type ListRatePlanOptionsQuery = z.infer<typeof listRatePlanOptionsQuerySchema>;
+
+// Spec.md §13 decision 53 (2026-12-21): the plan-switch endpoint's own
+// body — just the chosen plan. See switchBookingRatePlan's own header
+// comment (service.ts) for the refusal rules this enforces before ever
+// reaching this schema's own concern (shape only).
+export const switchRatePlanSchema = z.object({
+  ratePlanId: z.string().min(1),
+});
+export type SwitchRatePlanInput = z.infer<typeof switchRatePlanSchema>;
+
+// Spec.md §13 decision 53: CashierPage.tsx's own picker, before a
+// booking exists to hang a bookingUnitId off of. unitIds is a repeated
+// query param (?unitIds=a&unitIds=b) — Express/qs gives an array for
+// two or more but a bare string for exactly one, so this coerces either
+// shape to an array rather than rejecting the single-room case.
+export const ratePlanOptionsForNewBookingQuerySchema = z.object({
+  unitIds: z.preprocess((v) => (Array.isArray(v) ? v : [v]), z.array(z.string().min(1)).min(1).max(20)),
+  checkInDate: z.string().date(),
   checkOutDate: z.string().date().optional(),
 });
-export type ListRatePlanOptionsQuery = z.infer<typeof listRatePlanOptionsQuerySchema>;
+export type RatePlanOptionsForNewBookingQuery = z.infer<typeof ratePlanOptionsForNewBookingQuerySchema>;
 
 // Spec.md §13 decision 31 (2026-11-16): the Rooms-section rate-
 // visibility fix's own query — a chosen ratePlanId, unlike the

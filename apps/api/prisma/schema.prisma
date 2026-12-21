@@ -315,6 +315,7 @@ model RatePlan {
   createdBy User           @relation(fields: [createdById], references: [id])
   rates     RatePlanRate[]
   charges   FolioCharge[]
+  bookings  Booking[]
 }
 
 // One row per (plan, unit type) — a plan is a complete price list, not
@@ -494,8 +495,21 @@ model Booking {
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
   deletedAt     DateTime?
+  // Spec.md §13 decision 53 (2026-12-21): the client's own requirement —
+  // "the rates of every room selected will automatically change based
+  // on the rate plan selected" — which needs a plan recorded somewhere
+  // a cashier's browser session can't be the only copy of it. Set at
+  // creation (CashierPage.tsx's own picker, defaulted to the same
+  // suggestion listRatePlanOptionsForBooking already computes) and
+  // changed afterward only through billing/service.ts's
+  // switchBookingRatePlan, never written directly elsewhere — that's
+  // what keeps every live room's posted charges from silently
+  // disagreeing with this column. Nullable: a historic booking from
+  // before this column existed has none, and nothing here backfills it.
+  ratePlanId    String?
 
   createdBy        User              @relation("BookingCreatedBy", fields: [createdById], references: [id])
+  ratePlan         RatePlan?         @relation(fields: [ratePlanId], references: [id])
   units            BookingUnit[]
   checkIn          CheckInRecord?
   checkOut         CheckOutRecord?
@@ -512,6 +526,7 @@ model Booking {
   @@index([status])
   @@index([startAt, endAt])
   @@index([referenceNo])
+  @@index([ratePlanId])
 }
 
 model BookingUnit {

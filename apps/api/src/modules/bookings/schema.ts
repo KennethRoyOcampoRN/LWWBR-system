@@ -1,3 +1,4 @@
+import { CHARGE_TYPE_KEYS } from '@lwwbr/shared';
 import { z } from 'zod';
 
 // Redesign, 2026-08-24 (client decision, live-testing feedback): "this
@@ -37,6 +38,17 @@ export const checkInBookingSchema = z.object({
   // asked for" posture as every other optional field added since the
   // 2026-08-24 redesign.
   units: z.array(z.object({ unitId: z.string().min(1), pax: z.number().int().positive().optional() })).min(1).max(10),
+  // Spec.md §13 decision 53 (2026-12-21): one plan for the whole
+  // booking, chosen on this same form (CashierPage.tsx's own picker,
+  // defaulted to the suggestion) — optional only because a legacy
+  // caller or a test might omit it; the form itself always sends one
+  // once a plan is selectable at all. A single flat "Overnight/Day
+  // tour" choice for the whole walk-up submission, not per room — a
+  // walk-up group is practically always homogeneous, and decision 38's
+  // "never inferred from dates" still holds: this is a cashier-chosen
+  // default, not a guess.
+  ratePlanId: z.string().min(1).optional(),
+  chargeType: z.enum(CHARGE_TYPE_KEYS).optional().default('OVERNIGHT'),
   // Spec §7.5: "A unit that simply isn't READY yet at check-in raises a
   // warning the front desk acknowledges rather than a hard block — real
   // check-ins happen while the room is still being finished." First
@@ -135,6 +147,15 @@ export const createPreArrivalBookingSchema = z.object({
   // Spec.md §13 decision 38: one room per call already (unlike
   // checkInBookingSchema's own units array), so a single optional count.
   pax: z.number().int().positive().optional(),
+  // Spec.md §13 decision 53 (2026-12-21): the stored plan, chosen on
+  // this same form (CashierPage.tsx's own picker, defaulted to the
+  // suggestion). chargeType defaults to OVERNIGHT, or DAY_TOUR when the
+  // form's own check-in and check-out dates are typed equal — a
+  // default the cashier sees and can change, never an inference
+  // priceRoomCharge itself makes (decision 38 still holds: charge type
+  // is never guessed from dates at pricing time).
+  ratePlanId: z.string().min(1).optional(),
+  chargeType: z.enum(CHARGE_TYPE_KEYS).optional().default('OVERNIGHT'),
 });
 export type CreatePreArrivalBookingInput = z.infer<typeof createPreArrivalBookingSchema>;
 

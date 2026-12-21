@@ -9,10 +9,13 @@ import {
   overrideFolioChargeSchema,
   postFolioChargeSchema,
   previewRoomChargeQuerySchema,
+  ratePlanOptionsForNewBookingQuerySchema,
   receiptDraftSchema,
   submitPaymentSchema,
+  switchRatePlanSchema,
   voidReceiptSchema,
 } from './schema.js';
+import { listRatePlanOptionsForNewBooking } from '../rateplans/service.js';
 import {
   changePaymentStatus,
   deleteFolioCharge,
@@ -30,6 +33,7 @@ import {
   previewReceipt,
   previewRoomCharge,
   submitPayment,
+  switchBookingRatePlan,
   voidReceipt,
 } from './service.js';
 
@@ -57,6 +61,24 @@ billingRouter.post(
   }),
 );
 
+// Spec.md §13 decision 53 (2026-12-21): CashierPage.tsx's own picker,
+// before a booking exists — same cashier-facing read/suggest shape as
+// the two booking-scoped routes below, just keyed on the room(s) and
+// dates typed into the creation form instead of a real bookingId.
+// booking:checkin-gated, not folio:charge, since nothing being charged
+// exists yet — this is the permission that actually gates reaching
+// this form at all (UnitsPage's Check-in panel / CashierPage's
+// pre-arrival form).
+billingRouter.get(
+  '/rate-plans/for-new-booking',
+  requirePermission('booking:checkin'),
+  asyncHandler(async (req, res) => {
+    const query = ratePlanOptionsForNewBookingQuerySchema.parse(req.query);
+    const result = await listRatePlanOptionsForNewBooking(query.unitIds, query.checkInDate, query.checkOutDate);
+    res.status(200).json(result);
+  }),
+);
+
 // Spec.md §13 decision 29 (2026-11-15): the cashier-facing rate-plan
 // picker — folio:charge-gated, the same permission required to
 // actually post the ROOM charge this informs. rateplan:manage (the
@@ -67,8 +89,23 @@ billingRouter.get(
   '/bookings/:bookingId/rate-plans',
   requirePermission('folio:charge'),
   asyncHandler(async (req, res) => {
-    const query = listRatePlanOptionsQuerySchema.parse(req.query);
-    const result = await listRatePlanOptionsForBooking(req.params.bookingId as string, query.bookingUnitId, query.checkOutDate);
+    listRatePlanOptionsQuerySchema.parse(req.query);
+    const result = await listRatePlanOptionsForBooking(req.params.bookingId as string);
+    res.status(200).json(result);
+  }),
+);
+
+// Spec.md §13 decision 53 (2026-12-21): the client's own requirement —
+// changing the plan re-prices every live room at once, atomically, or
+// refuses outright (switchBookingRatePlan's own header comment has the
+// full refusal rules). Same folio:charge gate as posting a room charge
+// itself — this is the same kind of money-affecting action.
+billingRouter.patch(
+  '/bookings/:bookingId/rate-plan',
+  requirePermission('folio:charge'),
+  asyncHandler(async (req, res) => {
+    const body = switchRatePlanSchema.parse(req.body);
+    const result = await switchBookingRatePlan(req.params.bookingId as string, body.ratePlanId, { id: req.authUser!.id });
     res.status(200).json(result);
   }),
 );

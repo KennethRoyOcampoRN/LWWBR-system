@@ -27,6 +27,12 @@ const checkedInBooking = {
   referenceNo: '83887',
   guestName: 'Roel Villagomez',
   status: 'CHECKED_IN',
+  // Spec.md §13 decision 53 (2026-12-21): a real booking always carries
+  // this from creation now — selectedRatePlanId derives from it rather
+  // than from a local pick, so tests that expect pricing/posting to
+  // work immediately need it present on the fixture, same as a real
+  // booking created through CashierPage.tsx's own picker.
+  ratePlanId: 'plan_1',
   units: [
     {
       id: 'bu_1',
@@ -137,7 +143,7 @@ describe('BillingPage', () => {
         return jsonResponse(200, { unitPrice: 1100, qty: 2, amount: 2200 });
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
-        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard' }], suggestedRatePlanId: 'plan_1' });
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
       }
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
         previewCallCount += 1;
@@ -214,7 +220,7 @@ describe('BillingPage', () => {
         return jsonResponse(200, { unitPrice: 1100, qty: 2, amount: 2200, extraPerson: null, warning: null });
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
-        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'WEEKDAYS' }], suggestedRatePlanId: 'plan_1' });
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'WEEKDAYS', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
       }
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
         return jsonResponse(200, emptyPreview);
@@ -296,7 +302,7 @@ describe('BillingPage', () => {
         });
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
-        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard' }], suggestedRatePlanId: 'plan_1' });
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
       }
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
         return jsonResponse(200, emptyPreview);
@@ -361,7 +367,7 @@ describe('BillingPage', () => {
         });
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
-        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard' }], suggestedRatePlanId: 'plan_1' });
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
       }
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
         return jsonResponse(200, emptyPreview);
@@ -400,7 +406,7 @@ describe('BillingPage', () => {
         return jsonResponse(200, { unitPrice: 1100, qty: 2, amount: 2200, extraPerson: null, warning: null });
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
-        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard' }], suggestedRatePlanId: 'plan_1' });
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
       }
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
         return jsonResponse(200, emptyPreview);
@@ -448,7 +454,7 @@ describe('BillingPage', () => {
         return jsonResponse(200, { unitPrice: 1100, qty: 2, amount: 2200 });
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
-        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard' }], suggestedRatePlanId: 'plan_1' });
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
       }
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
         return jsonResponse(200, emptyPreview);
@@ -507,7 +513,7 @@ describe('BillingPage', () => {
         return jsonResponse(200, { unitPrice: 1100, qty: 2, amount: 2200 });
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
-        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard' }], suggestedRatePlanId: 'plan_1' });
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
       }
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
         return jsonResponse(200, emptyPreview);
@@ -536,25 +542,42 @@ describe('BillingPage', () => {
     await waitFor(() => expect(postedBody).toMatchObject({ checkOutDate: '2026-11-12', ratePlanId: 'plan_1' }));
   });
 
-  // Spec.md §13 decision 29 (2026-11-15): the picker itself — prominent,
-  // near the header's own "Amount due," pre-selected from the
-  // suggestion endpoint, and changeable by the cashier.
-  it('shows the rate plan picker near the header, pre-selected from the suggestion, and lets the cashier change it', async () => {
+  // Spec.md §13 decision 53 (2026-12-21): the picker itself — prominent,
+  // near the header's own "Amount due," reflecting the booking's own
+  // stored plan (not a local pick), with the suggestion shown as a hint
+  // only while nothing is stored yet, and changing it going through the
+  // real switch endpoint, atomically re-pricing the booking.
+  it('shows the rate plan picker reflecting the booking\'s own stored plan, and switches it through the real endpoint', async () => {
+    let switchBody: Record<string, unknown> | null = null;
+    let getBookingCallCount = 0;
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
-      if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/bookings/booking_1') && !init?.method) {
+        getBookingCallCount += 1;
+        return jsonResponse(200, { booking: getBookingCallCount === 1 ? checkedInBooking : { ...checkedInBooking, ratePlanId: 'plan_xmas' } });
+      }
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
       if (url.includes('/bookings/booking_1/rate-plans/price')) return jsonResponse(200, { unitPrice: 2500, qty: 2, amount: 5000 });
+      if (url.endsWith('/bookings/booking_1/rate-plan') && init?.method === 'PATCH') {
+        switchBody = JSON.parse(init.body as string);
+        return jsonResponse(200, {
+          ratePlanId: 'plan_xmas',
+          ratePlanName: 'December Xmas',
+          oldTotal: 2200,
+          newTotal: 5000,
+          changes: [{ bookingUnitId: 'bu_1', unitCode: 'R01', oldAmount: 2200, newAmount: 5000 }],
+        });
+      }
       if (url.includes('/bookings/booking_1/rate-plans')) {
         return jsonResponse(200, {
           ratePlans: [
-            { id: 'plan_1', name: 'Standard' },
-            { id: 'plan_xmas', name: 'December Xmas' },
+            { id: 'plan_1', name: 'Standard', uncoveredUnits: [] },
+            { id: 'plan_xmas', name: 'December Xmas', uncoveredUnits: [] },
           ],
           suggestedRatePlanId: 'plan_xmas',
         });
@@ -568,13 +591,60 @@ describe('BillingPage', () => {
     render(<App />);
 
     // Renders beside "Amount due," inside the same hero card — not
-    // behind "Manage rooms".
+    // behind "Manage rooms". checkedInBooking's own ratePlanId
+    // ('plan_1') is reflected, not the suggestion ('plan_xmas') —
+    // nothing here silently overrides a real stored value.
     await waitFor(() => expect(screen.getByText('Rate plan')).toBeInTheDocument());
     const select = screen.getByLabelText('Rate plan') as HTMLSelectElement;
-    expect(select.value).toBe('plan_xmas');
-
-    await userEvent.setup().selectOptions(select, 'plan_1');
     expect(select.value).toBe('plan_1');
+    expect(screen.queryByText(/Suggested:/)).not.toBeInTheDocument();
+
+    await userEvent.setup().selectOptions(select, 'plan_xmas');
+
+    // The real switch call, not a local setState.
+    await waitFor(() => expect(switchBody).toEqual({ ratePlanId: 'plan_xmas' }));
+    // Client's own instruction: show what changed, old total -> new
+    // total, rather than silently swapping the numbers under them.
+    await waitFor(() => expect(screen.getByText('Re-priced under December Xmas')).toBeInTheDocument());
+    expect(screen.getAllByText(/₱2,200.00/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/₱5,000.00/).length).toBeGreaterThan(0);
+    // Refetches the booking, so the picker now reflects the switch.
+    await waitFor(() => expect(select.value).toBe('plan_xmas'));
+  });
+
+  // Spec.md §13 decision 53: a legacy booking with no stored plan yet
+  // shows the suggestion as a hint only — never silently applied.
+  it('shows the suggestion as a hint, never auto-applied, when the booking has no stored plan yet', async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+      if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
+      if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: { ...checkedInBooking, ratePlanId: null } });
+      if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
+        return jsonResponse(200, { folioCharges: [] });
+      }
+      if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
+      if (url.includes('/bookings/booking_1/rate-plans')) {
+        return jsonResponse(200, {
+          ratePlans: [
+            { id: 'plan_1', name: 'Standard', uncoveredUnits: [] },
+            { id: 'plan_xmas', name: 'December Xmas', uncoveredUnits: [] },
+          ],
+          suggestedRatePlanId: 'plan_xmas',
+        });
+      }
+      if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') return jsonResponse(200, emptyPreview);
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    window.history.pushState({}, '', '/billing/booking_1');
+
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByText('Rate plan')).toBeInTheDocument());
+    const select = screen.getByLabelText('Rate plan') as HTMLSelectElement;
+    expect(select.value).toBe('');
+    expect(screen.getByText('Suggested: December Xmas')).toBeInTheDocument();
   });
 
   // Spec.md §13 decision 31 (2026-11-16): the Rooms-section rate-
@@ -593,7 +663,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
       if (url.includes('/bookings/booking_1/rate-plans/price')) return jsonResponse(200, { unitPrice: 1500, qty: 2, amount: 3000 });
       if (url.includes('/bookings/booking_1/rate-plans')) {
-        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard' }], suggestedRatePlanId: 'plan_1' });
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
       }
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') return jsonResponse(200, emptyPreview);
       return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
@@ -631,7 +701,7 @@ describe('BillingPage', () => {
         });
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
-        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard' }], suggestedRatePlanId: 'plan_1' });
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
       }
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') return jsonResponse(200, emptyPreview);
       return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
@@ -682,7 +752,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
       if (url.includes('/bookings/booking_1/rate-plans/price')) return jsonResponse(200, { unitPrice: 1500, qty: 2, amount: 3000 });
       if (url.includes('/bookings/booking_1/rate-plans')) {
-        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard' }], suggestedRatePlanId: 'plan_1' });
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
       }
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') return jsonResponse(200, emptyPreview);
       return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });

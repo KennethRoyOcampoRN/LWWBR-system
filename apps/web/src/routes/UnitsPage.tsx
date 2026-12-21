@@ -2,6 +2,8 @@ import {
   allowedManualTransitions,
   allowedOverrideTransitions,
   BULK_MANUAL_TARGET_STATUSES,
+  CHARGE_TYPE_KEYS,
+  CHARGE_TYPE_LABELS,
   isBookableUnitKind,
   UNIT_KIND_GROUP_KEYS,
   UNIT_KIND_GROUP_LABELS,
@@ -11,6 +13,7 @@ import {
   unitKindGroup,
   type AnyUnitStatusKey,
   type BookingStatusKey,
+  type ChargeTypeKey,
   type UnitKindKey,
   type UnitStatusKey,
 } from '@lwwbr/shared';
@@ -973,6 +976,15 @@ function todayInManila(): string {
 // selected room(s) to OCCUPIED in one action, deliberately just the four
 // fields asked for. Gated on booking:checkin by the caller (UnitsPage
 // below), same as every other permission-gated panel in this app.
+// Spec.md §13 decision 53 (2026-12-21): shared shape with
+// CashierPage.tsx's own picker — a plan is never hidden for lacking
+// coverage, only annotated.
+interface CheckInRatePlanOption {
+  id: string;
+  name: string;
+  uncoveredUnits: { unitCode: string; unitTypeName: string }[];
+}
+
 function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: () => void }) {
   const [guestName, setGuestName] = useState('');
   const [externalBookingId, setExternalBookingId] = useState('');
@@ -982,6 +994,41 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
   const [notReadyWarning, setNotReadyWarning] = useState<{ unitCode: string; unitStatus: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+
+  // Spec.md §13 decision 53, item 1: a plan for the whole walk-up
+  // submission, chosen here rather than left for BillingPage to ask
+  // for afterward. chargeType is one flat choice for every selected
+  // room, not per-room — a walk-up group is practically always
+  // homogeneous, and this is a cashier-visible default, never an
+  // inference (decision 38 still holds for pricing itself). Defaults
+  // to OVERNIGHT: this form collects no checkout date, so there's no
+  // check-in-equals-check-out comparison to make here the way
+  // CashierPage.tsx's pre-arrival form can.
+  const [ratePlanOptions, setRatePlanOptions] = useState<CheckInRatePlanOption[]>([]);
+  const [ratePlanId, setRatePlanId] = useState('');
+  const [suggestedRatePlanId, setSuggestedRatePlanId] = useState<string | null>(null);
+  const [chargeType, setChargeType] = useState<ChargeTypeKey>('OVERNIGHT');
+
+  useEffect(() => {
+    if (selectedUnitIds.length === 0 || !checkInDate) {
+      setRatePlanOptions([]);
+      setRatePlanId('');
+      setSuggestedRatePlanId(null);
+      return;
+    }
+    const params = new URLSearchParams({ checkInDate });
+    for (const unitId of selectedUnitIds) params.append('unitIds', unitId);
+    api
+      .get<{ ratePlans: CheckInRatePlanOption[]; suggestedRatePlanId: string | null }>(`/rate-plans/for-new-booking?${params}`)
+      .then((res) => {
+        setRatePlanOptions(res.ratePlans);
+        setSuggestedRatePlanId(res.suggestedRatePlanId);
+      })
+      .catch(() => {
+        setRatePlanOptions([]);
+        setSuggestedRatePlanId(null);
+      });
+  }, [selectedUnitIds, checkInDate]);
 
   function toggleUnit(id: string) {
     setSelectedUnitIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -997,6 +1044,8 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
         checkInDate,
         units: selectedUnitIds.map((unitId) => ({ unitId })),
         acknowledgeNotReady,
+        ratePlanId: ratePlanId || undefined,
+        chargeType,
       });
       setSuccess(`${guestName.trim()} checked in — Booking ID ${externalBookingId.trim()}.`);
       setNotReadyWarning(null);
@@ -1004,6 +1053,8 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
       setExternalBookingId('');
       setCheckInDate(todayInManila());
       setSelectedUnitIds([]);
+      setRatePlanId('');
+      setChargeType('OVERNIGHT');
       onCheckedIn();
     } catch (err) {
       // Spec §7.5: "A unit that simply isn't READY yet at check-in raises
@@ -1103,6 +1154,45 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
             })}
           </ul>
         </details>
+
+        {selectedCount > 0 && (
+          <>
+            <label className="flex flex-col gap-1 text-sm">
+              Rate plan
+              <select className="rounded border border-gray-300 px-2 py-1" value={ratePlanId} onChange={(e) => setRatePlanId(e.target.value)}>
+                <option value="">Select…</option>
+                {ratePlanOptions.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {p.uncoveredUnits.length > 0 ? ' — no rate for some rooms' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {/* Outside the <label> above, deliberately — a hint inside it
+                would get folded into the select's own accessible name
+                (getByLabelText('Rate plan') would stop matching the
+                moment a suggestion appears), same trap Field.tsx's own
+                comment documents for every other form on this page. */}
+            {!ratePlanId && suggestedRatePlanId && (
+              <span className="text-xs text-blue-700">Suggested: {ratePlanOptions.find((p) => p.id === suggestedRatePlanId)?.name ?? ''}</span>
+            )}
+            <label className="flex flex-col gap-1 text-sm">
+              Overnight / Day tour
+              <select
+                className="rounded border border-gray-300 px-2 py-1"
+                value={chargeType}
+                onChange={(e) => setChargeType(e.target.value as ChargeTypeKey)}
+              >
+                {CHARGE_TYPE_KEYS.map((key) => (
+                  <option key={key} value={key}>
+                    {CHARGE_TYPE_LABELS[key]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
 
         {notReadyWarning && (
           <div role="alert" className="flex flex-col gap-2 rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">

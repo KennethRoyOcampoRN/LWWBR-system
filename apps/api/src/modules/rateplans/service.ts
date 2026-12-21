@@ -296,3 +296,106 @@ export async function checkRatePlanMismatch(
   const lastRatePlanId = await getLastUsedRatePlanId(bookingIds);
   return { mismatched: lastRatePlanId !== null && lastRatePlanId !== chosenRatePlanId, lastRatePlanId };
 }
+
+// Spec.md §13 decision 53 (2026-12-21): the one place "does this plan
+// cover this room" is actually answered, shared by both callers that
+// need it rather than written twice — the cashier-facing picker's own
+// per-plan annotation (listRatePlanOptionsForBooking, billing/
+// service.ts) and the plan-switch endpoint's all-or-nothing refusal
+// (switchBookingRatePlan, same file). A room "covered" by a plan means
+// exactly what resolveRatePlanRate checks: a RatePlanRate row exists
+// for (that plan, that room's unit type) — extraPersonRate/dayTourRate
+// are deliberately not part of this check, same as resolveRatePlanRate
+// itself, which 422s on a missing nightly rate but never on those two.
+export interface RatePlanCoverageRoom {
+  bookingUnitId: string;
+  unitCode: string;
+  unitTypeId: string;
+  unitTypeName: string;
+}
+
+export async function findUncoveredRooms(
+  ratePlanId: string,
+  rooms: RatePlanCoverageRoom[],
+): Promise<RatePlanCoverageRoom[]> {
+  if (rooms.length === 0) return [];
+  const unitTypeIds = [...new Set(rooms.map((r) => r.unitTypeId))];
+  const rates = await prisma.ratePlanRate.findMany({
+    where: { ratePlanId, unitTypeId: { in: unitTypeIds } },
+    select: { unitTypeId: true },
+  });
+  const covered = new Set(rates.map((r) => r.unitTypeId));
+  return rooms.filter((r) => !covered.has(r.unitTypeId));
+}
+
+export interface RatePlanOption {
+  id: string;
+  name: string;
+  // Spec.md §13 decision 53: annotated, never filtered out of the
+  // picker — a plan right for some of a multi-room booking's rooms and
+  // wrong for others is still a real, selectable choice (the cashier
+  // may only be charging the rooms it does cover right now), so hiding
+  // it would remove information rather than add clarity. One entry per
+  // uncovered room, not de-duplicated by unit type, so "fam 1" and
+  // "fam 2" both show up if both are uncovered.
+  uncoveredUnits: { unitCode: string; unitTypeName: string }[];
+}
+
+export async function annotateRatePlanCoverage(
+  plans: { id: string; name: string }[],
+  rooms: RatePlanCoverageRoom[],
+): Promise<RatePlanOption[]> {
+  if (rooms.length === 0 || plans.length === 0) {
+    return plans.map((p) => ({ ...p, uncoveredUnits: [] }));
+  }
+  const unitTypeIds = [...new Set(rooms.map((r) => r.unitTypeId))];
+  const rates = await prisma.ratePlanRate.findMany({
+    where: { ratePlanId: { in: plans.map((p) => p.id) }, unitTypeId: { in: unitTypeIds } },
+    select: { ratePlanId: true, unitTypeId: true },
+  });
+  const coveredByPlan = new Map<string, Set<string>>();
+  for (const rate of rates) {
+    if (!coveredByPlan.has(rate.ratePlanId)) coveredByPlan.set(rate.ratePlanId, new Set());
+    coveredByPlan.get(rate.ratePlanId)!.add(rate.unitTypeId);
+  }
+  return plans.map((plan) => {
+    const covered = coveredByPlan.get(plan.id) ?? new Set<string>();
+    const uncoveredUnits = rooms
+      .filter((r) => !covered.has(r.unitTypeId))
+      .map((r) => ({ unitCode: r.unitCode, unitTypeName: r.unitTypeName }));
+    return { id: plan.id, name: plan.name, uncoveredUnits };
+  });
+}
+
+// Spec.md §13 decision 53 (2026-12-21), item 1: CashierPage.tsx's own
+// picker — a plan has to be chosen *before* a Booking row (and its
+// BookingUnits) exist, so listRatePlanOptionsForBooking (which reads a
+// real booking's live rooms) doesn't apply here. Same two things that
+// function returns — a suggestion and per-plan coverage — computed
+// against the room(s) and dates the cashier has typed into the
+// creation form so far, nothing persisted or priced as a side effect.
+export async function listRatePlanOptionsForNewBooking(
+  unitIds: string[],
+  checkInDate: string,
+  checkOutDate?: string,
+) {
+  const units = await prisma.unit.findMany({
+    where: { id: { in: unitIds }, deletedAt: null },
+    include: { unitType: true },
+  });
+  const stayFrom = resolveManilaDate(checkInDate);
+  const stayTo = checkOutDate ? resolveManilaDate(checkOutDate) : new Date(stayFrom.getTime() + 24 * 60 * 60 * 1000);
+
+  const [activePlans, suggestion] = await Promise.all([
+    listActiveRatePlans(),
+    suggestRatePlanForBooking([], stayFrom, stayTo),
+  ]);
+  const rooms = units.map((u) => ({
+    bookingUnitId: u.id,
+    unitCode: u.code,
+    unitTypeId: u.unitTypeId,
+    unitTypeName: u.unitType.name,
+  }));
+  const ratePlans = await annotateRatePlanCoverage(activePlans, rooms);
+  return { ratePlans, suggestedRatePlanId: suggestion.ratePlanId, reason: suggestion.reason };
+}

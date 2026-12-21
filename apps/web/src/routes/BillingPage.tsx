@@ -155,12 +155,29 @@ interface BookingUnitRow {
   pax: number | null;
 }
 
+// Spec.md §13 decision 53 (2026-12-21): a plan is never hidden from the
+// picker for lacking coverage — annotated instead, since it may still
+// be right for some of a multi-room booking's rooms. uncoveredUnits
+// lists which assigned rooms this plan has no rate for; empty means
+// fully covered.
+interface RatePlanOption {
+  id: string;
+  name: string;
+  uncoveredUnits: { unitCode: string; unitTypeName: string }[];
+}
+
 interface BookingDetail {
   id: string;
   referenceNo: string;
   guestName: string;
   status: BookingStatusKey;
   units: BookingUnitRow[];
+  // Spec.md §13 decision 53 (2026-12-21): the booking's own stored
+  // plan — one plan for the whole stay, set at creation and changed
+  // only through switchBookingRatePlan (PATCH .../rate-plan), never a
+  // browser-only selection. Null for a booking created before this
+  // column existed, or billed with no plan chosen yet.
+  ratePlanId: string | null;
 }
 
 // Spec.md §13 decision 17 (2026-11-06): one audit row per override event
@@ -205,6 +222,21 @@ interface FolioChargeRow {
   // purpose of delete is for errors, don't make it hard to delete
   // errors."
   hasBeenReceipted: boolean;
+}
+
+// Spec.md §13 decision 53 (2026-12-21): lifted out of three separate,
+// hand-copied copies of this exact predicate (the pricing-preview
+// effect, the uncharged-rooms summary notice, and Manage Rooms' own
+// per-room "already charged" lookup) — one function, so the three can
+// never quietly drift from each other. Spec.md §13 decision 38:
+// `parentChargeId == null` is load-bearing, not a style choice — a
+// never-receipted extra-person line sits right alongside the room's
+// own charge with the identical source/sourceId, and would otherwise
+// be mistaken for the room having already been charged a second time.
+function findPostedRoomCharge(folioCharges: FolioChargeRow[], bookingUnitId: string): FolioChargeRow | undefined {
+  return folioCharges.find(
+    (c) => c.source === 'ROOM' && c.sourceId === bookingUnitId && c.status !== 'VOIDED' && c.parentChargeId == null,
+  );
 }
 
 interface UnsettledFnbCharge {
@@ -285,6 +317,13 @@ export function BillingPage() {
   const { user } = useAuth();
 
   const [booking, setBooking] = useState<BookingDetail | 'loading' | 'error'>('loading');
+  // Spec.md §13 decision 53 (2026-12-21): derived from the booking
+  // itself, not its own state — the server's Booking.ratePlanId is the
+  // single source of truth now, so there is nothing here to keep in
+  // sync. Reading it this way means a refetch after switchRatePlan
+  // (below) updates this automatically, with no separate setState call
+  // that could drift from what the server actually recorded.
+  const selectedRatePlanId = booking !== 'loading' && booking !== 'error' ? booking.ratePlanId : null;
   // Spec.md §13 decision 25 (2026-11-14): "current charges" means
   // exactly !hasBeenReceipted && status !== 'VOIDED'. Decision 27
   // (2026-11-15) removed per-charge void outright — a VOIDED status on
@@ -344,18 +383,31 @@ export function BillingPage() {
   // be charged. Keyed by BookingUnit id, one per room row.
   const [roomCheckOutDates, setRoomCheckOutDates] = useState<Record<string, string>>({});
 
-  // Spec.md §13 decision 29 (2026-11-15): the rate plan picker. One
-  // selection for the whole booking, not per room — "one plan applies
-  // to the whole stay," confirmed explicitly — pre-selected once from
-  // GET /bookings/:id/rate-plans's own suggestion (remembered/date-
-  // match/standard-default) and left alone after that so a later
-  // refetch never clobbers a cashier's own manual change. Rendered
-  // prominently near the header's own "Amount due," per the client's
-  // own words — "very noteworthy which is selected on the top" — not
-  // tucked inside Manage rooms, which only consumes the selection.
-  const [ratePlanOptions, setRatePlanOptions] = useState<{ id: string; name: string }[]>([]);
-  const [selectedRatePlanId, setSelectedRatePlanId] = useState<string | null>(null);
+  // Spec.md §13 decision 53 (2026-12-21): the rate plan picker. One
+  // plan for the whole booking, not per room — "the rates of every room
+  // selected will automatically change based on the rate plan selected"
+  // (the client's own requirement) — stored on Booking.ratePlanId now,
+  // not browser state, so it's a real recorded fact the moment a
+  // booking is made (CashierPage.tsx's own picker) and the one thing
+  // every device billing this booking agrees on. Rendered prominently
+  // near the header's own "Amount due," per the client's own words —
+  // "very noteworthy which is selected on the top" — not tucked inside
+  // Manage rooms, which only consumes the selection.
+  const [ratePlanOptions, setRatePlanOptions] = useState<RatePlanOption[]>([]);
+  const [suggestedRatePlanId, setSuggestedRatePlanId] = useState<string | null>(null);
   const [ratePlanLoadError, setRatePlanLoadError] = useState<string | null>(null);
+  // Spec.md §13 decision 53: changing the plan is a real server call
+  // (switchBookingRatePlan), not a local setState — it re-prices every
+  // live room's unreceipted charge atomically, or refuses outright. See
+  // switchRatePlan below.
+  const [switchingPlan, setSwitchingPlan] = useState(false);
+  const [planSwitchError, setPlanSwitchError] = useState<string | null>(null);
+  const [planSwitchSummary, setPlanSwitchSummary] = useState<{
+    ratePlanName: string;
+    oldTotal: number;
+    newTotal: number;
+    changes: { bookingUnitId: string; unitCode: string; oldAmount: number; newAmount: number }[];
+  } | null>(null);
   // Spec.md §13 decision 31 (2026-11-16): the Rooms-section rate-
   // visibility fix — rate/nights/amount for the currently selected
   // plan, per room, fetched from the same pricing function a real
@@ -533,28 +585,62 @@ export function BillingPage() {
     // auto-refetch on every keystroke.
   }, [bookingId]);
 
-  // Spec.md §13 decision 29 (2026-11-15): fetched once per booking, from
-  // whichever active room happens to be first — the suggestion (and the
-  // active-plan list itself) isn't room-specific in any way that
-  // matters here, since one plan applies to the whole stay. Guarded by
-  // a ref, not just `selectedRatePlanId !== null`, so a booking with no
-  // plans at all yet (suggestedRatePlanId: null) doesn't keep refetching
-  // on every booking refresh.
+  // Spec.md §13 decision 53 (2026-12-21): fetched once per booking —
+  // every live room and its own coverage annotation, gathered server-
+  // side now (billing/service.ts's listRatePlanOptionsForBooking), not
+  // keyed off "whichever room happens to be first" any more. The
+  // suggestion is shown as a hint (below the picker) rather than
+  // silently applied: Booking.ratePlanId is a real recorded fact now,
+  // not browser state, so nothing here may set it without going through
+  // switchRatePlan — including the very first choice on a legacy
+  // booking from before this column existed.
   const ratePlanOptionsFetchedOnce = useRef(false);
   useEffect(() => {
     if (!bookingId || booking === 'loading' || booking === 'error' || ratePlanOptionsFetchedOnce.current) return;
-    const firstActiveUnit = booking.units.find((u) => !u.releasedAt);
-    if (!firstActiveUnit) return;
     ratePlanOptionsFetchedOnce.current = true;
-    const params = new URLSearchParams({ bookingUnitId: firstActiveUnit.id });
     api
-      .get<{ ratePlans: { id: string; name: string }[]; suggestedRatePlanId: string | null }>(`/bookings/${bookingId}/rate-plans?${params}`)
+      .get<{ ratePlans: RatePlanOption[]; suggestedRatePlanId: string | null }>(`/bookings/${bookingId}/rate-plans`)
       .then((res) => {
         setRatePlanOptions(res.ratePlans);
-        if (res.suggestedRatePlanId) setSelectedRatePlanId(res.suggestedRatePlanId);
+        setSuggestedRatePlanId(res.suggestedRatePlanId);
       })
       .catch((err) => setRatePlanLoadError(err instanceof ApiRequestError ? err.message : 'Could not load rate plans.'));
   }, [bookingId, booking]);
+
+  // Spec.md §13 decision 53: the one place Booking.ratePlanId ever
+  // changes — switchBookingRatePlan re-prices every live room's
+  // unreceipted charge atomically, or refuses outright and leaves
+  // everything exactly as it was (both on the server; this just
+  // surfaces whichever happened). Refetching booking/folioCharges is
+  // what makes selectedRatePlanId (derived above) and the pricing
+  // preview below pick up the switch — no separate setState for the
+  // plan itself anywhere in this file.
+  async function switchRatePlan(newRatePlanId: string) {
+    if (!bookingId) return;
+    setSwitchingPlan(true);
+    setPlanSwitchError(null);
+    try {
+      const result = await api.patch<{
+        ratePlanId: string;
+        ratePlanName: string;
+        oldTotal: number;
+        newTotal: number;
+        changes: { bookingUnitId: string; unitCode: string; oldAmount: number; newAmount: number }[];
+      }>(`/bookings/${bookingId}/rate-plan`, { ratePlanId: newRatePlanId });
+      setPlanSwitchSummary({
+        ratePlanName: result.ratePlanName,
+        oldTotal: result.oldTotal,
+        newTotal: result.newTotal,
+        changes: result.changes,
+      });
+      refetchBooking();
+      void runPreview();
+    } catch (err) {
+      setPlanSwitchError(err instanceof ApiRequestError ? err.message : 'Could not switch the rate plan.');
+    } finally {
+      setSwitchingPlan(false);
+    }
+  }
 
   // Spec.md §13 decision 31 (2026-11-16): the Rooms-section rate-
   // visibility fix — re-prices every not-yet-charged room whenever the
@@ -564,15 +650,7 @@ export function BillingPage() {
     if (!bookingId || booking === 'loading' || booking === 'error' || !selectedRatePlanId) return;
     const activeUnitsForPricing = booking.units.filter((u) => !u.releasedAt);
     for (const bu of activeUnitsForPricing) {
-      // Spec.md §13 decision 38: `.parentChargeId == null` is now load-
-      // bearing, not just a style choice — a never-receipted extra-
-      // person line sits right alongside the room's own charge with the
-      // identical source/sourceId, and would otherwise be mistaken for
-      // the room having already been charged twice.
-      const alreadyCharged = folioCharges.some(
-        (c) => c.source === 'ROOM' && c.sourceId === bu.id && c.status !== 'VOIDED' && c.parentChargeId == null,
-      );
-      if (alreadyCharged) continue;
+      if (findPostedRoomCharge(folioCharges, bu.id)) continue;
       const chargeType = roomChargeTypes[bu.id] ?? 'OVERNIGHT';
       const checkOutDate = bu.occupiedTo ? undefined : roomCheckOutDates[bu.id];
       // A day tour never needs a checkout date — it skips night-count
@@ -1105,9 +1183,7 @@ export function BillingPage() {
   // same decision-38 guard — a never-receipted extra-person line shares
   // source/sourceId with its parent room charge and must not be
   // mistaken for the room itself having been charged.
-  const unchargedRooms = activeUnits.filter(
-    (bu) => !folioCharges.some((c) => c.source === 'ROOM' && c.sourceId === bu.id && c.status !== 'VOIDED' && c.parentChargeId == null),
-  );
+  const unchargedRooms = activeUnits.filter((bu) => !findPostedRoomCharge(folioCharges, bu.id));
   const firstUnchargedRoom = unchargedRooms[0];
   // Spec.md §13 decision 19: the Payments section's own outstanding-
   // balance readout and the Deductions section's automatic-downpayment
@@ -1234,7 +1310,10 @@ export function BillingPage() {
                     what the guest pays, so it sits beside "Amount due,"
                     not tucked inside Manage rooms (which only ever
                     consumes this same selection). One plan for the
-                    whole booking, not per room. */}
+                    whole booking, not per room — spec.md §13 decision
+                    53: now a real server call (switchRatePlan), not a
+                    local setState, since changing it re-prices every
+                    live room's charge. */}
                 {ratePlanOptions.length > 0 && (
                   <div className="flex flex-col gap-1 rounded-lg border-2 border-brand-300 bg-brand-50 p-3">
                     <label htmlFor="rate-plan-select" className="text-xs font-semibold uppercase tracking-wide text-brand-700">
@@ -1244,20 +1323,74 @@ export function BillingPage() {
                       id="rate-plan-select"
                       className={INPUT_CLASSES}
                       value={selectedRatePlanId ?? ''}
-                      onChange={(e) => setSelectedRatePlanId(e.target.value || null)}
+                      disabled={switchingPlan}
+                      onChange={(e) => {
+                        if (e.target.value) void switchRatePlan(e.target.value);
+                      }}
                     >
+                      {!selectedRatePlanId && <option value="">Select…</option>}
                       {ratePlanOptions.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
+                          {p.uncoveredUnits.length > 0
+                            ? ` — no rate for ${p.uncoveredUnits.map((u) => u.unitCode).join(', ')}`
+                            : ''}
                         </option>
                       ))}
                     </select>
+                    {/* Spec.md §13 decision 53: a hint, not an auto-
+                        selection — Booking.ratePlanId only ever changes
+                        through switchRatePlan, including the very first
+                        choice, so the suggestion is something the
+                        cashier picks, never something that silently
+                        applies itself. */}
+                    {!selectedRatePlanId && suggestedRatePlanId && (
+                      <p className="text-xs text-brand-700">
+                        Suggested: {ratePlanOptions.find((p) => p.id === suggestedRatePlanId)?.name ?? ''}
+                      </p>
+                    )}
+                    {switchingPlan && <p className="text-xs text-ink-secondary">Switching plan…</p>}
                   </div>
                 )}
                 {ratePlanLoadError && (
                   <p role="alert" className="text-sm font-medium text-danger-600">
                     {ratePlanLoadError}
                   </p>
+                )}
+                {planSwitchError && (
+                  <p role="alert" className="text-sm font-medium text-danger-600">
+                    {planSwitchError}
+                  </p>
+                )}
+                {/* Spec.md §13 decision 53: "show the cashier what
+                    changed — old total, new total" — the client's own
+                    instruction, rather than silently swapping the
+                    numbers under them. Dismissible, not sticky; the
+                    actual new numbers are already live in the figures
+                    below regardless of whether this is dismissed. */}
+                {planSwitchSummary && (
+                  <div className="flex flex-col gap-1 rounded-lg border border-brand-300 bg-brand-50 p-3 text-sm">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-medium text-ink">Re-priced under {planSwitchSummary.ratePlanName}</p>
+                      <button
+                        type="button"
+                        onClick={() => setPlanSwitchSummary(null)}
+                        className="text-xs text-ink-secondary underline"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                    <p className="text-ink-secondary">
+                      {formatPeso(planSwitchSummary.oldTotal)} → <span className="font-medium text-ink">{formatPeso(planSwitchSummary.newTotal)}</span>
+                    </p>
+                    <ul className="flex flex-col gap-0.5 text-xs text-ink-secondary">
+                      {planSwitchSummary.changes.map((c) => (
+                        <li key={c.bookingUnitId}>
+                          {c.unitCode}: {formatPeso(c.oldAmount)} → {formatPeso(c.newAmount)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
                 <div>
                   <p className={`${CAPTION} font-medium uppercase tracking-wide`}>Amount due</p>
@@ -1694,17 +1827,10 @@ export function BillingPage() {
                     // from the rate-rules stage — the client hit a double-
                     // posted room charge live, and this is what stops it from
                     // happening again rather than only cleaning it up after.
-                    // sourceId on a ROOM charge is this same BookingUnit's own
-                    // id (postFolioChargeSchema's own comment), so this is an
-                    // exact match, not a guess by description text.
-                    // Spec.md §13 decision 38: `.find` was never safe
-                    // once a room charge could sit alongside a paired
-                    // extra-person line sharing the same source/sourceId
-                    // — `parentChargeId == null` is what actually picks
-                    // out the room's own charge now, not the first match.
-                    const postedCharge = folioCharges.find(
-                      (c) => c.source === 'ROOM' && c.sourceId === bu.id && c.status !== 'VOIDED' && c.parentChargeId == null,
-                    );
+                    // Spec.md §13 decision 53: shared with the summary's own
+                    // uncharged-rooms notice and the pricing-preview effect —
+                    // findPostedRoomCharge, not a fourth hand-copied version.
+                    const postedCharge = findPostedRoomCharge(folioCharges, bu.id);
                     const extraPersonCharge = postedCharge
                       ? folioCharges.find((c) => c.parentChargeId === postedCharge.id && c.status !== 'VOIDED')
                       : undefined;
@@ -1836,6 +1962,18 @@ export function BillingPage() {
                                     only after they try to charge anyway. */}
                                 {!selectedRatePlanId && (
                                   <p className="text-xs text-ink-secondary">Pick a rate plan above before charging this room.</p>
+                                )}
+                                {/* Spec.md §13 decision 53 (2026-12-21), found
+                                    in review: with a plan picked but a walk-up
+                                    room's checkout date still blank, the price-
+                                    preview effect has nothing to price yet and
+                                    skips this room entirely — which used to
+                                    render nothing at all here, reading as
+                                    broken rather than as "needs one more
+                                    field." Says so in the same spot the price
+                                    or an error would otherwise appear. */}
+                                {selectedRatePlanId && needsCheckOutDate && !roomCheckOutDates[bu.id] && !pricePreview && (
+                                  <p className="text-xs text-ink-secondary">Enter a checkout date above to see the price.</p>
                                 )}
                                 {selectedRatePlanId && pricePreview?.status === 'loading' && (
                                   <p className="text-xs text-ink-secondary">Pricing…</p>

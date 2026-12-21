@@ -9389,3 +9389,85 @@ pick a plan with nothing behind it for his room, and the picker never
 said so. Left as a reported finding, since the right fix (filtering
 the picker, or flagging an uncovered plan in it) is its own design
 decision, not a one-line patch.
+
+### Rate plan persisted on the booking; switching it re-prices everything atomically; the room charge posts itself at creation (spec.md §13 decision 53), 2026-12-21
+
+The rate plan a cashier picked was never actually saved. It lived
+only as a POST parameter, so an unposted booking had no recorded
+rate, changing the plan on the billing page did nothing to charges
+already posted (the guest ends up billed a rate nobody chose), and
+the suggestion was recomputed independently in every browser tab,
+with nothing keeping two devices in agreement.
+
+Fixed at the source: the booking itself now stores its rate plan,
+set from a picker on both the pre-arrival form and the walk-up
+check-in panel, defaulted to the same suggestion already shown
+elsewhere. The billing page's picker reads and writes that one
+stored value instead of keeping its own separate state, so there's
+nothing left to drift.
+
+Switching the plan now re-prices every live room's charge — and its
+extra-person line — together, in one transaction, never one room at
+a time, and shows the cashier the old total and the new one rather
+than swapping silently. If any assigned room's type has no rate in
+the plan being switched to, the whole switch is refused, naming the
+room and type, and nothing already on the old plan is touched.
+
+One correction made during review, worth recording because it
+changes what "receipted" blocks: a switch refuses outright if a
+still-occupied room already has a receipted charge, but a guest who
+has already checked out and been given a receipt is not in that
+check. A receipt is frozen the moment it's issued — forcing a
+cashier to void a real, paid receipt for a departed guest just to
+edit an unrelated room still open today would be worse than the
+alternative, which is simply that the booking now has two rate plans
+in its history. That became true the instant the receipt was
+written and nothing done now can undo it.
+
+Two things were deliberately left unbuilt. Changing a booking's
+dates after charges are posted doesn't exist as a feature today, and
+on a receipted charge it isn't a "re-price" at all — a plan switch
+swaps the price on an otherwise identical charge, a date change
+swaps the number of nights, and the only legal move for a receipted
+charge is a new charge or a void, never an edit. Recorded explicitly
+so nobody assumes this round's new endpoint already covers it. A
+guest moved into a room type the plan doesn't cover turned out not
+to need its own check either, once the two bugs below were fixed —
+the system already refuses loudly, it just wasn't being asked loudly
+enough.
+
+That surfaced a real, live billing bug along the way: moving a guest
+to a different room silently dropped their guest count, so the
+extra-person charge that should have followed them never did — and
+there was nothing left for the system to warn about, because as far
+as it knew there were no extra guests any more. Fixed by carrying
+the guest count across on every room move, with a test that moves a
+four-guest booking and checks the extra charge still appears.
+
+The other half of "ask loudly enough": a room with no checkout date
+yet showed neither a price nor an error where the price would
+normally appear — which reads as nothing having happened. It now
+says plainly that a checkout date is needed, in the same spot.
+
+The room charge also now posts itself automatically once a rate plan
+and a room both exist, instead of waiting for the cashier to press
+"Charge room to folio" — for the pre-arrival form always, for
+walk-up check-in only when it's a day tour, since the walk-up form
+never collects a checkout date and an overnight stay can't be priced
+without one. The manual button stays for exactly those cases, plus
+a charge added later or a reverted one being re-posted. The charge
+type is still always a cashier's explicit choice, never guessed from
+dates — the creation form may show day tour as its starting value
+when check-in and check-out are typed the same, but that's only a
+convenience default, changeable before submitting, not the system
+inferring anything.
+
+Also finished in this same pass, both already flagged as outstanding:
+the three places on the billing page that each hand-rolled the same
+"is this room's charge posted" check now share one function, and a
+rate plan that doesn't cover every room on the booking is shown with
+a note rather than removed from the list.
+
+`npm run typecheck`/`lint` clean across all three packages. `apps/api`
+812/815 (3 skipped, the known opt-in live-Supabase tests; 18 new).
+`apps/web` 253/253.

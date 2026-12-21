@@ -26,8 +26,15 @@ const mockPrisma = {
   // Spec.md §13 decision 18 (2026-11-06): checkOutUnits's own pre-
   // mutation balance check reads straight off these two, via
   // billing/service.ts's getFolioOutstandingBalance.
-  folioCharge: { findMany: vi.fn() },
+  folioCharge: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
   payment: { findMany: vi.fn() },
+  // Spec.md §13 decision 53 (2026-12-21), item 5: checkInBooking/
+  // createPreArrivalBooking now call the real postFolioCharge (billing/
+  // service.ts) to auto-post a room charge at creation — these back
+  // its own resolveRatePlanRate/checkRatePlanMismatch reads.
+  ratePlan: { findFirst: vi.fn() },
+  ratePlanRate: { findUnique: vi.fn() },
+  $transaction: vi.fn(),
 };
 
 vi.mock('../../../src/lib/prisma.js', () => ({ prisma: mockPrisma }));
@@ -151,6 +158,9 @@ beforeEach(() => {
   mockPrisma.booking.findMany.mockResolvedValue([]);
   mockPrisma.folioCharge.findMany.mockResolvedValue([]);
   mockPrisma.payment.findMany.mockResolvedValue([]);
+  mockPrisma.folioCharge.findFirst.mockResolvedValue(null);
+  mockPrisma.folioCharge.create.mockResolvedValue({ id: 'charge_1' });
+  mockPrisma.$transaction.mockImplementation(async (fn: (tx: typeof mockPrisma) => unknown) => fn(mockPrisma));
 });
 
 describe('POST /api/v1/bookings/checkin — redesign 2026-08-24 (client decision): the only guest-arrival entry point', () => {
@@ -213,6 +223,59 @@ describe('POST /api/v1/bookings/checkin — redesign 2026-08-24 (client decision
         }),
       }),
     );
+  });
+
+  // Spec.md §13 decision 53 (2026-12-21), item 5: a walk-up DAY_TOUR
+  // room auto-posts right away — unlike OVERNIGHT, it needs no checkout
+  // date, so this is the one walk-up case that isn't the exception.
+  it('auto-posts a DAY_TOUR room right away — no checkout date needed, unlike OVERNIGHT', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('ADMIN_STAFF'));
+    mockPrisma.unit.findMany.mockResolvedValue([fakeUnit()]);
+    mockPrisma.booking.create.mockResolvedValue({ id: 'booking_1', units: [{ id: 'bu_1' }] });
+    mockPrisma.unit.findFirst.mockResolvedValue(fakeUnitForTransition());
+    mockPrisma.booking.findFirst.mockResolvedValue(fakeBookingWithUnits());
+    mockPrisma.bookingUnit.findFirst.mockResolvedValue({
+      id: 'bu_1',
+      bookingId: 'booking_1',
+      deletedAt: null,
+      occupiedFrom: null,
+      occupiedTo: null,
+      pax: null,
+      unit: { id: 'unit_1', code: 'R01', unitType: { id: 'type_1', name: 'Standard Room', defaultCapacity: 2 } },
+      booking: { arrivalDate: new Date('2026-08-24T00:00:00.000Z'), departureDate: null },
+    });
+    mockPrisma.ratePlan.findFirst.mockResolvedValue({ id: 'plan_1', name: 'Standard', isActive: true, deletedAt: null });
+    mockPrisma.ratePlanRate.findUnique.mockResolvedValue({ rate: 1500, dayTourRate: 800, extraPersonRate: null });
+
+    const res = await request(createApp())
+      .post('/api/v1/bookings/checkin')
+      .set('Cookie', authCookie())
+      .send(validCheckInBody({ ratePlanId: 'plan_1', chargeType: 'DAY_TOUR' }));
+
+    expect(res.status).toBe(201);
+    expect(mockPrisma.folioCharge.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ sourceId: 'bu_1', unitPrice: 800, qty: 1, chargeType: 'DAY_TOUR' }) }),
+    );
+  });
+
+  // The stated exception: an OVERNIGHT walk-up room never auto-posts,
+  // since this form collects no checkout date at all — stays uncharged
+  // until the cashier supplies one from Manage Rooms.
+  it('does not auto-post an OVERNIGHT walk-up room — no checkout date is ever collected here', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('ADMIN_STAFF'));
+    mockPrisma.unit.findMany.mockResolvedValue([fakeUnit()]);
+    mockPrisma.booking.create.mockResolvedValue({ id: 'booking_1', units: [{ id: 'bu_1' }] });
+    mockPrisma.unit.findFirst.mockResolvedValue(fakeUnitForTransition());
+    mockPrisma.booking.findFirst.mockResolvedValue(fakeBookingWithUnits());
+
+    const res = await request(createApp())
+      .post('/api/v1/bookings/checkin')
+      .set('Cookie', authCookie())
+      .send(validCheckInBody({ ratePlanId: 'plan_1' })); // chargeType defaults to OVERNIGHT
+
+    expect(res.status).toBe(201);
+    expect(mockPrisma.folioCharge.create).not.toHaveBeenCalled();
+    expect(mockPrisma.ratePlan.findFirst).not.toHaveBeenCalled();
   });
 
   it('does not create a duplicate referenceNo constraint issue — the same external ID can be reused across separate check-ins', async () => {
@@ -1039,6 +1102,42 @@ describe('POST /api/v1/bookings/:bookingId/move-unit', () => {
     expect(mockPrisma.unit.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'OCCUPIED' }) }));
   });
 
+  // Bug found in review, 2026-12-21: the new assignment used to be
+  // created with no pax at all, silently dropping the guest count — a
+  // 4-guest booking moved to another room lost the headcount, and the
+  // extra-person line that should follow the guests never got billed
+  // again. Asserted directly against the create call's own data, the
+  // same way the main test above asserts bookingId/unitId/occupiedFrom.
+  it('carries pax across to the new assignment — a 4-guest room move must not lose the headcount', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('ADMIN_STAFF'));
+    mockPrisma.booking.findFirst.mockResolvedValue({ id: 'booking_1', referenceNo: '80512', status: 'CHECKED_IN', deletedAt: null });
+    mockPrisma.bookingUnit.findFirst.mockResolvedValue({
+      id: 'bu_1',
+      bookingId: 'booking_1',
+      unitId: 'unit_1',
+      occupiedTo: null,
+      pax: 4,
+      deletedAt: null,
+      unit: { id: 'unit_1', code: 'R01', status: 'OCCUPIED' },
+    });
+    mockPrisma.unit.findFirst.mockImplementation(({ where }: { where: { id: string } }) => {
+      if (where.id === 'unit_2') return Promise.resolve({ id: 'unit_2', code: 'R02', type: 'ROOM', status: 'READY', deletedAt: null });
+      return Promise.resolve(fakeUnitForTransition({ id: where.id, status: 'OCCUPIED' }));
+    });
+    mockPrisma.bookingUnit.update.mockResolvedValue({});
+    mockPrisma.bookingUnit.create.mockResolvedValue({});
+
+    const res = await request(createApp())
+      .post('/api/v1/bookings/booking_1/move-unit')
+      .set('Cookie', authCookie())
+      .send({ fromUnitId: 'unit_1', toUnitId: 'unit_2' });
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.bookingUnit.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ unitId: 'unit_2', pax: 4 }) }),
+    );
+  });
+
   // Bug caught in review, 2026-11-05, found and fixed twice: this query
   // used to be a plain `occupiedTo: null` (only matches a walk-up-
   // created row), then briefly "occupiedTo null OR in the future" (still
@@ -1214,6 +1313,87 @@ describe('POST /api/v1/bookings/pre-arrival', () => {
 
     expect(res.status).toBe(422);
     expect(mockPrisma.booking.create).not.toHaveBeenCalled();
+  });
+
+  // Spec.md §13 decision 53 (2026-12-21), item 5: with both dates always
+  // known here, a plan chosen on the form posts the room charge right
+  // away, through the real postFolioCharge path — no new pricing code.
+  describe('auto-posts the room charge at creation when a rate plan is chosen (decision 53, item 5)', () => {
+    it('posts the ROOM charge automatically once the booking and its rate plan both exist', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+      mockPrisma.unit.findFirst.mockResolvedValue(fakeBookableUnit());
+      mockPrisma.booking.create.mockResolvedValue({ id: 'booking_1', units: [{ id: 'bu_1' }] });
+      mockPrisma.booking.findFirst.mockResolvedValue(fakeBookingWithUnits({ status: 'CONFIRMED' }));
+      mockPrisma.bookingUnit.findFirst.mockResolvedValue({
+        id: 'bu_1',
+        bookingId: 'booking_1',
+        deletedAt: null,
+        occupiedFrom: new Date('2026-11-10T00:00:00.000Z'),
+        occupiedTo: new Date('2026-11-12T00:00:00.000Z'),
+        pax: null,
+        unit: { id: 'unit_1', code: 'R01', unitType: { id: 'type_1', name: 'Standard Room', defaultCapacity: 2 } },
+        booking: { arrivalDate: new Date('2026-11-10T00:00:00.000Z'), departureDate: new Date('2026-11-12T00:00:00.000Z') },
+      });
+      mockPrisma.ratePlan.findFirst.mockResolvedValue({ id: 'plan_1', name: 'Standard', isActive: true, deletedAt: null });
+      mockPrisma.ratePlanRate.findUnique.mockResolvedValue({ rate: 1500, dayTourRate: null, extraPersonRate: null });
+
+      const res = await request(createApp())
+        .post('/api/v1/bookings/pre-arrival')
+        .set('Cookie', authCookie())
+        .send(validPreArrivalBody({ ratePlanId: 'plan_1' }));
+
+      expect(res.status).toBe(201);
+      expect(mockPrisma.folioCharge.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ bookingId: 'booking_1', source: 'ROOM', sourceId: 'bu_1', ratePlanId: 'plan_1', unitPrice: 1500, qty: 2 }),
+        }),
+      );
+    });
+
+    it('still creates the booking successfully when the auto-post itself fails — never a reason to fail the booking', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+      mockPrisma.unit.findFirst.mockResolvedValue(fakeBookableUnit());
+      mockPrisma.booking.create.mockResolvedValue({ id: 'booking_1', units: [{ id: 'bu_1' }] });
+      mockPrisma.booking.findFirst.mockResolvedValue(fakeBookingWithUnits({ status: 'CONFIRMED' }));
+      mockPrisma.bookingUnit.findFirst.mockResolvedValue({
+        id: 'bu_1',
+        bookingId: 'booking_1',
+        deletedAt: null,
+        occupiedFrom: new Date('2026-11-10T00:00:00.000Z'),
+        occupiedTo: new Date('2026-11-12T00:00:00.000Z'),
+        pax: null,
+        unit: { id: 'unit_1', code: 'R01', unitType: { id: 'type_1', name: 'Standard Room', defaultCapacity: 2 } },
+        booking: { arrivalDate: new Date('2026-11-10T00:00:00.000Z'), departureDate: new Date('2026-11-12T00:00:00.000Z') },
+      });
+      // No active plan found — resolveRatePlanRate throws
+      // RATE_PLAN_INACTIVE, caught by tryAutoPostRoomCharge.
+      mockPrisma.ratePlan.findFirst.mockResolvedValue(null);
+
+      const res = await request(createApp())
+        .post('/api/v1/bookings/pre-arrival')
+        .set('Cookie', authCookie())
+        .send(validPreArrivalBody({ ratePlanId: 'plan_1' }));
+
+      expect(res.status).toBe(201);
+      expect(res.body.booking.status).toBe('CONFIRMED');
+      expect(mockPrisma.folioCharge.create).not.toHaveBeenCalled();
+    });
+
+    it('does not attempt to auto-post at all when no rate plan was chosen', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+      mockPrisma.unit.findFirst.mockResolvedValue(fakeBookableUnit());
+      mockPrisma.booking.create.mockResolvedValue({ id: 'booking_1', units: [{ id: 'bu_1' }] });
+      mockPrisma.booking.findFirst.mockResolvedValue(fakeBookingWithUnits({ status: 'CONFIRMED' }));
+
+      const res = await request(createApp())
+        .post('/api/v1/bookings/pre-arrival')
+        .set('Cookie', authCookie())
+        .send(validPreArrivalBody());
+
+      expect(res.status).toBe(201);
+      expect(mockPrisma.folioCharge.create).not.toHaveBeenCalled();
+      expect(mockPrisma.ratePlan.findFirst).not.toHaveBeenCalled();
+    });
   });
 
   it('409s when the unit is not currently READY', async () => {
