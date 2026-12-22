@@ -2,20 +2,24 @@ import { Router } from 'express';
 import { asyncHandler } from '../../lib/asyncHandler.js';
 import { requirePermission } from '../auth/requirePermission.js';
 import {
+  changeCheckoutDateSchema,
   changePaymentStatusSchema,
   issueReceiptSchema,
   listPaymentsQuerySchema,
   listRatePlanOptionsQuerySchema,
+  nightParamsSchema,
   overrideFolioChargeSchema,
   postFolioChargeSchema,
   previewRoomChargeQuerySchema,
   ratePlanOptionsForNewBookingQuerySchema,
   receiptDraftSchema,
+  setNightRateSchema,
   submitPaymentSchema,
   switchRatePlanSchema,
   voidReceiptSchema,
 } from './schema.js';
 import { listRatePlanOptionsForNewBooking } from '../rateplans/service.js';
+import { changeCheckoutDate, listRoomNights, revertRoomCharges, setNightRate } from './roomNights.js';
 import {
   changePaymentStatus,
   deleteFolioCharge,
@@ -75,7 +79,7 @@ billingRouter.get(
   requirePermission('booking:checkin'),
   asyncHandler(async (req, res) => {
     const query = ratePlanOptionsForNewBookingQuerySchema.parse(req.query);
-    const result = await listRatePlanOptionsForNewBooking(query.unitIds, query.checkInDate, query.checkOutDate);
+    const result = await listRatePlanOptionsForNewBooking(query.unitIds, query.checkInDate, query.chargeType);
     res.status(200).json(result);
   }),
 );
@@ -106,7 +110,7 @@ billingRouter.patch(
   requirePermission('folio:charge'),
   asyncHandler(async (req, res) => {
     const body = switchRatePlanSchema.parse(req.body);
-    const result = await switchBookingRatePlan(req.params.bookingId as string, body.ratePlanId, { id: req.authUser!.id }, body.chargeTypes);
+    const result = await switchBookingRatePlan(req.params.bookingId as string, body.ratePlanId, { id: req.authUser!.id }, body.chargeTypes, body.allNights);
     res.status(200).json(result);
   }),
 );
@@ -128,6 +132,51 @@ billingRouter.get(
       query.checkOutDate,
     );
     res.status(200).json(result);
+  }),
+);
+
+// Spec.md §13 decision 58: what every night of every live room costs.
+billingRouter.get(
+  '/bookings/:bookingId/room-nights',
+  requirePermission('folio:read'),
+  asyncHandler(async (req, res) => {
+    res.status(200).json({ rooms: await listRoomNights(req.params.bookingId as string) });
+  }),
+);
+
+billingRouter.patch(
+  '/bookings/:bookingId/units/:bookingUnitId/nights/:date',
+  requirePermission('folio:charge'),
+  asyncHandler(async (req, res) => {
+    const { bookingId, bookingUnitId, date } = nightParamsSchema.parse(req.params);
+    await setNightRate(bookingId, bookingUnitId, date, setNightRateSchema.parse(req.body), { id: req.authUser!.id });
+    res.status(204).end();
+  }),
+);
+
+billingRouter.patch(
+  '/bookings/:bookingId/units/:bookingUnitId/checkout-date',
+  requirePermission('folio:charge'),
+  asyncHandler(async (req, res) => {
+    const body = changeCheckoutDateSchema.parse(req.body);
+    const { notices } = await changeCheckoutDate(
+      req.params.bookingId as string,
+      req.params.bookingUnitId as string,
+      body.checkOutDate,
+      body.confirm,
+      { id: req.authUser!.id },
+    );
+    res.status(200).json({ roomChargeNotices: notices });
+  }),
+);
+
+// Same permission as deleting any other unreceipted charge.
+billingRouter.delete(
+  '/bookings/:bookingId/units/:bookingUnitId/room-charges',
+  requirePermission('folio:void'),
+  asyncHandler(async (req, res) => {
+    await revertRoomCharges(req.params.bookingId as string, req.params.bookingUnitId as string);
+    res.status(204).end();
   }),
 );
 

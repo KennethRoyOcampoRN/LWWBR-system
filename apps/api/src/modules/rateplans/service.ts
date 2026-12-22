@@ -1,22 +1,12 @@
-import { TZDate } from '@date-fns/tz';
 import type { ChargeTypeKey } from '@lwwbr/shared';
 import { ApiError } from '../../lib/apiError.js';
-import { RESORT_TIMEZONE, startOfManilaDay } from '../../lib/manilaDate.js';
+import { formatNight, manilaDateKey, resolveManilaDate } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
+import { findPlanTies, resolvePlanForNight } from './nightPlans.js';
 import type { CreateRatePlanInput, SetRatePlanRateInput, UpdateRatePlanInput } from './schema.js';
 
 interface RatePlanActor {
   id: string;
-}
-
-// Same Asia/Manila-midnight parsing billing/service.ts and
-// bookings/service.ts each already duplicate locally under their own
-// name — not promoted to a shared lib location for the same reason
-// billing/service.ts's own copy gives: no caller here justifies it on
-// its own either.
-function resolveManilaDate(dateStr: string): Date {
-  const [year, month, day] = dateStr.split('-').map(Number) as [number, number, number];
-  return new TZDate(year, month - 1, day, 0, 0, RESORT_TIMEZONE);
 }
 
 function ratePlanRateToJson<T extends { rate: unknown; dayTourRate: unknown; extraPersonRate: unknown }>(rate: T) {
@@ -56,10 +46,26 @@ export async function listRatePlans() {
     include: RATE_PLAN_INCLUDE,
     orderBy: { createdAt: 'asc' },
   });
-  return plans.map(ratePlanToJson);
+  // Only active plans price anything, so only they can tie. Shown here
+  // because this is where a tie can be fixed; the counter just gets the
+  // winner.
+  const ties = findPlanTies(plans.filter((p) => p.isActive));
+  return plans.map((p) => ({ ...ratePlanToJson(p), ties: ties.get(p.id) ?? [] }));
+}
+
+// A plan applies to nights by date range only when both ends are set; one
+// alone would silently never apply.
+function requireValidRange(startDate: string | null, endDate: string | null) {
+  if (Boolean(startDate) !== Boolean(endDate)) {
+    throw new ApiError(422, 'VALIDATION_ERROR', 'Set both a first and a last date, or neither.');
+  }
+  if (startDate && endDate && endDate < startDate) {
+    throw new ApiError(422, 'VALIDATION_ERROR', `The last date can't be before ${formatNight(startDate)}.`);
+  }
 }
 
 export async function createRatePlan(input: CreateRatePlanInput, actor: RatePlanActor) {
+  requireValidRange(input.startDate ?? null, input.endDate ?? null);
   const plan = await prisma.ratePlan.create({
     data: {
       name: input.name,
@@ -82,7 +88,14 @@ async function requireRatePlan(id: string) {
 }
 
 export async function updateRatePlan(id: string, input: UpdateRatePlanInput, _actor: RatePlanActor) {
-  await requireRatePlan(id);
+  const existing = await requireRatePlan(id);
+  if (input.startDate !== undefined || input.endDate !== undefined) {
+    const current = (date: Date | null) => (date ? manilaDateKey(date) : null);
+    requireValidRange(
+      input.startDate === undefined ? current(existing.startDate) : input.startDate,
+      input.endDate === undefined ? current(existing.endDate) : input.endDate,
+    );
+  }
   const plan = await prisma.ratePlan.update({
     where: { id },
     data: {
@@ -217,74 +230,21 @@ interface RatePlanSuggestion {
   reason: 'remembered' | 'date-match' | 'standard-default' | 'none';
 }
 
-// Spec.md §13 decision 29: suggestion only — never authoritative, never
-// evaluated to decide what a guest pays (that's resolveRatePlanRate's
-// job once the cashier has actually chosen). Three rungs, each one a
-// convenience, not a priority ladder needing the old RateRule design's
-// rigor: (1) the plan this booking group was last charged a room under,
-// if it's still active and non-deleted — picking up where the cashier
-// left off across this booking's other rooms; (2) failing that, the
-// best date/weekday match among active plans, "best" meaning the plan
-// whose suggestion fields are more specific (both date range and
-// weekday set beats either alone), ties broken by most recently
-// created; (3) failing that, the plan literally named "Standard," if
-// one exists and is still active. A cashier can always override
-// whatever this suggests — see postFolioCharge's RATE_PLAN_MISMATCH
-// soft-warn for the one place an override is flagged back, not merely
-// allowed silently.
-export async function suggestRatePlanForBooking(
-  bookingIds: string[],
-  stayFrom: Date,
-  stayTo: Date,
-): Promise<RatePlanSuggestion> {
-  const lastUsed = await getLastUsedRatePlanId(bookingIds);
-  if (lastUsed) {
-    const plan = await prisma.ratePlan.findFirst({ where: { id: lastUsed, deletedAt: null, isActive: true } });
-    if (plan) {
-      return { ratePlanId: plan.id, reason: 'remembered' };
-    }
+// The plan a booking starts with. For an overnight stay that is only the
+// fallback for nights no dated plan covers, so it is Standard: offering a
+// date-matched plan would stretch it over every uncovered night (spec.md
+// §13 decision 58). A day tour is priced whole on this plan, so it still
+// gets the group's last plan, or the one covering its date.
+export async function suggestFallbackPlan(params: { bookingIds: string[]; dayTourDate: string | null }): Promise<RatePlanSuggestion> {
+  if (params.dayTourDate) {
+    const lastUsed = params.bookingIds.length > 0 ? await getLastUsedRatePlanId(params.bookingIds) : null;
+    const plans = await prisma.ratePlan.findMany({ where: { deletedAt: null, isActive: true } });
+    if (lastUsed && plans.some((p) => p.id === lastUsed)) return { ratePlanId: lastUsed, reason: 'remembered' };
+    const match = resolvePlanForNight(plans, params.dayTourDate);
+    if (match) return { ratePlanId: match.plan.id, reason: 'date-match' };
   }
-
-  const activePlans = await prisma.ratePlan.findMany({ where: { deletedAt: null, isActive: true } });
-  // Manila has no DST, so +24h in UTC terms always lands on the next
-  // Manila midnight too — but the weekday must still be read back via a
-  // Manila-anchored TZDate, not plain Date's getUTCDay(), or every
-  // weekday here would be off by one (Manila midnight is 16:00 UTC the
-  // previous day).
-  const stayWeekdays = new Set<number>();
-  for (let t = stayFrom.getTime(); t < stayTo.getTime(); t += 24 * 60 * 60 * 1000) {
-    stayWeekdays.add(new TZDate(t, RESORT_TIMEZONE).getDay());
-  }
-
-  let best: { plan: (typeof activePlans)[number]; specificity: number } | null = null;
-  for (const plan of activePlans) {
-    const hasDateRange = plan.startDate !== null && plan.endDate !== null;
-    // endDate is the plan's last day, included, and is stored as that
-    // day's midnight. The stay's first day is floored to match: a room
-    // added at 3 PM on the last day still starts on it.
-    const dateMatches = hasDateRange && startOfManilaDay(stayFrom) <= plan.endDate! && stayTo > plan.startDate!;
-    const hasWeekdayMask = plan.weekdayMask !== null;
-    const weekdayMatches = hasWeekdayMask && [...stayWeekdays].some((day) => ((plan.weekdayMask! >> day) & 1) === 1);
-
-    if (hasDateRange && !dateMatches) continue; // a date range that doesn't cover the stay disqualifies the plan outright
-    if (hasWeekdayMask && !weekdayMatches) continue; // same for a weekday mask that never includes a night of the stay
-    if (!hasDateRange && !hasWeekdayMask) continue; // a plan suggesting nothing (e.g. "Standard") is never suggested by match
-
-    const specificity = (hasDateRange ? 1 : 0) + (hasWeekdayMask ? 1 : 0);
-    if (!best || specificity > best.specificity || (specificity === best.specificity && plan.createdAt > best.plan.createdAt)) {
-      best = { plan, specificity };
-    }
-  }
-  if (best) {
-    return { ratePlanId: best.plan.id, reason: 'date-match' };
-  }
-
   const standard = await prisma.ratePlan.findFirst({ where: { name: 'Standard', deletedAt: null, isActive: true } });
-  if (standard) {
-    return { ratePlanId: standard.id, reason: 'standard-default' };
-  }
-
-  return { ratePlanId: null, reason: 'none' };
+  return standard ? { ratePlanId: standard.id, reason: 'standard-default' } : { ratePlanId: null, reason: 'none' };
 }
 
 // Spec.md §13 decision 29: a three-room booking could otherwise drift
@@ -417,22 +377,15 @@ export async function annotateRatePlanCoverage(
 export async function listRatePlanOptionsForNewBooking(
   unitIds: string[],
   checkInDate: string,
-  checkOutDate?: string,
+  chargeType: ChargeTypeKey,
 ) {
   const units = await prisma.unit.findMany({
     where: { id: { in: unitIds }, deletedAt: null },
     include: { unitType: true },
   });
-  const stayFrom = resolveManilaDate(checkInDate);
-  // A same-day (day-tour) stay still needs one day in the window, or no
-  // weekday plan could ever match it.
-  const nextDay = new Date(stayFrom.getTime() + 24 * 60 * 60 * 1000);
-  const typedCheckOut = checkOutDate ? resolveManilaDate(checkOutDate) : nextDay;
-  const stayTo = typedCheckOut > stayFrom ? typedCheckOut : nextDay;
-
   const [activePlans, suggestion] = await Promise.all([
     listActiveRatePlans(),
-    suggestRatePlanForBooking([], stayFrom, stayTo),
+    suggestFallbackPlan({ bookingIds: [], dayTourDate: chargeType === 'DAY_TOUR' ? checkInDate : null }),
   ]);
   const rooms = units.map((u) => ({
     bookingUnitId: u.id,

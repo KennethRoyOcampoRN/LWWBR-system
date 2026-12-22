@@ -1,0 +1,150 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- rows of every table share one shape here */
+import { Prisma } from '@prisma/client';
+
+// A small in-memory stand-in for the tables room billing touches, for
+// tests about what the money adds up to rather than which calls were
+// made. It keeps the two guarantees that code leans on: the unique
+// (room, date) key, and a transaction that rolls back.
+
+export type Row = Record<string, any>;
+type Where = Record<string, any> | undefined;
+
+function same(a: unknown, b: unknown): boolean {
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  return (a ?? null) === (b ?? null);
+}
+
+function knownError(code: string) {
+  return new Prisma.PrismaClientKnownRequestError(code, { code, clientVersion: 'test' });
+}
+
+export function createFakeBillingDb() {
+  let tables: Record<string, Row[]> = {};
+  let nextId = 1;
+  const table = (name: string) => (tables[name] ??= []);
+
+  // Relations: how to find the related row(s) from one row.
+  const relations: Record<string, Record<string, (row: Row) => Row | Row[] | null>> = {
+    bookingUnit: {
+      unit: (r) => table('unit').find((u) => u.id === r.unitId) ?? null,
+      booking: (r) => table('booking').find((b) => b.id === r.bookingId) ?? null,
+      nights: (r) => table('roomNight').filter((n) => n.bookingUnitId === r.id),
+    },
+    booking: { units: (r) => table('bookingUnit').filter((u) => u.bookingId === r.id) },
+    unit: { unitType: (r) => table('unitType').find((t) => t.id === r.unitTypeId) ?? null },
+    folioCharge: {
+      ratePlan: (r) => table('ratePlan').find((p) => p.id === r.ratePlanId) ?? null,
+      overrides: (r) => table('folioChargeOverride').filter((o) => o.folioChargeId === r.id),
+    },
+    roomNight: { ratePlan: (r) => table('ratePlan').find((p) => p.id === r.ratePlanId) ?? null },
+    ratePlan: { rates: (r) => table('ratePlanRate').filter((x) => x.ratePlanId === r.id) },
+    receiptLine: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
+  };
+  const targets: Record<string, string> = { unit: 'unit', booking: 'booking', nights: 'roomNight', units: 'bookingUnit', unitType: 'unitType', ratePlan: 'ratePlan', overrides: 'folioChargeOverride', rates: 'ratePlanRate', receipt: 'receipt' };
+
+  function matches(model: string, row: Row, where: Where): boolean {
+    return Object.entries(where ?? {}).every(([key, want]) => {
+      if (want === undefined) return true;
+      if (key === 'OR') return (want as Where[]).some((w) => matches(model, row, w));
+      const relation = relations[model]?.[key];
+      if (relation) return matches(targets[key]!, (relation(row) as Row) ?? {}, want);
+      if (want && typeof want === 'object' && !(want instanceof Date)) {
+        if ('in' in want) return want.in.includes(row[key]);
+        if ('not' in want) return !same(row[key], want.not);
+        // A compound unique key: { bookingUnitId_date: { … } }.
+        if (Object.keys(want).join('_') === key) return matches(model, row, want);
+        if ('notIn' in want) return !want.notIn.includes(row[key]);
+        throw new Error(`fakeBillingDb: unsupported filter on ${model}.${key}: ${JSON.stringify(want)}`);
+      }
+      return same(row[key], want);
+    });
+  }
+
+  function sortRows(rows: Row[], orderBy: Row | undefined): Row[] {
+    if (!orderBy) return rows;
+    const [key, direction] = Object.entries(orderBy)[0]!;
+    const sign = direction === 'desc' ? -1 : 1;
+    return rows.map((r, i) => ({ r, i })).sort((a, b) => sign * (Number(a.r[key]) - Number(b.r[key]) || a.i - b.i)).map((x) => x.r);
+  }
+
+  function expand(model: string, row: Row, args: Row | undefined): Row {
+    const out = { ...row };
+    for (const [key, spec] of Object.entries(args?.include ?? {})) {
+      // No relation defined: the row was inserted with it already nested.
+      if (!relations[model]?.[key]) continue;
+      const related = relations[model][key]!(row);
+      const inner = spec === true ? undefined : (spec as Row);
+      out[key] = Array.isArray(related)
+        ? sortRows(related, inner?.orderBy).filter((r) => matches(targets[key]!, r, inner?.where)).slice(0, inner?.take).map((r) => expand(targets[key]!, r, inner))
+        : related && expand(targets[key]!, related, inner);
+    }
+    return out;
+  }
+
+  function delegate(model: string) {
+    const find = (args: Row = {}) =>
+      sortRows(table(model).filter((r) => matches(model, r, args.where)), args.orderBy).map((r) => expand(model, r, args));
+    const one = (args: Row) => {
+      const row = table(model).find((r) => matches(model, r, args.where));
+      if (!row) throw knownError('P2025');
+      return row;
+    };
+    return {
+      findMany: async (args?: Row) => find(args),
+      findFirst: async (args?: Row) => find(args)[0] ?? null,
+      findUnique: async (args?: Row) => find(args)[0] ?? null,
+      findUniqueOrThrow: async (args: Row) => expand(model, one(args), args),
+      create: async ({ data }: Row) => {
+        if (model === 'roomNight' && table(model).some((r) => r.bookingUnitId === data.bookingUnitId && r.date === data.date)) throw knownError('P2002');
+        const defaults: Row = model === 'folioCharge' ? { status: 'POSTED', chargeType: 'OVERNIGHT', parentChargeId: null } : {};
+        const { units, ...plain } = data;
+        const row: Row = { id: `${model}_${nextId++}`, deletedAt: null, releasedAt: null, createdAt: new Date(Date.now() + nextId), ...defaults, ...plain };
+        table(model).push(row);
+        if (units) for (const u of units.create) await delegate('bookingUnit').create({ data: { bookingId: row.id, ...u } });
+        return expand(model, row, { include: units ? { units: true } : {} });
+      },
+      update: async (args: Row) => {
+        const row = one(args);
+        Object.assign(row, args.data);
+        return { ...row };
+      },
+      updateMany: async (args: Row) => {
+        const rows = table(model).filter((r) => matches(model, r, args.where));
+        for (const row of rows) Object.assign(row, args.data);
+        return { count: rows.length };
+      },
+      delete: async (args: Row) => {
+        const row = one(args);
+        tables[model] = table(model).filter((r) => r !== row);
+        return row;
+      },
+    };
+  }
+
+  const db: Record<string, any> = {
+    $transaction: async (work: (tx: unknown) => Promise<unknown>) => {
+      const before = structuredClone(Object.fromEntries(Object.entries(tables)));
+      try {
+        return await work(client);
+      } catch (error) {
+        tables = before;
+        throw error;
+      }
+    },
+  };
+  const client: any = new Proxy(db, { get: (target, name: string) => (target[name] ??= delegate(name)) });
+
+  return {
+    client,
+    rows: (name: string) => table(name),
+    insert: (name: string, row: Row) => {
+      const full = { deletedAt: null, createdAt: new Date('2026-01-01T00:00:00Z'), ...row };
+      table(name).push(full);
+      return full;
+    },
+    reset: () => {
+      tables = {};
+      nextId = 1;
+    },
+  };
+}

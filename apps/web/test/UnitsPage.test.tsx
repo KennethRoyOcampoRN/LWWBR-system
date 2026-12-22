@@ -820,12 +820,48 @@ describe('UnitsPage — Rate Plans', () => {
 
     await waitFor(() => expect(screen.getByText('Add a rate plan')).toBeInTheDocument());
     await user.type(screen.getByLabelText('Name'), 'December Xmas');
-    await user.type(screen.getByLabelText('Suggest from (optional)'), '2026-12-01');
-    await user.type(screen.getByLabelText('Suggest to (optional)'), '2026-12-31');
+    await user.type(screen.getByLabelText('First date (optional)'), '2026-12-01');
+    await user.type(screen.getByLabelText('Last date, included (optional)'), '2026-12-31');
     await user.click(screen.getByRole('button', { name: 'Add rate plan' }));
 
     await waitFor(() => expect(createdBody).not.toBeNull());
     expect(createdBody).toMatchObject({ name: 'December Xmas', startDate: '2026-12-01', endDate: '2026-12-31' });
+  });
+
+  // Decision 58: a tie is shown where it can be fixed.
+  it('warns about a tie between plans and lets the admin change which nights a plan covers', async () => {
+    const user = userEvent.setup();
+    let patched: unknown = null;
+    const managerWithRatePlan = { ...managerUser, permissions: { ...managerUser.permissions, 'rateplan:manage': 'ALL' } };
+    const base = stubFetch(managerWithRatePlan, {});
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/rate-plans') && !init?.method) {
+        return jsonResponse(200, { ratePlans: [
+          // Manila midnight on 25 December.
+          { id: 'p1', name: 'Christmas', startDate: '2026-12-24T16:00:00.000Z', endDate: '2026-12-24T16:00:00.000Z', weekdayMask: 96, isActive: true, rates: [], ties: [{ planId: 'p2', planName: 'Promo', wins: false, when: 'Fri, Dec 25' }] },
+          { id: 'p3', name: 'Standard', startDate: null, endDate: null, weekdayMask: null, isActive: true, rates: [], ties: [] },
+        ] });
+      }
+      if (url.endsWith('/rate-plans/p1')) {
+        patched = JSON.parse(init!.body as string);
+        return jsonResponse(200, { ratePlan: {} });
+      }
+      return base(input, init);
+    }));
+    window.history.pushState({}, '', '/units');
+    render(<App />);
+
+    expect((await screen.findAllByText(/Same as Promo for Fri, Dec 25\. Promo wins because it is newer\./)).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Only when chosen').length).toBeGreaterThan(0);
+    await user.click(screen.getAllByRole('button', { name: 'Edit nights' })[0]!);
+    const form = screen.getByText('Nights for "Christmas"').closest('form')!;
+    expect(within(form).getByLabelText('First date (optional)')).toHaveValue('2026-12-25');
+    expect(within(form).getByLabelText('Fri')).toBeChecked();
+    await user.click(within(form).getByLabelText('Fri'));
+    await user.click(within(form).getByLabelText('Sat'));
+    await user.click(within(form).getByRole('button', { name: 'Save nights' }));
+    await waitFor(() => expect(patched).toEqual({ startDate: '2026-12-25', endDate: '2026-12-25', weekdayMask: null }));
   });
 
   it('edits a rate for a room type under a plan', async () => {

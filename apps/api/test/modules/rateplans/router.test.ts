@@ -290,4 +290,37 @@ describe('Rate plans (admin CRUD)', () => {
       expect(res.status).toBe(403);
     });
   });
+
+  // Decision 58: a tie is settled by creation order at the counter, so it
+  // has to be visible where somebody can fix it.
+  it('tells the admin which plans tie, on what dates, and which one wins, ignoring inactive plans', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('SYSTEM_ADMIN'));
+    const day = new Date('2026-12-24T16:00:00.000Z'); // 25 December in Manila
+    const plan = (id: string, created: string, isActive = true) => ({ id, name: id, startDate: day, endDate: day, weekdayMask: null, isActive, createdAt: new Date(created), rates: [] });
+    mockPrisma.ratePlan.findMany.mockResolvedValue([plan('Old', '2026-01-01'), plan('New', '2026-02-01'), plan('Off', '2026-03-01', false)]);
+    const res = await request(createApp()).get('/api/v1/rate-plans').set('Cookie', authCookie());
+    expect(res.body.ratePlans.map((p: { ties: unknown }) => p.ties)).toEqual([
+      [{ planId: 'New', planName: 'New', wins: false, when: 'Fri, Dec 25' }],
+      [{ planId: 'Old', planName: 'Old', wins: true, when: 'Fri, Dec 25' }],
+      [],
+    ]);
+  });
+
+  it.each([
+    ['only a first date', { startDate: '2026-12-01' }],
+    ['dates in the wrong order', { startDate: '2026-12-02', endDate: '2026-12-01' }],
+  ])('refuses a plan with %s, which would never apply', async (_name, range) => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('SYSTEM_ADMIN'));
+    const res = await request(createApp()).post('/api/v1/rate-plans').set('Cookie', authCookie()).send({ name: 'X', ...range });
+    expect(res.status).toBe(422);
+    expect(mockPrisma.ratePlan.create).not.toHaveBeenCalled();
+  });
+
+  it('checks an edited date against the one already stored', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('SYSTEM_ADMIN'));
+    mockPrisma.ratePlan.findFirst.mockResolvedValue({ id: 'p', startDate: new Date('2026-12-09T16:00:00.000Z'), endDate: new Date('2026-12-11T16:00:00.000Z') });
+    const res = await request(createApp()).patch('/api/v1/rate-plans/p').set('Cookie', authCookie()).send({ endDate: '2026-12-09' });
+    expect(res.status).toBe(422);
+    expect(res.body.error.message).toContain('Thu, Dec 10');
+  });
 });

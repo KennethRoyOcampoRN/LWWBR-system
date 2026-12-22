@@ -132,6 +132,8 @@ export const switchRatePlanSchema = z.object({
   // rooms not charged yet, which the switch now charges. A room already
   // charged keeps the type it was charged as.
   chargeTypes: z.record(z.string(), z.enum(CHARGE_TYPE_KEYS)).optional(),
+  // Use this plan for every night, not only nights no dated plan covers.
+  allNights: z.boolean().optional(),
 });
 export type SwitchRatePlanInput = z.infer<typeof switchRatePlanSchema>;
 
@@ -143,7 +145,7 @@ export type SwitchRatePlanInput = z.infer<typeof switchRatePlanSchema>;
 export const ratePlanOptionsForNewBookingQuerySchema = z.object({
   unitIds: z.preprocess((v) => (Array.isArray(v) ? v : [v]), z.array(z.string().min(1)).min(1).max(20)),
   checkInDate: z.string().date(),
-  checkOutDate: z.string().date().optional(),
+  chargeType: z.enum(CHARGE_TYPE_KEYS).default('OVERNIGHT'),
 });
 export type RatePlanOptionsForNewBookingQuery = z.infer<typeof ratePlanOptionsForNewBookingQuerySchema>;
 
@@ -175,6 +177,25 @@ export const overrideFolioChargeSchema = z.object({
   reason: z.string().trim().min(1).max(500),
 });
 export type OverrideFolioChargeInput = z.infer<typeof overrideFolioChargeSchema>;
+
+export const setNightRateSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('PLAN'), ratePlanId: z.string().min(1) }),
+  // A reason is required for the same cause as overrideFolioChargeSchema.
+  z.object({ kind: z.literal('PRICE'), unitPrice: z.number().nonnegative(), reason: z.string().trim().min(1).max(500) }),
+  z.object({ kind: z.literal('AUTO') }),
+]);
+
+export const nightParamsSchema = z.object({
+  bookingId: z.string().min(1),
+  bookingUnitId: z.string().min(1),
+  date: z.string().date(),
+});
+
+export const changeCheckoutDateSchema = z.object({
+  checkOutDate: z.string().date(),
+  // Set only after the cashier has seen STAY_CHANGE's numbers.
+  confirm: z.boolean().optional().default(false),
+});
 
 export const submitPaymentSchema = z.object({
   amount: z.number().positive(),

@@ -9537,3 +9537,27 @@ Until then, one rate plan still applies to the whole stay.
 A plan's last day was shown as included but never matched, so a one-day
 holiday plan was never suggested and a plan ending 31 December missed
 that night. Fixed. Only suggestions were affected; no charge changes.
+
+### Each night bills at its own rate (spec.md §13 decision 58), 2026-12-22
+
+**Before starting this version, run `npx prisma db push` in `apps/api`**
+(new `RoomNight` table), and deploy the API and web app together.
+
+**Then check the Rate Plans screen.** Plans with dates or weekdays now
+price those nights by themselves. A night belongs to the day it starts,
+so a weekend plan usually needs Fri and Sat, not Sat and Sun. Every such
+plan needs a rate for every room type: a night whose plan has none is
+refused, not charged at Standard.
+
+- A stay across weekdays and a weekend is billed one line per rate.
+- Manage rooms lists every night. Any night can be moved to another plan
+  or given a typed price with a reason, and put back.
+- The booking's own plan covers nights no dated plan does. "Use this plan
+  for all nights" applies it to the whole stay.
+- "Change checkout date" extends or shortens a charged stay. It shows the
+  new total first, then charges the added nights.
+- Moving a guest names any typed price that won't carry over.
+- Two plans equally specific for the same dates are flagged on the Rate
+  Plans screen, where their dates can now be edited.
+
+Existing bookings keep their current charges until someone changes them.

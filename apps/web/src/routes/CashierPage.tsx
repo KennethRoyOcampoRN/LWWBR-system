@@ -215,9 +215,8 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
     // Ticking several rooms fires several requests; only the last one's
     // answer describes the rooms now selected.
     let stale = false;
-    const params = new URLSearchParams({ checkInDate: form.checkInDate });
+    const params = new URLSearchParams({ checkInDate: form.checkInDate, chargeType });
     for (const unitId of roomIds.split(',')) params.append('unitIds', unitId);
-    if (form.checkOutDate) params.set('checkOutDate', form.checkOutDate);
     api
       .get<{ ratePlans: RatePlanOption[]; suggestedRatePlanId: string | null }>(`/rate-plans/for-new-booking?${params}`)
       .then((res) => {
@@ -233,7 +232,7 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
     return () => {
       stale = true;
     };
-  }, [roomIds, form.checkInDate, form.checkOutDate]);
+  }, [roomIds, form.checkInDate, chargeType]);
 
   function toggleRoom(unitId: string) {
     setRooms((prev) => (prev.some((r) => r.unitId === unitId) ? prev.filter((r) => r.unitId !== unitId) : [...prev, { unitId, pax: '' }]));
@@ -368,7 +367,9 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
             hint={
               suggestedPlan
                 ? ratePlanId === suggestedPlan.id
-                  ? 'Suggested for these dates — change it if needed.'
+                  ? chargeType === 'DAY_TOUR'
+                    ? 'Suggested for this date — change it if needed.'
+                    : 'For nights not covered by a plan with its own dates or weekdays.'
                   : `Suggested: ${suggestedPlan.name}`
                 : undefined
             }

@@ -1021,7 +1021,7 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
       return;
     }
     let stale = false;
-    const params = new URLSearchParams({ checkInDate });
+    const params = new URLSearchParams({ checkInDate, chargeType });
     for (const unitId of selectedUnitIds) params.append('unitIds', unitId);
     api
       .get<{ ratePlans: CheckInRatePlanOption[]; suggestedRatePlanId: string | null }>(`/rate-plans/for-new-booking?${params}`)
@@ -1038,7 +1038,7 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
     return () => {
       stale = true;
     };
-  }, [selectedUnitIds, checkInDate]);
+  }, [selectedUnitIds, checkInDate, chargeType]);
 
   function toggleUnit(id: string) {
     setSelectedUnitIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -1711,6 +1711,9 @@ interface RatePlanRow {
   weekdayMask: number | null;
   isActive: boolean;
   rates: RatePlanRateRow[];
+  // Plans exactly as specific on a shared date, where only which one is
+  // newer decides.
+  ties: { planId: string; planName: string; wins: boolean; when: string }[];
 }
 
 const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -1728,13 +1731,11 @@ function dateRangeSummary(startDate: string | null, endDate: string | null): str
   return `${fmt(startDate)}–${fmt(endDate)}`;
 }
 
-// Suggestion-only — see schema.prisma's own RatePlan comment. A plan
-// with neither set (an "Off-season" catch-all) is never suggested over
-// anything, only ever chosen explicitly, so this renders as "—" rather
-// than an empty-looking blank.
-function suggestionSummary(plan: RatePlanRow): string {
+// The nights a plan prices by itself. With neither dates nor weekdays it
+// never applies unless a booking or a cashier chooses it.
+function appliesToSummary(plan: RatePlanRow): string {
   const parts = [dateRangeSummary(plan.startDate, plan.endDate), weekdayMaskSummary(plan.weekdayMask)].filter(Boolean);
-  return parts.length > 0 ? parts.join(' · ') : '—';
+  return parts.length > 0 ? parts.join(' · ') : 'Only when chosen';
 }
 
 const EMPTY_RATE_PLAN_FORM = { name: '', startDate: '', endDate: '', weekdays: new Set<number>() };
@@ -1747,6 +1748,57 @@ interface RateDraft {
   extraPersonRate: string;
 }
 const EMPTY_RATE_DRAFT: RateDraft = { rate: '', dayTourRate: '', extraPersonRate: '' };
+
+interface PlanNights {
+  startDate: string;
+  endDate: string;
+  weekdays: Set<number>;
+}
+
+function weekdayMaskOf(weekdays: Set<number>): number | null {
+  return weekdays.size > 0 ? [...weekdays].reduce((mask, day) => mask | (1 << day), 0) : null;
+}
+
+function PlanNightsFields({ value, onChange }: { value: PlanNights; onChange: (next: Partial<PlanNights>) => void }) {
+  return (
+    <>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Field label="First date (optional)">
+          <input type="date" className={INPUT_CLASSES} value={value.startDate} onChange={(e) => onChange({ startDate: e.target.value })} />
+        </Field>
+        <Field label="Last date, included (optional)">
+          <input type="date" className={INPUT_CLASSES} value={value.endDate} onChange={(e) => onChange({ endDate: e.target.value })} />
+        </Field>
+      </div>
+      <fieldset className="flex flex-col gap-1 text-sm">
+        <legend className="font-medium text-ink">Weekdays (optional)</legend>
+        <p className="text-xs text-ink-secondary">A night belongs to the day it starts: Friday night is Fri, so a weekend is usually Fri and Sat.</p>
+        <div className="flex flex-wrap gap-3">
+          {WEEKDAY_LABELS.map((label, day) => (
+            <label key={day} className="flex items-center gap-1 text-sm text-ink-secondary">
+              <input
+                type="checkbox"
+                checked={value.weekdays.has(day)}
+                onChange={(e) => {
+                  const weekdays = new Set(value.weekdays);
+                  if (e.target.checked) weekdays.add(day);
+                  else weekdays.delete(day);
+                  onChange({ weekdays });
+                }}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    </>
+  );
+}
+
+// The calendar date a stored plan date means at the resort.
+function manilaDateInput(iso: string | null): string {
+  return iso ? new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' }) : '';
+}
 
 function RatePlansSection({
   unitTypes,
@@ -1767,6 +1819,8 @@ function RatePlansSection({
   const [rateDrafts, setRateDrafts] = useState<Record<string, RateDraft>>({});
   const [rateError, setRateError] = useState<string | null>(null);
   const [savingRateFor, setSavingRateFor] = useState<string | null>(null);
+  const [nightsForm, setNightsForm] = useState<(PlanNights & { planId: string }) | null>(null);
+  const [nightsError, setNightsError] = useState<string | null>(null);
 
   const fetchRatePlans = useCallback(() => {
     return api
@@ -1785,12 +1839,11 @@ function RatePlansSection({
     setAddError(null);
     setAdding(true);
     try {
-      const weekdayMask = addForm.weekdays.size > 0 ? [...addForm.weekdays].reduce((mask, day) => mask | (1 << day), 0) : undefined;
       await api.post('/rate-plans', {
         name: addForm.name.trim(),
         startDate: addForm.startDate || undefined,
         endDate: addForm.endDate || undefined,
-        weekdayMask,
+        weekdayMask: weekdayMaskOf(addForm.weekdays) ?? undefined,
       });
       setAddForm(EMPTY_RATE_PLAN_FORM);
       void fetchRatePlans();
@@ -1824,6 +1877,24 @@ function RatePlansSection({
     await api.patch(`/rate-plans/${plan.id}`, { isActive: activating });
     void fetchRatePlans();
     onSaved();
+  }
+
+  async function saveNights(e: FormEvent) {
+    e.preventDefault();
+    if (!nightsForm) return;
+    setNightsError(null);
+    try {
+      await api.patch(`/rate-plans/${nightsForm.planId}`, {
+        startDate: nightsForm.startDate || null,
+        endDate: nightsForm.endDate || null,
+        weekdayMask: weekdayMaskOf(nightsForm.weekdays),
+      });
+      setNightsForm(null);
+      void fetchRatePlans();
+      onSaved();
+    } catch (err) {
+      setNightsError(err instanceof ApiRequestError ? err.message : "Could not save this plan's nights.");
+    }
   }
 
   async function handleDelete(plan: RatePlanRow) {
@@ -1900,7 +1971,20 @@ function RatePlansSection({
 
   const columns: DataTableColumn<RatePlanRow>[] = [
     { key: 'name', header: 'Name', render: (p) => <span className="font-medium">{p.name}</span> },
-    { key: 'suggest', header: 'Suggested for', render: (p) => suggestionSummary(p) },
+    {
+      key: 'suggest',
+      header: 'Applies to nights',
+      render: (p) => (
+        <div className="flex flex-col gap-0.5">
+          <span>{appliesToSummary(p)}</span>
+          {(p.ties ?? []).map((t) => (
+            <span key={t.planId} className="text-xs text-warning-600">
+              Same as {t.planName} for {t.when}. {t.wins ? p.name : t.planName} wins because it is newer. Change the dates or days of one of them.
+            </span>
+          ))}
+        </div>
+      ),
+    },
     { key: 'coverage', header: 'Rates set', render: (p) => `${p.rates.length} / ${unitTypes.length} room types` },
     {
       key: 'status',
@@ -1919,6 +2003,25 @@ function RatePlansSection({
           >
             {editingId === p.id ? 'Close' : 'Edit rates'}
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setNightsError(null);
+              setNightsForm(
+                nightsForm?.planId === p.id
+                  ? null
+                  : {
+                      planId: p.id,
+                      startDate: manilaDateInput(p.startDate),
+                      endDate: manilaDateInput(p.endDate),
+                      weekdays: new Set(WEEKDAY_LABELS.flatMap((_, day) => (((p.weekdayMask ?? 0) >> day) & 1 ? [day] : []))),
+                    },
+              );
+            }}
+            className="text-xs font-medium text-brand-700 hover:underline"
+          >
+            Edit nights
+          </button>
           <button type="button" onClick={() => void toggleActive(p)} className="text-xs font-medium text-brand-700 hover:underline">
             {p.isActive ? 'Deactivate' : 'Activate'}
           </button>
@@ -1933,12 +2036,34 @@ function RatePlansSection({
   const editingPlan = Array.isArray(ratePlans) ? ratePlans.find((p) => p.id === editingId) : undefined;
 
   return (
-    <Section title="Rate Plans" description='Named price lists the cashier chooses from at billing time — "Weekdays," "December Xmas," and so on.'>
+    <Section title="Rate Plans" description='Price lists for each room type. A plan with dates or weekdays prices those nights by itself: a shorter date range beats a longer one, and any date range beats weekdays.'>
       <div className="flex flex-col gap-4">
         {ratePlans === 'loading' && <SkeletonList items={3} />}
         {ratePlans === 'error' && <EmptyState message="Could not load rate plans." />}
         {Array.isArray(ratePlans) && (
           <DataTable columns={columns} rows={ratePlans} rowKey={(p) => p.id} mobileTitle={(p) => p.name} emptyMessage="No rate plans yet." />
+        )}
+
+        {nightsForm && (
+          <Card className="border border-gray-200">
+            <form onSubmit={(e) => void saveNights(e)} className="flex flex-col gap-4">
+              <h3 className="text-sm font-semibold text-ink">
+                Nights for "{Array.isArray(ratePlans) ? ratePlans.find((p) => p.id === nightsForm.planId)?.name : ''}"
+              </h3>
+              {nightsError && (
+                <p role="alert" className="text-sm font-medium text-danger-600">
+                  {nightsError}
+                </p>
+              )}
+              <PlanNightsFields value={nightsForm} onChange={(nights) => setNightsForm((f) => f && { ...f, ...nights })} />
+              <div className="flex gap-2">
+                <Button type="submit">Save nights</Button>
+                <Button variant="secondary" onClick={() => setNightsForm(null)}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          </Card>
         )}
 
         {editingPlan && (
@@ -2029,45 +2154,7 @@ function RatePlansSection({
             <Field label="Name">
               <input required className={INPUT_CLASSES} value={addForm.name} onChange={(e) => setAddForm((f) => ({ ...f, name: e.target.value }))} />
             </Field>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label="Suggest from (optional)">
-                <input
-                  type="date"
-                  className={INPUT_CLASSES}
-                  value={addForm.startDate}
-                  onChange={(e) => setAddForm((f) => ({ ...f, startDate: e.target.value }))}
-                />
-              </Field>
-              <Field label="Suggest to (optional)">
-                <input
-                  type="date"
-                  className={INPUT_CLASSES}
-                  value={addForm.endDate}
-                  onChange={(e) => setAddForm((f) => ({ ...f, endDate: e.target.value }))}
-                />
-              </Field>
-            </div>
-            <Field label="Suggest on these weekdays (optional)">
-              <div className="flex flex-wrap gap-3">
-                {WEEKDAY_LABELS.map((label, day) => (
-                  <label key={day} className="flex items-center gap-1 text-sm text-ink-secondary">
-                    <input
-                      type="checkbox"
-                      checked={addForm.weekdays.has(day)}
-                      onChange={(e) =>
-                        setAddForm((f) => {
-                          const weekdays = new Set(f.weekdays);
-                          if (e.target.checked) weekdays.add(day);
-                          else weekdays.delete(day);
-                          return { ...f, weekdays };
-                        })
-                      }
-                    />
-                    {label}
-                  </label>
-                ))}
-              </div>
-            </Field>
+            <PlanNightsFields value={addForm} onChange={(nights) => setAddForm((f) => ({ ...f, ...nights }))} />
             <Button type="submit" disabled={adding} className="w-fit">
               {adding ? 'Adding…' : 'Add rate plan'}
             </Button>

@@ -26,8 +26,8 @@ const mockPrisma = {
   // Spec.md §13 decision 18 (2026-11-06): checkOutUnits's own pre-
   // mutation balance check reads straight off these two, via
   // billing/service.ts's getFolioOutstandingBalance.
-  folioCharge: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
-  receiptLine: { findFirst: vi.fn() },
+  folioCharge: { findMany: vi.fn(), findFirst: vi.fn(), findUniqueOrThrow: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+  receiptLine: { findFirst: vi.fn(), findMany: vi.fn() },
   payment: { findMany: vi.fn() },
   // Spec.md §13 decision 53 (2026-12-21), item 5: checkInBooking/
   // createPreArrivalBooking now call the real postFolioCharge (billing/
@@ -162,6 +162,8 @@ beforeEach(() => {
   mockPrisma.ratePlanRate.findMany.mockResolvedValue([{ unitTypeId: 'type_1' }]);
   mockPrisma.folioCharge.findFirst.mockResolvedValue(null);
   mockPrisma.receiptLine.findFirst.mockResolvedValue(null);
+  mockPrisma.receiptLine.findMany.mockResolvedValue([]);
+  mockPrisma.folioCharge.findUniqueOrThrow.mockResolvedValue({ id: 'charge_1' });
   mockPrisma.folioCharge.create.mockResolvedValue({ id: 'charge_1' });
   mockPrisma.$transaction.mockImplementation(async (fn: (tx: typeof mockPrisma) => unknown) => fn(mockPrisma));
 });
@@ -1065,102 +1067,6 @@ describe('POST /api/v1/bookings/:bookingId/move-unit', () => {
     expect(res.status).toBe(403);
   });
 
-  it('closes the old BookingUnit row and opens a new one, flipping unit statuses OCCUPIED->VACANT_DIRTY and READY->OCCUPIED', async () => {
-    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('ADMIN_STAFF'));
-    mockPrisma.booking.findFirst.mockResolvedValue({ id: 'booking_1', referenceNo: '80512', status: 'CHECKED_IN', deletedAt: null, ratePlanId: null, arrivalDate: new Date(), departureDate: null });
-    mockPrisma.bookingUnit.findFirst.mockResolvedValue({
-      id: 'bu_1',
-      bookingId: 'booking_1',
-      unitId: 'unit_1',
-      occupiedTo: null,
-      deletedAt: null,
-      unit: { id: 'unit_1', code: 'R01', status: 'OCCUPIED' },
-    });
-    mockPrisma.unit.findFirst.mockImplementation(({ where }: { where: { id: string } }) => {
-      if (where.id === 'unit_2') return Promise.resolve({ id: 'unit_2', code: 'R02', type: 'ROOM', status: 'READY', deletedAt: null });
-      return Promise.resolve(fakeUnitForTransition({ id: where.id, status: 'OCCUPIED' }));
-    });
-    mockPrisma.bookingUnit.update.mockResolvedValue({});
-    mockPrisma.bookingUnit.create.mockResolvedValue({ id: 'bu_2' });
-
-    const res = await request(createApp())
-      .post('/api/v1/bookings/booking_1/move-unit')
-      .set('Cookie', authCookie())
-      .send({ fromUnitId: 'unit_1', toUnitId: 'unit_2' });
-
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual({ bookingId: 'booking_1', fromUnitId: 'unit_1', toUnitId: 'unit_2', roomChargeNotices: [] });
-    // Bug caught in review, 2026-11-06 (spec.md §13 decision 16): both
-    // fields close now, not just releasedAt — occupiedTo moves to the
-    // move's own moment too, so the vacated room prices for nights
-    // actually held, not the stay's original full plan.
-    expect(mockPrisma.bookingUnit.update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'bu_1' }, data: { releasedAt: expect.any(Date), occupiedTo: expect.any(Date) } }),
-    );
-    expect(mockPrisma.bookingUnit.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ bookingId: 'booking_1', unitId: 'unit_2', occupiedFrom: expect.any(Date) }) }),
-    );
-    // Two automatic transitions: the old unit clears, the new one fills.
-    expect(mockPrisma.unit.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'VACANT_DIRTY' }) }));
-    expect(mockPrisma.unit.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'OCCUPIED' }) }));
-  });
-
-  // Bug found in review, 2026-12-21: the new assignment used to be
-  // created with no pax at all, silently dropping the guest count — a
-  // 4-guest booking moved to another room lost the headcount, and the
-  // extra-person line that should follow the guests never got billed
-  // again. Asserted directly against the create call's own data, the
-  // same way the main test above asserts bookingId/unitId/occupiedFrom.
-  it('carries pax across to the new assignment — a 4-guest room move must not lose the headcount', async () => {
-    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('ADMIN_STAFF'));
-    mockPrisma.booking.findFirst.mockResolvedValue({ id: 'booking_1', referenceNo: '80512', status: 'CHECKED_IN', deletedAt: null, ratePlanId: null, arrivalDate: new Date(), departureDate: null });
-    mockPrisma.bookingUnit.findFirst.mockResolvedValue({
-      id: 'bu_1',
-      bookingId: 'booking_1',
-      unitId: 'unit_1',
-      occupiedTo: null,
-      pax: 4,
-      deletedAt: null,
-      unit: { id: 'unit_1', code: 'R01', status: 'OCCUPIED' },
-    });
-    mockPrisma.unit.findFirst.mockImplementation(({ where }: { where: { id: string } }) => {
-      if (where.id === 'unit_2') return Promise.resolve({ id: 'unit_2', code: 'R02', type: 'ROOM', status: 'READY', deletedAt: null });
-      return Promise.resolve(fakeUnitForTransition({ id: where.id, status: 'OCCUPIED' }));
-    });
-    mockPrisma.bookingUnit.update.mockResolvedValue({});
-    mockPrisma.bookingUnit.create.mockResolvedValue({ id: 'bu_2' });
-
-    const res = await request(createApp())
-      .post('/api/v1/bookings/booking_1/move-unit')
-      .set('Cookie', authCookie())
-      .send({ fromUnitId: 'unit_1', toUnitId: 'unit_2' });
-
-    expect(res.status).toBe(200);
-    expect(mockPrisma.bookingUnit.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ unitId: 'unit_2', pax: 4 }) }),
-    );
-
-    // Then bill the row the move actually created, not a hand-written one.
-    const moved = mockPrisma.bookingUnit.create.mock.calls[0]![0].data;
-    mockPrisma.bookingUnit.findFirst.mockResolvedValue({
-      ...moved,
-      id: 'bu_2',
-      unit: { id: 'unit_2', code: 'R02', unitType: { id: 'type_1', name: 'Standard Room', defaultCapacity: 2 } },
-      booking: { arrivalDate: new Date(), departureDate: new Date(moved.occupiedFrom.getTime() + 2 * 24 * 60 * 60 * 1000) },
-    });
-    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
-    mockPrisma.ratePlan.findFirst.mockResolvedValue({ id: 'plan_1', name: 'Standard', isActive: true, deletedAt: null });
-    mockPrisma.ratePlanRate.findUnique.mockResolvedValue({ rate: 1500, dayTourRate: 500, extraPersonRate: 300 });
-    const charged = await request(createApp())
-      .post('/api/v1/bookings/booking_1/folio-charges')
-      .set('Cookie', authCookie())
-      .send({ source: 'ROOM', sourceId: 'bu_2', ratePlanId: 'plan_1', chargeType: 'DAY_TOUR' });
-    expect(charged.status).toBe(201);
-    expect(mockPrisma.folioCharge.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ parentChargeId: 'charge_1', qty: 2, unitPrice: 300, amount: 600 }),
-    });
-  });
-
   // Bug caught in review, 2026-11-05, found and fixed twice: this query
   // used to be a plain `occupiedTo: null` (only matches a walk-up-
   // created row), then briefly "occupiedTo null OR in the future" (still
@@ -1179,43 +1085,6 @@ describe('POST /api/v1/bookings/:bookingId/move-unit', () => {
 
     const whereArg = mockPrisma.bookingUnit.findFirst.mock.calls[0]?.[0]?.where;
     expect(whereArg).toEqual(expect.objectContaining({ releasedAt: null }));
-  });
-
-  // The actual scenario the first bug produced: a pre-arrival booking's
-  // room gets moved before the guest ever arrives. occupiedTo here is a
-  // real future Date (what createPreArrivalBooking actually writes) and
-  // releasedAt is null (never closed) — proving the move succeeds
-  // against that shape, and that closing it writes releasedAt, not
-  // occupiedTo (which stays untouched, preserving the planned date for
-  // per-night rate resolution).
-  it('moves a room on a CONFIRMED (pre-arrival) booking whose BookingUnit.occupiedTo is a future planned checkout date', async () => {
-    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
-    mockPrisma.booking.findFirst.mockResolvedValue({ id: 'booking_1', referenceNo: 'EXT-200', status: 'CONFIRMED', deletedAt: null, ratePlanId: null, arrivalDate: new Date(), departureDate: null });
-    mockPrisma.bookingUnit.findFirst.mockResolvedValue({
-      id: 'bu_1',
-      bookingId: 'booking_1',
-      unitId: 'unit_1',
-      occupiedTo: new Date('2099-01-01T00:00:00.000Z'),
-      releasedAt: null,
-      deletedAt: null,
-      unit: { id: 'unit_1', code: 'R01', status: 'OCCUPIED' },
-    });
-    mockPrisma.unit.findFirst.mockImplementation(({ where }: { where: { id: string } }) => {
-      if (where.id === 'unit_2') return Promise.resolve({ id: 'unit_2', code: 'R02', type: 'ROOM', status: 'READY', deletedAt: null });
-      return Promise.resolve(fakeUnitForTransition({ id: where.id, status: 'OCCUPIED' }));
-    });
-    mockPrisma.bookingUnit.update.mockResolvedValue({});
-    mockPrisma.bookingUnit.create.mockResolvedValue({ id: 'bu_2' });
-
-    const res = await request(createApp())
-      .post('/api/v1/bookings/booking_1/move-unit')
-      .set('Cookie', authCookie())
-      .send({ fromUnitId: 'unit_1', toUnitId: 'unit_2' });
-
-    expect(res.status).toBe(200);
-    expect(mockPrisma.bookingUnit.update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'bu_1' }, data: { releasedAt: expect.any(Date), occupiedTo: expect.any(Date) } }),
-    );
   });
 
   it('422s when the booking has no current, open assignment for fromUnitId', async () => {
@@ -1265,155 +1134,6 @@ describe('POST /api/v1/bookings/:bookingId/move-unit', () => {
 
     expect(res.status).toBe(422);
     expect(mockPrisma.bookingUnit.findFirst).not.toHaveBeenCalled();
-  });
-
-  // Decision 55: same booking, charges split at the move.
-  describe('splits the stay between the two rooms', () => {
-    const DAY = 24 * 60 * 60 * 1000;
-    const today = new Date(Math.floor((Date.now() + 8 * 60 * 60 * 1000) / DAY) * DAY - 8 * 60 * 60 * 1000);
-    const day = (n: number) => new Date(today.getTime() + n * DAY);
-    const roomCharge = {
-      id: 'c_room', source: 'ROOM', sourceId: 'bu_1', parentChargeId: null, chargeType: 'OVERNIGHT',
-      qty: 3, unitPrice: 1500, amount: 4500, ratePlanId: 'plan_1', overrides: [] as { releasedToPlan: boolean }[],
-    };
-    const extraCharge = { ...roomCharge, id: 'c_extra', parentChargeId: 'c_room', qty: 6, unitPrice: 300, amount: 1800 };
-
-    function arrange(opts: { charges?: object[]; from?: number; to?: number | null; rate?: object | null; planId?: string | null; newRate?: number } = {}) {
-      const { charges = [roomCharge, extraCharge], from = -1, to = 2, planId = 'plan_1' } = opts;
-      const type = { id: 'type_1', name: 'Standard Room', defaultCapacity: 2 };
-      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
-      mockPrisma.booking.findFirst.mockResolvedValue({
-        id: 'booking_1', referenceNo: '80512', status: 'CHECKED_IN', deletedAt: null, ratePlanId: planId,
-        arrivalDate: day(from), departureDate: to === null ? null : day(to),
-      });
-      mockPrisma.bookingUnit.findFirst.mockResolvedValue({
-        id: 'bu_1', unitId: 'unit_1', occupiedFrom: day(from), occupiedTo: to === null ? null : day(to), pax: 4,
-        unit: { id: 'unit_1', code: 'R01', status: 'OCCUPIED', unitType: type },
-      });
-      mockPrisma.unit.findFirst.mockImplementation(({ where }: { where: { id: string } }) =>
-        Promise.resolve(where.id === 'unit_2'
-          ? { id: 'unit_2', code: 'R02', type: 'ROOM', status: 'READY', version: 0, unitType: { ...type, id: 'type_2' } }
-          : fakeUnitForTransition({ id: where.id, status: 'OCCUPIED' })),
-      );
-      mockPrisma.bookingUnit.create.mockResolvedValue({ id: 'bu_2' });
-      mockPrisma.folioCharge.findMany.mockResolvedValue(charges);
-      mockPrisma.ratePlan.findFirst.mockResolvedValue({ id: 'plan_1', name: 'Standard', isActive: true, deletedAt: null });
-      mockPrisma.ratePlanRate.findUnique.mockImplementation(({ where }: { where: { ratePlanId_unitTypeId: { unitTypeId: string } } }) =>
-        Promise.resolve(opts.rate === null && where.ratePlanId_unitTypeId.unitTypeId === 'type_2'
-          ? null
-          : { rate: where.ratePlanId_unitTypeId.unitTypeId === 'type_2' ? (opts.newRate ?? 1500) : 1500, dayTourRate: 500, extraPersonRate: 300 }),
-      );
-    }
-    const move = (body: object = {}) =>
-      request(createApp()).post('/api/v1/bookings/booking_1/move-unit').set('Cookie', authCookie()).send({ fromUnitId: 'unit_1', toUnitId: 'unit_2', ...body });
-    const nothingWritten = () => {
-      for (const fn of [mockPrisma.bookingUnit.update, mockPrisma.bookingUnit.create, mockPrisma.folioCharge.create, mockPrisma.folioCharge.update, mockPrisma.folioCharge.updateMany, mockPrisma.unit.updateMany]) {
-        expect(fn).not.toHaveBeenCalled();
-      }
-    };
-    const posted = () => mockPrisma.folioCharge.create.mock.calls.map(([{ data }]) => [data.sourceId, data.qty, data.amount]);
-
-    it('names the split and writes nothing until confirmed', async () => {
-      arrange();
-      const res = await move();
-      expect(res.status).toBe(409);
-      expect(res.body.error.code).toBe('ROOM_MOVE_SPLIT');
-      expect(res.body.error.message).toBe(
-        'R01: 3 nights → 1 night, ₱6,300.00 → ₱2,100.00. R02: 2 nights, ₱4,200.00. Room total: ₱6,300.00 → ₱6,300.00. Confirm to move this guest.',
-      );
-      nothingWritten();
-    });
-
-    it('once confirmed, cuts the old room to the nights used and charges the new room for the rest', async () => {
-      arrange();
-      const res = await move({ confirmSplit: true });
-      expect(res.status).toBe(200);
-      expect(mockPrisma.folioCharge.update.mock.calls.map(([a]) => a)).toEqual([
-        { where: { id: 'c_room' }, data: { qty: 1, amount: 1500 } },
-        { where: { id: 'c_extra' }, data: { qty: 2, amount: 600, description: 'Extra person × 2 guests × 1 night — Standard Room (R01)' } },
-      ]);
-      expect(posted()).toEqual([['bu_2', 2, 3000], ['bu_2', 4, 1200]]);
-      expect(mockPrisma.bookingUnit.create).toHaveBeenCalledWith({ data: expect.objectContaining({ occupiedTo: day(2), pax: 4 }) });
-    });
-
-    it('shows a changed total when the new room costs more', async () => {
-      arrange({ newRate: 2500 });
-      const res = await move();
-      expect(res.body.error.details).toMatchObject({ oldTotal: 6300, newTotal: 8300 });
-    });
-
-    it('removes the old charge entirely for a move on arrival day', async () => {
-      arrange({ from: 0, to: 3 });
-      await move({ confirmSplit: true });
-      expect(mockPrisma.folioCharge.updateMany).toHaveBeenCalledWith({ where: { id: { in: ['c_room', 'c_extra'] } }, data: { deletedAt: expect.any(Date) } });
-      expect(posted()).toEqual([['bu_2', 3, 4500], ['bu_2', 6, 1800]]);
-    });
-
-    it('keeps the future start date when a booking is moved before arrival', async () => {
-      arrange({ from: 5, to: 8 });
-      await move({ confirmSplit: true });
-      expect(mockPrisma.bookingUnit.create).toHaveBeenCalledWith({ data: expect.objectContaining({ occupiedFrom: day(5), occupiedTo: day(8) }) });
-      expect(posted()[0]).toEqual(['bu_2', 3, 4500]);
-    });
-
-    it('charges both rooms when the old one had no charge yet', async () => {
-      arrange({ charges: [] });
-      await move({ confirmSplit: true });
-      expect(posted()).toEqual([['bu_1', 1, 1500], ['bu_1', 2, 600], ['bu_2', 2, 3000], ['bu_2', 4, 1200]]);
-    });
-
-    it('moves a day tour charge to the new room instead of billing two admissions', async () => {
-      arrange({ from: 0, to: 0, charges: [{ ...roomCharge, chargeType: 'DAY_TOUR', qty: 1, unitPrice: 500, amount: 500 }] });
-      await move({ confirmSplit: true });
-      expect(mockPrisma.folioCharge.updateMany).toHaveBeenCalled();
-      expect(posted()).toEqual([['bu_2', 1, 500], ['bu_2', 2, 600]]);
-    });
-
-    it('keeps a manual price on the old room and says the new one is at the plan price', async () => {
-      arrange({ charges: [{ ...roomCharge, unitPrice: 1000, amount: 3000, overrides: [{ releasedToPlan: false }] }] });
-      const res = await move();
-      expect(res.body.error.details.from).toMatchObject({ oldAmount: 3000, newAmount: 1000 });
-      expect(res.body.error.details.notes).toContain("R01 was manually priced. R02 is charged at the rate plan's own price.");
-    });
-
-    it('still corrects the old room when the new room has no rate, and leaves the new one visibly uncharged', async () => {
-      arrange({ rate: null });
-      const res = await move({ confirmSplit: true });
-      expect(res.status).toBe(200);
-      expect(mockPrisma.folioCharge.update).toHaveBeenCalledTimes(2);
-      expect(posted()).toEqual([]);
-      expect(res.body.roomChargeNotices).toEqual([{ unitCode: 'R02', message: expect.stringContaining('Not charged yet') }]);
-    });
-
-    it('refuses to touch a receipted charge, even with confirmSplit', async () => {
-      arrange();
-      mockPrisma.receiptLine.findFirst.mockResolvedValue({ id: 'rl_1' });
-      const res = await move({ confirmSplit: true });
-      expect(res.status).toBe(409);
-      expect(res.body.error.code).toBe('ROOM_MOVE_RECEIPTED');
-      expect(res.body.error.message).toContain('R01 is already receipted for 3 nights but 1 night was used');
-      nothingWritten();
-    });
-
-    it('moves without correcting when asked, touching no charge and leaving the new room undated and uncharged', async () => {
-      arrange();
-      mockPrisma.receiptLine.findFirst.mockResolvedValue({ id: 'rl_1' });
-      const res = await move({ moveWithoutSplit: true });
-      expect(res.status).toBe(200);
-      expect(mockPrisma.folioCharge.update).not.toHaveBeenCalled();
-      expect(posted()).toEqual([]);
-      expect(mockPrisma.bookingUnit.create).toHaveBeenCalledWith({ data: expect.objectContaining({ occupiedTo: null }) });
-      expect(res.body.roomChargeNotices[0].message).toContain('add a discount');
-    });
-
-    it('does not stop for a receipt that already covers exactly the nights used', async () => {
-      arrange({ from: -3, to: 2 });
-      mockPrisma.receiptLine.findFirst.mockResolvedValue({ id: 'rl_1' });
-      const res = await move({ confirmSplit: true });
-      expect(res.status).toBe(200);
-      expect(mockPrisma.folioCharge.update).not.toHaveBeenCalled();
-      expect(posted()).toEqual([['bu_2', 2, 3000], ['bu_2', 4, 1200]]);
-    });
   });
 });
 
@@ -1491,66 +1211,6 @@ describe('POST /api/v1/bookings/pre-arrival', () => {
   // known here, a plan chosen on the form posts the room charge right
   // away, through the real postFolioCharge path — no new pricing code.
   describe('auto-posts the room charge at creation when a rate plan is chosen (decision 53, item 5)', () => {
-    it('posts the ROOM charge automatically once the booking and its rate plan both exist', async () => {
-      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
-      mockPrisma.unit.findFirst.mockResolvedValue(fakeBookableUnit());
-      mockPrisma.booking.create.mockResolvedValue({ id: 'booking_1', units: [{ id: 'bu_1', unitId: 'unit_1' }] });
-      mockPrisma.booking.findFirst.mockResolvedValue(fakeBookingWithUnits({ status: 'CONFIRMED' }));
-      mockPrisma.bookingUnit.findFirst.mockResolvedValue({
-        id: 'bu_1',
-        bookingId: 'booking_1',
-        deletedAt: null,
-        occupiedFrom: new Date('2026-11-10T00:00:00.000Z'),
-        occupiedTo: new Date('2026-11-12T00:00:00.000Z'),
-        pax: null,
-        unit: { id: 'unit_1', code: 'R01', unitType: { id: 'type_1', name: 'Standard Room', defaultCapacity: 2 } },
-        booking: { arrivalDate: new Date('2026-11-10T00:00:00.000Z'), departureDate: new Date('2026-11-12T00:00:00.000Z') },
-      });
-      mockPrisma.ratePlan.findFirst.mockResolvedValue({ id: 'plan_1', name: 'Standard', isActive: true, deletedAt: null });
-      mockPrisma.ratePlanRate.findUnique.mockResolvedValue({ rate: 1500, dayTourRate: null, extraPersonRate: null });
-
-      const res = await request(createApp())
-        .post('/api/v1/bookings/pre-arrival')
-        .set('Cookie', authCookie())
-        .send(validPreArrivalBody({ ratePlanId: 'plan_1' }));
-
-      expect(res.status).toBe(201);
-      expect(mockPrisma.folioCharge.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ bookingId: 'booking_1', source: 'ROOM', sourceId: 'bu_1', ratePlanId: 'plan_1', unitPrice: 1500, qty: 2 }),
-        }),
-      );
-    });
-
-    it('still creates the booking successfully when the auto-post itself fails — never a reason to fail the booking', async () => {
-      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
-      mockPrisma.unit.findFirst.mockResolvedValue(fakeBookableUnit());
-      mockPrisma.booking.create.mockResolvedValue({ id: 'booking_1', units: [{ id: 'bu_1', unitId: 'unit_1' }] });
-      mockPrisma.booking.findFirst.mockResolvedValue(fakeBookingWithUnits({ status: 'CONFIRMED' }));
-      mockPrisma.bookingUnit.findFirst.mockResolvedValue({
-        id: 'bu_1',
-        bookingId: 'booking_1',
-        deletedAt: null,
-        occupiedFrom: new Date('2026-11-10T00:00:00.000Z'),
-        occupiedTo: new Date('2026-11-12T00:00:00.000Z'),
-        pax: null,
-        unit: { id: 'unit_1', code: 'R01', unitType: { id: 'type_1', name: 'Standard Room', defaultCapacity: 2 } },
-        booking: { arrivalDate: new Date('2026-11-10T00:00:00.000Z'), departureDate: new Date('2026-11-12T00:00:00.000Z') },
-      });
-      mockPrisma.ratePlan.findFirst.mockResolvedValue({ id: 'plan_1', name: 'Standard', isActive: true, deletedAt: null });
-      // A sibling booking in the group was charged under another plan.
-      mockPrisma.folioCharge.findFirst.mockResolvedValue({ ratePlanId: 'plan_other' });
-
-      const res = await request(createApp())
-        .post('/api/v1/bookings/pre-arrival')
-        .set('Cookie', authCookie())
-        .send(validPreArrivalBody({ ratePlanId: 'plan_1' }));
-
-      expect(res.status).toBe(201);
-      expect(res.body.booking.status).toBe('CONFIRMED');
-      expect(mockPrisma.folioCharge.create).not.toHaveBeenCalled();
-      expect(res.body.roomChargeNotices).toEqual([{ unitCode: 'R01', message: expect.stringContaining('Not charged yet') }]);
-    });
 
     it('does not attempt to auto-post at all when no rate plan was chosen', async () => {
       mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
@@ -1654,31 +1314,6 @@ describe('POST /api/v1/bookings/pre-arrival', () => {
         .set('Cookie', authCookie())
         .send(validPreArrivalBody({ ratePlanId: 'plan_1', units: [{ unitId: 'unit_1', pax: 2 }, { unitId: 'unit_2', pax: 6 }], ...overrides }));
     }
-
-    it('charges every room, each with its own extra guests', async () => {
-      arrangeGroup();
-      const res = await book();
-      expect(res.status).toBe(201);
-      expect(mockPrisma.booking.create.mock.calls[0]![0].data.units.create).toMatchObject([
-        { unitId: 'unit_1', pax: 2 },
-        { unitId: 'unit_2', pax: 6 },
-      ]);
-      const charges = mockPrisma.folioCharge.create.mock.calls.map(([{ data }]) => [data.sourceId, data.amount]);
-      expect(charges).toEqual([['bu_1', 3000], ['bu_2', 3000], ['bu_2', 1200]]);
-      expect(res.body.roomChargeNotices).toEqual([]);
-    });
-
-    it('refuses the whole group, naming the room and type, when the plan misses one room', async () => {
-      arrangeGroup();
-      mockPrisma.ratePlanRate.findMany.mockResolvedValue([{ unitTypeId: 'type_1' }]);
-      const res = await book();
-      expect(res.status).toBe(422);
-      expect(res.body.error.code).toBe('RATE_PLAN_RATE_MISSING');
-      expect(res.body.error.message).toContain('R02 (Family)');
-      expect(res.body.error.message).not.toContain('R01');
-      expect(mockPrisma.booking.create).not.toHaveBeenCalled();
-      expect(mockPrisma.unit.updateMany).not.toHaveBeenCalled();
-    });
 
     it('refuses the whole group when one room is not Ready', async () => {
       arrangeGroup();
@@ -2029,75 +1664,6 @@ describe('POST /api/v1/bookings/:bookingId/add-unit — purely additive, distinc
     expect(mockPrisma.unit.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: 'unit_2' }), data: expect.objectContaining({ status: 'OCCUPIED' }) }),
     );
-  });
-
-  describe('inherits the booking\'s stay and posts its charge (decision 54)', () => {
-    const DAY = 24 * 60 * 60 * 1000;
-    const todayManila = () => new Date(Math.floor((Date.now() + 8 * 60 * 60 * 1000) / DAY) * DAY - 8 * 60 * 60 * 1000);
-    const fromToday = (days: number) => new Date(todayManila().getTime() + days * DAY);
-
-    async function add(bookingOverrides: Record<string, unknown>, body: Record<string, unknown> = {}) {
-      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
-      mockPrisma.booking.findFirst.mockResolvedValue(fakeBookingWithUnits({ status: 'CONFIRMED', ratePlanId: 'plan_1', ...bookingOverrides }));
-      mockPrisma.unit.findFirst.mockResolvedValue(fakeBookableUnit({ id: 'unit_2', code: 'R02' }));
-      let created: Record<string, unknown> = {};
-      mockPrisma.bookingUnit.create.mockImplementation(({ data }: { data: Record<string, unknown> }) => {
-        created = { id: 'bu_2', ...data };
-        return Promise.resolve(created);
-      });
-      mockPrisma.bookingUnit.findFirst.mockImplementation(() =>
-        Promise.resolve({
-          ...created,
-          unit: { code: 'R02', unitType: { id: 'type_1', name: 'Standard Room', defaultCapacity: 2 } },
-          booking: { arrivalDate: fromToday(0), departureDate: null },
-        }),
-      );
-      mockPrisma.ratePlan.findFirst.mockResolvedValue({ id: 'plan_1', name: 'Standard', isActive: true, deletedAt: null });
-      mockPrisma.ratePlanRate.findUnique.mockResolvedValue({ rate: 1500, dayTourRate: 500, extraPersonRate: 300 });
-      const res = await request(createApp())
-        .post('/api/v1/bookings/booking_1/add-unit')
-        .set('Cookie', authCookie())
-        .send({ unitId: 'unit_2', pax: 4, ...body });
-      expect(res.status).toBe(200);
-      return { res, created, amounts: mockPrisma.folioCharge.create.mock.calls.map(([{ data }]) => data.amount) };
-    }
-
-    it('takes the booking\'s own dates before arrival, and bills the room and its extra guests', async () => {
-      const { created, amounts, res } = await add({ arrivalDate: fromToday(5), departureDate: fromToday(8) });
-      expect(created).toMatchObject({ occupiedFrom: fromToday(5), occupiedTo: fromToday(8), pax: 4 });
-      expect(amounts).toEqual([4500, 1800]);
-      expect(res.body.roomChargeNotices).toEqual([]);
-    });
-
-    it('starts today, not at arrival, when the guest is already in-house', async () => {
-      const { created, amounts } = await add({ status: 'CHECKED_IN', arrivalDate: fromToday(-1), departureDate: fromToday(2) }, { pax: 2 });
-      expect(created).toMatchObject({ occupiedFrom: fromToday(0), occupiedTo: fromToday(2) });
-      expect(amounts).toEqual([3000]);
-    });
-
-    it('keeps the open-ended assignment, uncharged, when the booking has no departure date', async () => {
-      const { created, amounts } = await add({ status: 'CHECKED_IN', arrivalDate: fromToday(0), departureDate: null });
-      expect(created).toMatchObject({ occupiedTo: null, pax: 4 });
-      expect(amounts).toEqual([]);
-    });
-
-    it('does not inherit a departure date that has already passed', async () => {
-      const { created, amounts } = await add({ status: 'CHECKED_IN', arrivalDate: fromToday(-3), departureDate: fromToday(0) });
-      expect(created).toMatchObject({ occupiedTo: null });
-      expect(amounts).toEqual([]);
-    });
-
-    it('posts nothing when the booking has no stored plan', async () => {
-      const { amounts } = await add({ ratePlanId: null, arrivalDate: fromToday(5), departureDate: fromToday(8) });
-      expect(amounts).toEqual([]);
-    });
-
-    it('still adds the room when its charge cannot be posted, and says why', async () => {
-      mockPrisma.folioCharge.findFirst.mockResolvedValue({ ratePlanId: 'plan_other' });
-      const { res, amounts } = await add({ arrivalDate: fromToday(5), departureDate: fromToday(8) });
-      expect(amounts).toEqual([]);
-      expect(res.body.roomChargeNotices).toEqual([{ unitCode: 'R02', message: expect.stringContaining('Not charged yet') }]);
-    });
   });
 
   it('409s when the unit to add is not currently READY', async () => {

@@ -1,4 +1,3 @@
-import { TZDate } from '@date-fns/tz';
 import { Prisma } from '@prisma/client';
 import {
   BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY,
@@ -10,6 +9,7 @@ import {
 import { getStorageAdapter } from '../../adapters/storage/index.js';
 import { ApiError } from '../../lib/apiError.js';
 import { roundMoney, sumMoney } from '../../lib/money.js';
+import { manilaDateKey } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
 import { billingNumberScope, formatBillingNumber } from '../../lib/receiptNo.js';
 import { listUnsettledChargeToRoomOrders } from '../fnb/service.js';
@@ -18,10 +18,36 @@ import {
   checkRatePlanMismatch,
   listActiveRatePlans,
   requirePlanCoversRooms,
-  resolveRatePlanRate,
-  suggestRatePlanForBooking,
+  suggestFallbackPlan,
 } from '../rateplans/service.js';
 import { getResortIdentityForSnapshot } from '../settings/service.js';
+import {
+  amountOfCharge,
+  applySwitch,
+  chargeRoomNights,
+  detachDeletedCharge,
+  inRoomTransaction,
+  loadPricingPlans,
+  loadRoomFolios,
+  overrideOvernightCharge,
+  planSwitchForRoom,
+  previewRoomNights,
+  releaseOvernightCharge,
+  requireSingleCharge,
+  switchGapError,
+  type RoomFolio,
+} from './roomNights.js';
+import {
+  amountOf,
+  createChargeWithExtraPerson,
+  isManuallyPriced,
+  LATEST_OVERRIDE,
+  peso,
+  priceDayTour,
+  type BillingActor,
+  type PricedDayTour,
+  type RoomChargeNotice,
+} from './roomPricing.js';
 import type {
   ChangePaymentStatusInput,
   IssueReceiptInput,
@@ -33,9 +59,6 @@ import type {
   VoidReceiptInput,
 } from './schema.js';
 
-interface BillingActor {
-  id: string;
-}
 
 async function requireBooking(bookingId: string) {
   const booking = await prisma.booking.findFirst({ where: { id: bookingId, deletedAt: null } });
@@ -142,286 +165,8 @@ export async function listFolioCharges(bookingId: string) {
   }));
 }
 
-const MS_PER_NIGHT = 24 * 60 * 60 * 1000;
-
-// Same Asia/Manila-midnight parsing as bookings/service.ts's own
-// resolveManilaDate — spec §3.2: "Timezone Asia/Manila everywhere...
-// never store naive local time." Duplicated locally rather than
-// imported: that helper isn't exported, and this module's one caller
-// (the checkOutDate fallback below) doesn't justify promoting it to a
-// shared lib location on its own.
-const RESORT_TIMEZONE = 'Asia/Manila';
-function resolveManilaDate(dateStr: string): Date {
-  const [year, month, day] = dateStr.split('-').map(Number) as [number, number, number];
-  return new TZDate(year, month - 1, day, 0, 0, RESORT_TIMEZONE);
-}
-
-function startOfManilaDay(date: Date): Date {
-  const local = new TZDate(date.getTime(), RESORT_TIMEZONE);
-  return new TZDate(local.getFullYear(), local.getMonth(), local.getDate(), 0, 0, RESORT_TIMEZONE);
-}
-
-// Cashier-tab plan, spec.md §13 decision 16 (2026-11-05): "the cost of
-// the room/unit must be automatic based on what the system admin has
-// setup" (client's own words). sourceId for a ROOM charge is the
-// BookingUnit assignment being billed — its own occupiedFrom/occupiedTo
-// gives the night count. The per-night price itself is spec.md §13
-// decision 29's job as of 2026-11-15 — a named RatePlan the cashier
-// chose, resolved via rateplans/service.ts's resolveRatePlanRate, not
-// UnitType.baseRate directly (that field is now only ever reached
-// indirectly, through the seeded "Standard" plan's own RatePlanRate
-// row — see that decision's own note on why there is no longer a
-// baseRate fallback at this layer).
-//
-// Bug caught in review, 2026-11-06: this used to require
-// bookingUnit.occupiedFrom outright and 422 if it was null — which it
-// always is for a walk-up booking, since checkInBooking creates
-// BookingUnit rows as bare { unitId } with no dates at all. Every
-// walk-up booking (the one flow that already existed before decision
-// 16) was therefore permanently unbillable. Fixed with the same
-// null-or-fallback shape the end date already used: occupiedFrom falls
-// back to booking.arrivalDate, which checkInBookingSchema's own
-// required checkInDate guarantees is never null for any booking,
-// walk-up or pre-arrival. The end date has no such guaranteed fallback
-// — Booking.departureDate stays null for a walk-up forever (2026-08-24
-// redesign's own deliberate choice) — so when neither occupiedTo nor
-// departureDate resolves it, the cashier is asked for one explicitly
-// (checkOutDate, postFolioChargeSchema) rather than silently guessing.
-// Once resolved from any source, both dates are written back onto the
-// BookingUnit row so a later reprice never has to ask again — this is
-// the same row a pre-arrival booking already has these fields on from
-// creation; a walk-up's just gets filled in lazily, at the moment
-// billing actually needs it, which is the only moment this app ever
-// learns it.
-// Something about a room's charge the cashier has to be told: a room
-// left uncharged, or billed for less than the stay may owe.
-export interface RoomChargeNotice {
-  unitCode: string;
-  message: string;
-}
-
-interface PricedRoomCharge {
-  unitPrice: number;
-  qty: number;
-  description: string;
-  chargeType: ChargeTypeKey;
-  // Spec.md §13 decision 38: null unless this stay is over its room
-  // type's default capacity by a known amount with a plan-level rate to
-  // bill it at — itemized separately rather than folded into unitPrice
-  // above, so nightly-rate revenue and extra-person revenue stay
-  // distinguishable in any report that ever cares about the difference.
-  extraPerson: { unitPrice: number; qty: number; description: string } | null;
-  // Non-blocking, surfaced wherever the cashier is already looking
-  // (the price preview and the posted charge's own response) rather
-  // than silently charging less than the stay actually owes.
-  warning: string | null;
-}
-
-// Spec.md §13 decision 38, extended by client decision 2026-11-26: day
-// tours get extra-person billing too — a day-tour cottage is exactly
-// where a beach resort gets a large group into a small-capacity unit,
-// and billing flat admission with no extra-person charge regardless of
-// headcount was an unintentional gap, not a decision. Shared between
-// both chargeType branches below: the only real difference is that an
-// overnight stay bills per head *per night* (`perNight: true`, `nights`
-// the real count), while a day tour bills per head *once*, since there
-// is no night count to multiply by (`perNight: false`, `nights`
-// ignored) — the client's own call, to keep a day tour a flat per-head
-// add-on rather than inventing a pretend "night" for it.
-function priceExtraPersons(params: {
-  pax: number | null;
-  defaultCapacity: number;
-  extraPersonRate: number | null;
-  perNight: boolean;
-  nights: number;
-  unitTypeName: string;
-  unitCode: string;
-  ratePlanName: string;
-}): { extraPerson: PricedRoomCharge['extraPerson']; warning: string | null } {
-  if (params.pax == null) {
-    return { extraPerson: null, warning: "Guest count for this room isn't on file — extra-person billing wasn't checked." };
-  }
-  const extraPersons = Math.max(0, params.pax - params.defaultCapacity);
-  if (extraPersons <= 0) {
-    return { extraPerson: null, warning: null };
-  }
-  if (params.extraPersonRate === null) {
-    return {
-      extraPerson: null,
-      warning: `${extraPersons} guest${extraPersons === 1 ? '' : 's'} over capacity weren't billed — no extra-person rate set for ${params.unitTypeName} under ${params.ratePlanName}`,
-    };
-  }
-  // Caught in review, 2026-11-26: qty is the real count being billed
-  // (guest-nights for an overnight stay, plain extra guests for a day
-  // tour) and unitPrice is the plan's own extraPersonRate, unmodified —
-  // never a derived number (e.g. rate × nights) that matches no rate in
-  // any plan, since this lands in a receipt line that has to stand up
-  // as a BIR document.
-  return {
-    extraPerson: {
-      ...extraPersonLine(extraPersons, params.perNight ? params.nights : null, params.unitTypeName, params.unitCode),
-      unitPrice: params.extraPersonRate,
-    },
-    warning: null,
-  };
-}
-
-// nights is null for a day tour, billed per head once.
-function extraPersonLine(guests: number, nights: number | null, unitTypeName: string, unitCode: string) {
-  return {
-    qty: guests * (nights ?? 1),
-    description: `Extra person × ${countOf(guests, 'guest')}${nights === null ? '' : ` × ${countOf(nights, 'night')}`} — ${unitTypeName} (${unitCode})`,
-  };
-}
-
-function countOf(n: number, noun: string): string {
-  return `${n} ${noun}${n === 1 ? '' : 's'}`;
-}
-
-function peso(amount: number): string {
-  return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
-async function priceRoomCharge(
-  bookingId: string,
-  bookingUnitId: string,
-  ratePlanId: string,
-  chargeType: ChargeTypeKey = 'OVERNIGHT',
-  cashierCheckOutDate?: string,
-): Promise<PricedRoomCharge> {
-  const bookingUnit = await prisma.bookingUnit.findFirst({
-    where: { id: bookingUnitId, bookingId, deletedAt: null },
-    include: { unit: { include: { unitType: true } }, booking: true },
-  });
-  if (!bookingUnit) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'sourceId must be an existing room assignment on this booking.');
-  }
-
-  const { unit, pax } = bookingUnit;
-  if (chargeType === 'DAY_TOUR') {
-    return priceStay({ unit, pax, ratePlanId, chargeType, nights: 1 });
-  }
-
-  // A room added or moved into mid-stay starts at a clock time, not
-  // midnight. Counted from there, an afternoon start rounds away its
-  // first night.
-  const occupiedFrom = bookingUnit.occupiedFrom ?? bookingUnit.booking.arrivalDate;
-  const from = startOfManilaDay(occupiedFrom);
-
-  // A date the cashier typed for this room beats the booking-wide
-  // departure date, which may already have passed for a guest staying on.
-  const to =
-    bookingUnit.occupiedTo ??
-    (cashierCheckOutDate ? resolveManilaDate(cashierCheckOutDate) : bookingUnit.booking.departureDate);
-  if (!to) {
-    throw new ApiError(
-      422,
-      'ROOM_CHECKOUT_DATE_REQUIRED',
-      'This room has no checkout date on file (a walk-up booking never collects one) — supply one to price this charge.',
-    );
-  }
-
-  const nights = nightsBetween(from, to);
-  if (nights <= 0) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'Check-out must be after check-in to price a room charge.');
-  }
-
-  if (!bookingUnit.occupiedFrom || !bookingUnit.occupiedTo) {
-    await prisma.bookingUnit.update({ where: { id: bookingUnit.id }, data: { occupiedFrom, occupiedTo: to } });
-  }
-
-  return priceStay({ unit, pax, ratePlanId, chargeType, nights });
-}
-
-// Prices one room for a known number of nights, with no booking row
-// needed: a room move has to show the new room's price before anything
-// is written.
-async function priceStay(stay: {
-  unit: { code: string; unitType: { id: string; name: string; defaultCapacity: number } };
-  pax: number | null;
-  ratePlanId: string;
-  chargeType: ChargeTypeKey;
-  nights: number;
-}): Promise<PricedRoomCharge> {
-  const { chargeType, nights, pax } = stay;
-  const { rate, dayTourRate, extraPersonRate, ratePlanName } = await resolveRatePlanRate(stay.ratePlanId, stay.unit.unitType.id);
-  // Spec.md §13 decision 29: the plan's own name appears on the
-  // description — and so on the printed receipt — whenever it isn't
-  // "Standard" (every room defaults to that plan, so naming it on an
-  // ordinary receipt would be noise, not information). A guest asking
-  // why a night costs ₱2,500 should see "Christmas rate," the client's
-  // own example.
-  const planSuffix = ratePlanName === 'Standard' ? '' : ` — ${ratePlanName}`;
-
-  // Spec.md §13 decision 38: day tour skips the whole night-count
-  // resolution below — there is no overnight span to resolve — and
-  // prices at one flat admission. A day tour's own missing-rate case is
-  // a true fail-loud, unlike a room's (which always has a known nightly
-  // rate to fall back to): "charging what you can" here is zero, which
-  // is not a safe partial amount, so this 422s rather than falling back
-  // to the nightly rate (which would overcharge the guest — the exact
-  // failure mode the client flagged and must never happen).
-  if (chargeType === 'DAY_TOUR') {
-    if (dayTourRate === null) {
-      throw new ApiError(
-        422,
-        'RATE_PLAN_DAYTOUR_RATE_MISSING',
-        `"${ratePlanName}" has no day-tour rate set for ${stay.unit.unitType.name} — set one in Rate Plans before charging a day tour under it.`,
-      );
-    }
-    const description = `${stay.unit.unitType.name} (${stay.unit.code}) — Day tour${planSuffix}`;
-    // Client decision, 2026-11-26: per head over capacity, charged once
-    // — not per night, since a day tour has no night count to multiply
-    // by — using the plan's existing extraPersonRate (no separate day-
-    // tour extra-person rate).
-    const { extraPerson, warning } = priceExtraPersons({
-      pax,
-      defaultCapacity: stay.unit.unitType.defaultCapacity,
-      extraPersonRate,
-      perNight: false,
-      nights: 1,
-      unitTypeName: stay.unit.unitType.name,
-      unitCode: stay.unit.code,
-      ratePlanName,
-    });
-    return { unitPrice: dayTourRate, qty: 1, description, chargeType: 'DAY_TOUR', extraPerson, warning };
-  }
-
-  const description = `${stay.unit.unitType.name} (${stay.unit.code})${planSuffix}`;
-
-  // Spec.md §13 decision 38: per head, per night, above the room type's
-  // default capacity — a 4-guest stay in a 2-capacity room at
-  // ₱1,500/night with a ₱299.99 extra-person rate bills
-  // 1500 + (2 × 299.99) per night. `pax` null and a missing
-  // extraPersonRate get the identical non-blocking treatment — the room
-  // still bills at its normal amount, and the cashier is told exactly
-  // why extra-person billing didn't happen, naming how many guests (or
-  // that the count isn't on file) rather than staying quiet about it.
-  const { extraPerson, warning } = priceExtraPersons({
-    pax,
-    defaultCapacity: stay.unit.unitType.defaultCapacity,
-    extraPersonRate,
-    perNight: true,
-    nights,
-    unitTypeName: stay.unit.unitType.name,
-    unitCode: stay.unit.code,
-    ratePlanName,
-  });
-
-  return { unitPrice: rate, qty: nights, description, chargeType: 'OVERNIGHT', extraPerson, warning };
-}
-
-// Spec.md §13 decision 31 (2026-11-16): the Rooms-section rate-
-// visibility fix — a cashier charging a room had no on-screen number to
-// check against what they tell the guest until after the fact. Calls
-// the exact same pricing function postFolioCharge's ROOM branch does,
-// not a parallel reimplementation (the lesson decision 24 already
-// learned the hard way about client-side money arithmetic drifting
-// from the server's own) — the only difference from an actual charge is
-// that nothing is persisted as a FolioCharge here. The occupiedFrom/
-// occupiedTo backfill priceRoomCharge does as a side effect is harmless
-// to share with a preview call: it writes the same real dates a charge
-// would, never a guess that could be wrong.
+// What charging a room now would post, from the same functions a real
+// charge uses (spec.md §13 decision 31). Writes nothing.
 export async function previewRoomCharge(
   bookingId: string,
   bookingUnitId: string,
@@ -429,49 +174,43 @@ export async function previewRoomCharge(
   chargeType: ChargeTypeKey = 'OVERNIGHT',
   cashierCheckOutDate?: string,
 ) {
-  const priced = await priceRoomCharge(bookingId, bookingUnitId, ratePlanId, chargeType, cashierCheckOutDate);
-  return {
-    ...priced,
-    amount: roundMoney(priced.qty * priced.unitPrice),
-    extraPerson: priced.extraPerson
-      ? { ...priced.extraPerson, amount: roundMoney(priced.extraPerson.qty * priced.extraPerson.unitPrice) }
-      : null,
-  };
+  if (chargeType === 'OVERNIGHT') {
+    return previewRoomNights(bookingId, bookingUnitId, ratePlanId, cashierCheckOutDate);
+  }
+  const room = await requireChargeableRoom(bookingId, bookingUnitId);
+  const priced = await priceDayTour(room.unit, room.pax, ratePlanId);
+  const lines = [priced.room, ...(priced.extraPerson ? [priced.extraPerson] : [])].map((l) => ({ ...l, amount: amountOf(l) }));
+  return { lines, total: sumMoney(lines.map((l) => l.amount)), nights: [], warning: priced.warning };
 }
 
-// Spec.md §13 decision 29 (2026-11-15), reworked under decision 53
-// (2026-12-21): backs the cashier-facing picker — GET
-// /bookings/:bookingId/rate-plans, folio:charge-gated, same permission
-// required to actually post the room charge this informs. One plan
-// now governs the whole booking (decision 53), not a choice re-made per
-// room, so this no longer takes a bookingUnitId at all — it gathers
-// every live (releasedAt null) room itself, for both halves of the
-// response: the suggestion's own stay window (earliest live room's
-// start to latest live room's end, across the whole booking, not just
-// one room picked arbitrarily) and the per-plan coverage annotation
-// (decision 53's own findUncoveredRooms/annotateRatePlanCoverage —
-// shared, not reimplemented here). A booking with no live rooms at all
-// (everything released, or billed before any room was assigned) still
-// returns a real plan list, just with an empty annotation and a
-// same-day provisional window for the suggestion's own date-match
-// logic — never persisted, never shown as a real date, so a wrong
-// guess here costs nothing.
+async function requireChargeableRoom(bookingId: string, bookingUnitId: string) {
+  const room = await prisma.bookingUnit.findFirst({
+    where: { id: bookingUnitId, bookingId, deletedAt: null },
+    include: { unit: { include: { unitType: true } } },
+  });
+  if (!room) {
+    throw new ApiError(422, 'VALIDATION_ERROR', 'sourceId must be an existing room assignment on this booking.');
+  }
+  return room;
+}
+
+// The cashier-facing plan picker: every active plan, annotated with the
+// live rooms it has no rate for, plus a suggested fallback. A booking for
+// a single day is offered the plan covering that day, since a day tour is
+// priced whole; any other stay is offered Standard, because its nights
+// find their own plans.
 export async function listRatePlanOptionsForBooking(bookingId: string) {
   const booking = await requireBooking(bookingId);
   const liveUnits = await prisma.bookingUnit.findMany({
     where: { bookingId, deletedAt: null, releasedAt: null },
     include: { unit: { include: { unitType: true } } },
   });
-
-  const starts = liveUnits.map((u) => (u.occupiedFrom ?? booking.arrivalDate).getTime());
-  const stayFrom = new Date(starts.length > 0 ? Math.min(...starts) : booking.arrivalDate.getTime());
-  const ends = liveUnits.map((u) => (u.occupiedTo ?? booking.departureDate ?? new Date(stayFrom.getTime() + MS_PER_NIGHT)).getTime());
-  const stayTo = new Date(Math.max(...ends, stayFrom.getTime() + MS_PER_NIGHT));
-
+  const day = manilaDateKey(booking.arrivalDate);
+  const isDayTour = booking.departureDate !== null && manilaDateKey(booking.departureDate) === day;
   const bookingIds = await gatherBookingIdsForBilling(booking);
   const [activePlans, suggestion] = await Promise.all([
     listActiveRatePlans(),
-    suggestRatePlanForBooking(bookingIds, stayFrom, stayTo),
+    suggestFallbackPlan({ bookingIds, dayTourDate: isDayTour ? day : null }),
   ]);
   const rooms = liveUnits.map((u) => ({
     bookingUnitId: u.id,
@@ -483,88 +222,6 @@ export async function listRatePlanOptionsForBooking(bookingId: string) {
   return { ratePlans, suggestedRatePlanId: suggestion.ratePlanId, reason: suggestion.reason };
 }
 
-const LATEST_OVERRIDE = {
-  overrides: { select: { releasedToPlan: true }, orderBy: { createdAt: 'desc' }, take: 1 },
-} as const;
-
-// Whether the charge carries a cashier's price right now, not whether it
-// ever did. Expects LATEST_OVERRIDE's shape: newest row first.
-function isManuallyPriced(charge: { overrides: { releasedToPlan: boolean }[] }): boolean {
-  const latest = charge.overrides[0];
-  return latest !== undefined && !latest.releasedToPlan;
-}
-
-// What a room's extra-person line should be at the given plan's rate.
-// Null extraPerson means nothing can be billed; warning says why, or is
-// null when the guest count is simply within capacity.
-function repriceExtraPersons(
-  room: { pax: number | null; unit: { code: string; unitType: { name: string; defaultCapacity: number } } },
-  roomCharge: { chargeType: ChargeTypeKey; qty: number },
-  postedLine: { qty: number; description: string } | undefined,
-  plan: { extraPersonRate: number | null; ratePlanName: string },
-): { extraPerson: PricedRoomCharge['extraPerson']; warning: string | null } {
-  const { unitType, code } = room.unit;
-  // A cleared guest count means "unknown", not "nobody extra": the line
-  // already posted is the best record of who is being billed.
-  if (postedLine && room.pax === null) {
-    if (plan.extraPersonRate === null) {
-      return { extraPerson: null, warning: `No extra-person rate set for ${unitType.name} under ${plan.ratePlanName}.` };
-    }
-    return {
-      extraPerson: { qty: postedLine.qty, unitPrice: plan.extraPersonRate, description: postedLine.description },
-      warning: "Guest count isn't on file — the extra-person line was re-priced for the guests already billed.",
-    };
-  }
-  const isOvernight = roomCharge.chargeType === 'OVERNIGHT';
-  return priceExtraPersons({
-    pax: room.pax,
-    defaultCapacity: unitType.defaultCapacity,
-    extraPersonRate: plan.extraPersonRate,
-    perNight: isOvernight,
-    nights: isOvernight ? roomCharge.qty : 1,
-    unitTypeName: unitType.name,
-    unitCode: code,
-    ratePlanName: plan.ratePlanName,
-  });
-}
-
-// A charge and its optional extra-person line, written together. Always
-// called inside a transaction: an over-capacity room charge without its
-// paired line would look like nothing was owed for the extra guests.
-async function createChargeWithExtraPerson(
-  tx: Pick<typeof prisma, 'folioCharge'>,
-  charge: {
-    bookingId: string;
-    source: PostFolioChargeInput['source'];
-    sourceId: string | undefined;
-    ratePlanId: string | null;
-    chargeType: ChargeTypeKey;
-    description: string;
-    qty: number;
-    unitPrice: number;
-    extraPerson: PricedRoomCharge['extraPerson'];
-  },
-  actor: BillingActor,
-) {
-  const { extraPerson, ...line } = charge;
-  const posted = { postedById: actor.id, postedAt: new Date() };
-  const created = await tx.folioCharge.create({
-    data: { ...line, amount: roundMoney(line.qty * line.unitPrice), ...posted },
-  });
-  if (extraPerson) {
-    await tx.folioCharge.create({
-      data: {
-        ...line,
-        ...extraPerson,
-        parentChargeId: created.id,
-        amount: roundMoney(extraPerson.qty * extraPerson.unitPrice),
-        ...posted,
-      },
-    });
-  }
-  return created;
-}
-
 // unitPrice/qty/description are cashier input for every source except
 // ROOM — see postFolioChargeSchema's own refinements for why ROOM
 // rejects all three outright instead of silently overwriting them.
@@ -574,82 +231,75 @@ async function createChargeWithExtraPerson(
 export async function postFolioCharge(bookingId: string, input: PostFolioChargeInput, actor: BillingActor) {
   const booking = await requireBooking(bookingId);
 
-  let qty: number;
-  let unitPrice: number;
-  let description: string;
-  let ratePlanId: string | null;
-  let chargeType: ChargeTypeKey = 'OVERNIGHT';
-  let extraPerson: PricedRoomCharge['extraPerson'] = null;
-  let warning: string | null = null;
   if (input.source === 'ROOM') {
-    // input.sourceId/ratePlanId's presence is already guaranteed by the
-    // schema's own refinements; these checks exist only because those
-    // refinements don't narrow PostFolioChargeInput's type for
-    // TypeScript.
-    if (!input.sourceId) {
-      throw new ApiError(422, 'VALIDATION_ERROR', 'sourceId is required for ROOM charges.');
+    // Guaranteed by the schema's own refinements, which don't narrow the
+    // type for TypeScript.
+    if (!input.sourceId || !input.ratePlanId) {
+      throw new ApiError(422, 'VALIDATION_ERROR', 'sourceId and ratePlanId are required for ROOM charges.');
     }
-    if (!input.ratePlanId) {
-      throw new ApiError(422, 'VALIDATION_ERROR', 'ratePlanId is required for ROOM charges.');
-    }
-    // Spec.md §13 decision 29 (2026-11-15): the client's own concern —
-    // a three-room booking could otherwise drift across plans without
-    // anyone noticing. Checked across every sibling Booking row sharing
-    // this booking's external reference, same gathering every other
-    // cross-booking folio read in this module already does. Bypassed
-    // only after the cashier confirms the warning dialog
-    // (confirmRatePlanMismatch), never defaulted true by the schema.
-    if (!input.confirmRatePlanMismatch) {
-      const bookingIds = await gatherBookingIdsForBilling(booking);
-      const { mismatched, lastRatePlanId } = await checkRatePlanMismatch(bookingIds, input.ratePlanId);
-      if (mismatched) {
-        const [lastPlan, chosenPlan] = await Promise.all([
-          prisma.ratePlan.findFirst({ where: { id: lastRatePlanId! } }),
-          prisma.ratePlan.findFirst({ where: { id: input.ratePlanId } }),
-        ]);
-        throw new ApiError(
-          409,
-          'RATE_PLAN_MISMATCH',
-          `This booking's other rooms were last charged under "${lastPlan?.name ?? 'a different plan'}" — this charge would use "${chosenPlan?.name ?? 'a different plan'}" instead. Confirm to proceed anyway.`,
-        );
-      }
-    }
-    const priced = await priceRoomCharge(bookingId, input.sourceId, input.ratePlanId, input.chargeType, input.checkOutDate);
-    qty = priced.qty;
-    unitPrice = priced.unitPrice;
-    description = priced.description;
-    ratePlanId = input.ratePlanId;
-    chargeType = priced.chargeType;
-    extraPerson = priced.extraPerson;
-    warning = priced.warning;
-  } else {
-    if (input.unitPrice === undefined) {
-      throw new ApiError(422, 'VALIDATION_ERROR', 'unitPrice is required.');
-    }
-    if (input.description === undefined) {
-      throw new ApiError(422, 'VALIDATION_ERROR', 'description is required.');
-    }
-    qty = input.qty ?? 1;
-    unitPrice = input.unitPrice;
-    description = input.description;
-    ratePlanId = null;
+    const { chargeId, warning } =
+      input.chargeType === 'DAY_TOUR'
+        ? await chargeDayTour(booking, input.sourceId, input.ratePlanId, input.confirmRatePlanMismatch, actor)
+        : await chargeRoomNights(bookingId, input.sourceId, input.ratePlanId, input.checkOutDate, actor);
+    const charge = await prisma.folioCharge.findUniqueOrThrow({ where: { id: chargeId } });
+    return { ...folioChargeToJson(charge), warning };
   }
 
-  // Spec.md §13 decision 38: the extra-person line, when there is one,
-  // is created in the same transaction as the room charge it's paired
-  // with — the two must exist together or not at all, never one without
-  // the other (a crash between them would otherwise leave an
-  // unexplained orphan room charge with a guest count over capacity and
-  // nothing billed for it, indistinguishable from the "rate missing"
-  // warning case it's supposed to be paired with).
+  if (input.unitPrice === undefined) {
+    throw new ApiError(422, 'VALIDATION_ERROR', 'unitPrice is required.');
+  }
+  if (input.description === undefined) {
+    throw new ApiError(422, 'VALIDATION_ERROR', 'description is required.');
+  }
+  const line = { description: input.description, qty: input.qty ?? 1, unitPrice: input.unitPrice };
+  const charge = await prisma.folioCharge.create({
+    data: { bookingId, source: input.source, sourceId: input.sourceId, ...line, amount: amountOf(line), postedById: actor.id, postedAt: new Date() },
+  });
+  return { ...folioChargeToJson(charge), warning: null };
+}
+
+// Day tours are priced whole on one plan, so a group drifting onto two
+// plans is still worth a warning here (spec.md §13 decision 29). Overnight
+// stays mix plans by design and have no such check.
+async function chargeDayTour(
+  booking: { id: string; referenceNo: string },
+  bookingUnitId: string,
+  ratePlanId: string,
+  confirmMismatch: boolean,
+  actor: BillingActor,
+) {
+  if (!confirmMismatch) {
+    const { mismatched, lastRatePlanId } = await checkRatePlanMismatch(await gatherBookingIdsForBilling(booking), ratePlanId);
+    if (mismatched) {
+      const [lastPlan, chosenPlan] = await Promise.all([
+        prisma.ratePlan.findFirst({ where: { id: lastRatePlanId! } }),
+        prisma.ratePlan.findFirst({ where: { id: ratePlanId } }),
+      ]);
+      throw new ApiError(
+        409,
+        'RATE_PLAN_MISMATCH',
+        `This booking's other rooms were last charged under "${lastPlan?.name ?? 'a different plan'}" — this charge would use "${chosenPlan?.name ?? 'a different plan'}" instead. Confirm to proceed anyway.`,
+      );
+    }
+  }
+  const room = await requireChargeableRoom(booking.id, bookingUnitId);
+  const existing = await prisma.folioCharge.findFirst({
+    where: { source: 'ROOM', sourceId: bookingUnitId, status: 'POSTED', deletedAt: null },
+  });
+  if (existing) {
+    throw new ApiError(409, 'ALREADY_CHARGED', `${room.unit.code} is already charged. Revert that charge first.`);
+  }
+  const priced = await priceDayTour(room.unit, room.pax, ratePlanId);
   const charge = await prisma.$transaction((tx) =>
     createChargeWithExtraPerson(
       tx,
-      { bookingId, source: input.source, sourceId: input.sourceId, ratePlanId, chargeType, description, qty, unitPrice, extraPerson },
+      { bookingId: booking.id, source: 'ROOM', sourceId: bookingUnitId, ratePlanId, chargeType: 'DAY_TOUR' },
+      priced.room,
+      priced.extraPerson,
       actor,
     ),
   );
-  return { ...folioChargeToJson(charge), warning };
+  return { chargeId: charge.id, warning: priced.warning };
 }
 
 // True once some non-voided Receipt's own ReceiptLine references this
@@ -664,6 +314,144 @@ async function isReferencedByAnIssuedReceipt(chargeId: string): Promise<boolean>
   return line !== null;
 }
 
+// Changes the booking's own rate plan and re-prices its live rooms, all
+// or none (spec.md §13 decisions 53, 54, 58). For overnight rooms that
+// plan is the fallback: nights a dated plan covers follow that plan, and
+// nights a cashier picked or priced stay as set. allNights instead picks
+// the new plan for every night.
+//
+// Released rooms are never touched. Refused outright if a live room is on
+// an issued receipt, or if any night or day tour has no rate, so a booking
+// is never left half switched. Live rooms with no charge yet are charged.
+export async function switchBookingRatePlan(
+  bookingId: string,
+  newRatePlanId: string,
+  actor: BillingActor,
+  chargeTypes: Record<string, ChargeTypeKey> = {},
+  allNights = false,
+) {
+  await requireBooking(bookingId);
+  const newPlan = await prisma.ratePlan.findFirst({ where: { id: newRatePlanId, deletedAt: null, isActive: true } });
+  if (!newPlan) {
+    throw new ApiError(422, 'RATE_PLAN_INACTIVE', 'This rate plan is no longer active — pick a different one.');
+  }
+
+  const rooms = await loadRoomFolios({ bookingId, releasedAt: null });
+  rooms.forEach(requireSingleCharge);
+  const receipted = rooms.find((r) => r.dayTour?.isReceipted || r.charges.some((c) => c.isReceipted));
+  if (receipted) {
+    throw new ApiError(
+      409,
+      'ALREADY_RECEIPTED',
+      `${receipted.unit.code} is already receipted while still in-house — switch refused. Check that room out (or void its receipt) before switching the booking's plan.`,
+    );
+  }
+
+  const isDayTour = (r: RoomFolio) => r.dayTour !== null || (r.charges.length === 0 && chargeTypes[r.id] === 'DAY_TOUR');
+  const dayTourRooms = rooms.filter(isDayTour);
+  await requirePlanCoversRooms(
+    newPlan,
+    dayTourRooms.map((r) => ({
+      bookingUnitId: r.id,
+      unitCode: r.unit.code,
+      unitTypeId: r.unit.unitType.id,
+      unitTypeName: r.unit.unitType.name,
+      chargeType: 'DAY_TOUR',
+    })),
+    'Switch refused',
+  );
+
+  const plans = await loadPricingPlans();
+  const results = rooms.filter((r) => !isDayTour(r)).map((r) => planSwitchForRoom(r, newPlan, allNights, plans));
+  const failures = results.flatMap((r) => ('gaps' in r ? [r] : []));
+  if (failures.length > 0) throw switchGapError(failures);
+  const overnight = results.flatMap((r) => ('gaps' in r ? [] : [r]));
+  const dayTours: ({ room: RoomFolio } & ReturnType<typeof planDayTourSwitch>)[] = [];
+  for (const room of dayTourRooms) {
+    dayTours.push({ room, ...planDayTourSwitch(room, newPlan, await priceDayTour(room.unit, room.pax, newPlan.id)) });
+  }
+
+  await inRoomTransaction(async (tx) => {
+    await tx.booking.update({ where: { id: bookingId }, data: { ratePlanId: newRatePlanId } });
+    for (const room of overnight) await applySwitch(tx, room, actor);
+    for (const { room, lines } of dayTours) {
+      const posted = room.dayTour;
+      if (!posted) {
+        await createChargeWithExtraPerson(
+          tx,
+          { bookingId, source: 'ROOM', sourceId: room.id, ratePlanId: newPlan.id, chargeType: 'DAY_TOUR' },
+          lines.room,
+          lines.extra,
+          actor,
+        );
+        continue;
+      }
+      await tx.folioCharge.update({ where: { id: posted.id }, data: { ...lines.room, amount: amountOf(lines.room), ratePlanId: newPlan.id } });
+      if (posted.extra && lines.extra) {
+        await tx.folioCharge.update({ where: { id: posted.extra.id }, data: { ...lines.extra, amount: amountOf(lines.extra), ratePlanId: newPlan.id } });
+      } else if (posted.extra) {
+        await tx.folioCharge.update({ where: { id: posted.extra.id }, data: { deletedAt: new Date() } });
+      } else if (lines.extra) {
+        await tx.folioCharge.create({
+          data: {
+            bookingId, source: 'ROOM', sourceId: room.id, parentChargeId: posted.id, ratePlanId: newPlan.id, chargeType: 'DAY_TOUR',
+            ...lines.extra, amount: amountOf(lines.extra), postedById: actor.id, postedAt: new Date(),
+          },
+        });
+      }
+    }
+  });
+
+  const changes = [...overnight.flatMap((r) => (r.change ? [r.change] : [])), ...dayTours.map((d) => d.change)];
+  return {
+    ratePlanId: newRatePlanId,
+    ratePlanName: newPlan.name,
+    changes,
+    notices: [...overnight, ...dayTours].flatMap((r) => r.notices),
+    planNights: overnight.reduce((sum, r) => sum + r.fallbackNights, 0),
+    totalNights: overnight.reduce((sum, r) => sum + r.nights, 0),
+    oldTotal: sumMoney(changes.map((c) => c.oldAmount)),
+    newTotal: sumMoney(changes.map((c) => c.newAmount)),
+  };
+}
+
+// One day-tour room under the new plan, keeping any typed price.
+function planDayTourSwitch(room: RoomFolio, newPlan: { name: string }, priced: PricedDayTour) {
+  const posted = room.dayTour;
+  const unitCode = room.unit.code;
+  const notices: RoomChargeNotice[] = [];
+  const roomLine = posted?.isManual ? { ...priced.room, unitPrice: posted.unitPrice } : priced.room;
+  if (posted?.isManual) {
+    notices.push({
+      unitCode,
+      message: `Manual price of ${peso(posted.unitPrice)} kept — ${newPlan.name} would charge ${peso(priced.room.unitPrice)}. Press "Use plan price" on that charge to change it.`,
+    });
+  }
+  let { extraPerson: extra, warning } = priced;
+  if (posted?.extra?.isManual) {
+    extra = posted.extra;
+    warning = null;
+    notices.push({ unitCode, message: `Manual extra-person price of ${peso(posted.extra.unitPrice)} kept. Press "Use plan price" on that charge to change it.` });
+  }
+  if (posted?.extra && !extra) {
+    notices.push({ unitCode, message: `Extra-person charge of ${peso(posted.extra.amount)} removed. ${warning ?? 'The guest count is within capacity.'}` });
+  } else if (warning) {
+    notices.push({ unitCode, message: warning });
+  }
+  const lines = { room: roomLine, extra: extra && { description: extra.description, qty: extra.qty, unitPrice: extra.unitPrice } };
+  return {
+    lines,
+    notices,
+    change: {
+      bookingUnitId: room.id,
+      unitCode,
+      oldAmount: posted ? amountOfCharge(posted) : 0,
+      newAmount: roundMoney(amountOf(roomLine) + (extra ? amountOf(extra) : 0)),
+      newlyCharged: posted === null,
+    },
+  };
+}
+
 // Client's own words, caught live-testing decision 19's void action:
 // "the purpose of delete is for errors, don't make it hard to delete
 // errors." A charge no document has ever referenced doesn't need an
@@ -674,257 +462,6 @@ async function isReferencedByAnIssuedReceipt(chargeId: string): Promise<boolean>
 // so this still shows up there with no special-case code, exactly the
 // way every other soft-delete in this codebase already does.
 //
-// Spec.md §13 decision 53 (2026-12-21): the client's own stated
-// requirement — "the rates of every room selected will automatically
-// change based on the rate plan selected" — built as one atomic
-// operation per booking, not a per-room re-price a cashier triggers
-// individually. Three refusal rules, checked in this order, each
-// all-or-nothing for the whole booking:
-//
-// (1) Scoped to live rooms only (`releasedAt: null`) throughout — a
-// released room's own charge is already frozen forever (checked out,
-// done) and is not "a room selected" any more in the client's own
-// words, so it never factors into either the receipted-refusal below
-// or the coverage check, and is never touched by the re-price.
-//
-// (2) Refuse outright if any *live* room's own ROOM charge (or its
-// paired extra-person line) is already on an issued receipt. A
-// released room's receipt is left alone entirely (rule 1) — this is
-// specifically about a live room receipted mid-stay (a partial
-// payment receipt), where "re-price it anyway" would silently rewrite
-// a number already handed to the guest on paper. Refusing is a
-// deliberate call, not the only option — see this function's own
-// header comment history for why allow-the-unreceipted-rooms was
-// rejected: a booking priced on two plans simultaneously is exactly
-// what this whole feature exists to prevent, and it would still be
-// true even if the only receipted room were live rather than released.
-//
-// (3) Refuse outright if the new plan has no rate for any live room's
-// unit type (`findUncoveredRooms`, shared with the picker's own
-// annotation — one function, not two) — or, a gap that function
-// doesn't check since it isn't base-rate coverage: no day-tour rate
-// for a live room currently charged as DAY_TOUR. A partial re-price
-// across a multi-room booking is the worst outcome available here, so
-// this never happens — either every live room re-prices, or none do.
-//
-// Decision 54: the switch also charges live rooms nobody has charged
-// yet, keeps any price a cashier set by hand, and returns a notice for
-// everything it kept, removed, or could not charge.
-export async function switchBookingRatePlan(
-  bookingId: string,
-  newRatePlanId: string,
-  actor: BillingActor,
-  chargeTypes: Record<string, ChargeTypeKey> = {},
-) {
-  await requireBooking(bookingId);
-  const newPlan = await prisma.ratePlan.findFirst({ where: { id: newRatePlanId, deletedAt: null, isActive: true } });
-  if (!newPlan) {
-    throw new ApiError(422, 'RATE_PLAN_INACTIVE', 'This rate plan is no longer active — pick a different one.');
-  }
-
-  const liveUnits = await prisma.bookingUnit.findMany({
-    where: { bookingId, deletedAt: null, releasedAt: null },
-    include: { unit: { include: { unitType: true } } },
-  });
-  const liveUnitIds = liveUnits.map((u) => u.id);
-  const includeOverrides = LATEST_OVERRIDE;
-
-  const liveRoomCharges =
-    liveUnitIds.length === 0
-      ? []
-      : await prisma.folioCharge.findMany({
-          where: { bookingId, source: 'ROOM', sourceId: { in: liveUnitIds }, status: 'POSTED', deletedAt: null, parentChargeId: null },
-          include: includeOverrides,
-        });
-  const extraPersonChildren =
-    liveRoomCharges.length === 0
-      ? []
-      : await prisma.folioCharge.findMany({
-          where: { parentChargeId: { in: liveRoomCharges.map((c) => c.id) }, status: 'POSTED', deletedAt: null },
-          include: includeOverrides,
-        });
-  const childByParentId = new Map(extraPersonChildren.map((c) => [c.parentChargeId!, c]));
-
-  for (const charge of [...liveRoomCharges, ...extraPersonChildren]) {
-    if (await isReferencedByAnIssuedReceipt(charge.id)) {
-      const unit = liveUnits.find((u) => u.id === charge.sourceId);
-      throw new ApiError(
-        409,
-        'ALREADY_RECEIPTED',
-        `${unit?.unit.code ?? 'A room'} is already receipted while still in-house — switch refused. Check that room out (or void its receipt) before switching the booking's plan.`,
-      );
-    }
-  }
-
-  const chargeTypeByUnitId = new Map<string, ChargeTypeKey>(liveRoomCharges.map((c) => [c.sourceId!, c.chargeType]));
-  await requirePlanCoversRooms(
-    newPlan,
-    liveUnits.map((u) => ({
-      bookingUnitId: u.id,
-      unitCode: u.unit.code,
-      unitTypeId: u.unit.unitType.id,
-      unitTypeName: u.unit.unitType.name,
-      chargeType: chargeTypeByUnitId.get(u.id) ?? chargeTypes[u.id] ?? 'OVERNIGHT',
-    })),
-    'Switch refused',
-  );
-
-  // Resolved once per distinct unit type actually present, not once per
-  // room — a 3-room booking of the same unit type doesn't need the same
-  // lookup three times.
-  const resolvedByUnitTypeId = new Map<string, Awaited<ReturnType<typeof resolveRatePlanRate>>>();
-  for (const unit of liveUnits) {
-    if (!resolvedByUnitTypeId.has(unit.unit.unitType.id)) {
-      resolvedByUnitTypeId.set(unit.unit.unitType.id, await resolveRatePlanRate(newRatePlanId, unit.unit.unitType.id));
-    }
-  }
-
-  const notices: RoomChargeNotice[] = [];
-  const roomsToCharge: { unit: (typeof liveUnits)[number]; priced: PricedRoomCharge }[] = [];
-  for (const unit of liveUnits) {
-    if (chargeTypeByUnitId.has(unit.id)) continue;
-    const chargeType = chargeTypes[unit.id] ?? 'OVERNIGHT';
-    // The room's own date only, never the booking-wide fallback: a room
-    // the guest was moved into has none, and the room they left may
-    // already be charged for those same nights.
-    if (chargeType === 'OVERNIGHT' && !unit.occupiedTo) {
-      notices.push({ unitCode: unit.unit.code, message: 'Not charged yet — enter its checkout date in Manage rooms.' });
-      continue;
-    }
-    try {
-      const priced = await priceRoomCharge(bookingId, unit.id, newRatePlanId, chargeType);
-      roomsToCharge.push({ unit, priced });
-      if (priced.warning) notices.push({ unitCode: unit.unit.code, message: priced.warning });
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error;
-      notices.push({ unitCode: unit.unit.code, message: `Not charged yet — ${error.message}` });
-    }
-  }
-
-  const changes: { bookingUnitId: string; unitCode: string; oldAmount: number; newAmount: number; newlyCharged: boolean }[] = [];
-  const planSuffix = newPlan.name === 'Standard' ? '' : ` — ${newPlan.name}`;
-
-  await prisma.$transaction(async (tx) => {
-    await tx.booking.update({ where: { id: bookingId }, data: { ratePlanId: newRatePlanId } });
-
-    for (const charge of liveRoomCharges) {
-      const unit = liveUnits.find((u) => u.id === charge.sourceId)!;
-      const unitCode = unit.unit.code;
-      const resolved = resolvedByUnitTypeId.get(unit.unit.unitType.id)!;
-      const child = childByParentId.get(charge.id);
-      const oldAmount = Number(charge.amount) + (child ? Number(child.amount) : 0);
-
-      const planUnitPrice = charge.chargeType === 'DAY_TOUR' ? resolved.dayTourRate! : resolved.rate;
-      const keepManualPrice = isManuallyPriced(charge);
-      const newUnitPrice = keepManualPrice ? Number(charge.unitPrice) : planUnitPrice;
-      const newAmount = keepManualPrice ? Number(charge.amount) : roundMoney(charge.qty * planUnitPrice);
-      if (keepManualPrice) {
-        notices.push({
-          unitCode,
-          message: `Manual price of ${peso(newUnitPrice)} kept — ${newPlan.name} would charge ${peso(planUnitPrice)}. Press "Use plan price" on that charge to change it.`,
-        });
-      }
-      const description =
-        charge.chargeType === 'DAY_TOUR'
-          ? `${unit.unit.unitType.name} (${unitCode}) — Day tour${planSuffix}`
-          : `${unit.unit.unitType.name} (${unitCode})${planSuffix}`;
-      await tx.folioCharge.update({
-        where: { id: charge.id },
-        data: { unitPrice: newUnitPrice, amount: newAmount, description, ratePlanId: newRatePlanId },
-      });
-
-      let newExtraAmount = 0;
-      if (child && isManuallyPriced(child)) {
-        newExtraAmount = Number(child.amount);
-        await tx.folioCharge.update({ where: { id: child.id }, data: { ratePlanId: newRatePlanId } });
-        notices.push({
-          unitCode,
-          message: `Manual extra-person price of ${peso(Number(child.unitPrice))} kept. Press "Use plan price" on that charge to change it.`,
-        });
-      } else {
-        const { extraPerson, warning } = repriceExtraPersons(unit, charge, child, resolved);
-
-        if (extraPerson) {
-          newExtraAmount = roundMoney(extraPerson.qty * extraPerson.unitPrice);
-          if (child) {
-            await tx.folioCharge.update({
-              where: { id: child.id },
-              data: { ...extraPerson, amount: newExtraAmount, ratePlanId: newRatePlanId },
-            });
-          } else {
-            await tx.folioCharge.create({
-              data: {
-                bookingId,
-                source: 'ROOM',
-                sourceId: unit.id,
-                parentChargeId: charge.id,
-                ...extraPerson,
-                ratePlanId: newRatePlanId,
-                chargeType: charge.chargeType,
-                amount: newExtraAmount,
-                postedById: actor.id,
-                postedAt: new Date(),
-              },
-            });
-          }
-          if (warning) notices.push({ unitCode, message: warning });
-        } else if (child) {
-          await tx.folioCharge.update({ where: { id: child.id }, data: { deletedAt: new Date() } });
-          notices.push({
-            unitCode,
-            message: `Extra-person charge of ${peso(Number(child.amount))} removed. ${warning ?? 'The guest count is within capacity.'}`,
-          });
-        } else if (warning) {
-          notices.push({ unitCode, message: warning });
-        }
-      }
-
-      changes.push({
-        bookingUnitId: unit.id,
-        unitCode,
-        oldAmount: roundMoney(oldAmount),
-        newAmount: roundMoney(newAmount + newExtraAmount),
-        newlyCharged: false,
-      });
-    }
-
-    for (const { unit, priced } of roomsToCharge) {
-      await createChargeWithExtraPerson(
-        tx,
-        {
-          bookingId,
-          source: 'ROOM',
-          sourceId: unit.id,
-          ratePlanId: newRatePlanId,
-          chargeType: priced.chargeType,
-          description: priced.description,
-          qty: priced.qty,
-          unitPrice: priced.unitPrice,
-          extraPerson: priced.extraPerson,
-        },
-        actor,
-      );
-      const extraAmount = priced.extraPerson ? priced.extraPerson.qty * priced.extraPerson.unitPrice : 0;
-      changes.push({
-        bookingUnitId: unit.id,
-        unitCode: unit.unit.code,
-        oldAmount: 0,
-        newAmount: roundMoney(roundMoney(priced.qty * priced.unitPrice) + roundMoney(extraAmount)),
-        newlyCharged: true,
-      });
-    }
-  });
-
-  return {
-    ratePlanId: newRatePlanId,
-    ratePlanName: newPlan.name,
-    changes,
-    notices,
-    oldTotal: roundMoney(changes.reduce((sum, c) => sum + c.oldAmount, 0)),
-    newTotal: roundMoney(changes.reduce((sum, c) => sum + c.newAmount, 0)),
-  };
-}
-
 // Spec.md §13 decision 27 (2026-11-15): once a non-voided receipt
 // exists referencing this charge, it is no longer individually
 // touchable at all — per-charge void (voidFolioCharge) is removed
@@ -984,6 +521,7 @@ export async function deleteFolioCharge(id: string, _actor: BillingActor) {
   }
   const now = new Date();
   await prisma.$transaction(async (tx) => {
+    if (existing.source === 'ROOM' && existing.chargeType === 'OVERNIGHT') await detachDeletedCharge(tx, existing);
     await tx.folioCharge.update({ where: { id }, data: { deletedAt: now } });
     if (childIds.length > 0) {
       await tx.folioCharge.updateMany({ where: { id: { in: childIds } }, data: { deletedAt: now } });
@@ -1007,6 +545,10 @@ export async function overrideFolioCharge(id: string, input: OverrideFolioCharge
   }
   if (existing.status === 'VOIDED') {
     throw new ApiError(409, 'ALREADY_VOIDED', 'A voided charge cannot be overridden.');
+  }
+  if (existing.source === 'ROOM' && existing.chargeType === 'OVERNIGHT') {
+    await overrideOvernightCharge(existing, input.newUnitPrice, input.reason, actor);
+    return folioChargeToJson(await prisma.folioCharge.findUniqueOrThrow({ where: { id } }));
   }
   const newAmount = roundMoney(existing.qty * input.newUnitPrice);
   const now = new Date();
@@ -1037,7 +579,7 @@ export async function overrideFolioCharge(id: string, input: OverrideFolioCharge
 export async function useRatePlanPrice(id: string, actor: BillingActor) {
   const existing = await prisma.folioCharge.findFirst({
     where: { id, deletedAt: null },
-    include: { ...LATEST_OVERRIDE, parentCharge: true },
+    include: LATEST_OVERRIDE,
   });
   if (!existing) {
     throw new ApiError(404, 'NOT_FOUND', 'Folio charge not found');
@@ -1054,39 +596,23 @@ export async function useRatePlanPrice(id: string, actor: BillingActor) {
   if (await isReferencedByAnIssuedReceipt(id)) {
     throw new ApiError(409, 'ALREADY_RECEIPTED', 'This charge is already on an issued receipt — void that receipt first.');
   }
-  const room = await prisma.bookingUnit.findFirst({
-    where: { id: existing.sourceId },
-    include: { unit: { include: { unitType: true } } },
-  });
-  if (!room) {
-    throw new ApiError(404, 'NOT_FOUND', 'The room this charge was posted for could not be found.');
+  if (existing.chargeType === 'OVERNIGHT') {
+    await releaseOvernightCharge(existing, actor);
+    return folioChargeToJson(await prisma.folioCharge.findUniqueOrThrow({ where: { id } }));
   }
 
-  const plan = await resolveRatePlanRate(existing.ratePlanId, room.unit.unitType.id);
-  let line: { qty: number; unitPrice: number; description: string };
-  if (existing.parentCharge) {
-    const { extraPerson, warning } = repriceExtraPersons(room, existing.parentCharge, existing, plan);
-    if (!extraPerson) {
-      throw new ApiError(
-        422,
-        'RATE_PLAN_RATE_MISSING',
-        `${warning ?? 'The guest count is now within capacity.'} There is no plan price to go back to — keep the manual price or delete this line.`,
-      );
-    }
-    line = extraPerson;
-  } else {
-    const unitPrice = existing.chargeType === 'DAY_TOUR' ? plan.dayTourRate : plan.rate;
-    if (unitPrice === null) {
-      throw new ApiError(
-        422,
-        'RATE_PLAN_DAYTOUR_RATE_MISSING',
-        `"${plan.ratePlanName}" has no day-tour rate set for ${room.unit.unitType.name}, so there is no plan price to go back to.`,
-      );
-    }
-    line = { qty: existing.qty, unitPrice, description: existing.description };
+  const room = await requireChargeableRoom(existing.bookingId, existing.sourceId);
+  const priced = await priceDayTour(room.unit, room.pax, existing.ratePlanId);
+  const line = existing.parentChargeId ? priced.extraPerson : priced.room;
+  if (!line) {
+    throw new ApiError(
+      422,
+      'RATE_PLAN_RATE_MISSING',
+      `${priced.warning ?? 'The guest count is now within capacity.'} There is no plan price to go back to — keep the manual price or delete this line.`,
+    );
   }
 
-  const amount = roundMoney(line.qty * line.unitPrice);
+  const amount = amountOf(line);
   const charge = await prisma.$transaction(async (tx) => {
     await tx.folioChargeOverride.create({
       data: {
@@ -1095,7 +621,7 @@ export async function useRatePlanPrice(id: string, actor: BillingActor) {
         previousAmount: existing.amount,
         newUnitPrice: line.unitPrice,
         newAmount: amount,
-        reason: `Returned to the ${plan.ratePlanName} price`,
+        reason: 'Returned to the rate plan price',
         releasedToPlan: true,
         overriddenById: actor.id,
         overriddenAt: new Date(),
@@ -1104,229 +630,6 @@ export async function useRatePlanPrice(id: string, actor: BillingActor) {
     return tx.folioCharge.update({ where: { id }, data: { ...line, amount } });
   });
   return folioChargeToJson(charge);
-}
-
-// ————————————————————————————————————————————————————————————
-// Room moves
-// ————————————————————————————————————————————————————————————
-
-interface MovingRoom {
-  code: string;
-  unitType: { id: string; name: string; defaultCapacity: number };
-}
-
-export interface RoomMoveProposal {
-  from: { unitCode: string; oldNights: number | null; newNights: number; oldAmount: number; newAmount: number };
-  to: { unitCode: string; nights: number | null; amount: number | null };
-  isDayTour: boolean;
-  oldTotal: number;
-  newTotal: number;
-  notes: string[];
-}
-
-export interface RoomMovePlan {
-  // The stay the new assignment is created with.
-  occupiedFrom: Date;
-  occupiedTo: Date | null;
-  // Null when the move has no effect on the folio.
-  proposal: RoomMoveProposal | null;
-  notices: RoomChargeNotice[];
-  applyCharges: (tx: Pick<typeof prisma, 'folioCharge'>, newBookingUnitId: string, actor: BillingActor) => Promise<void>;
-}
-
-// Splits one stay's charges at the move: the old room keeps the nights
-// from its start to today, the new room takes today to departure. Works
-// everything out without writing, so the cashier can see the numbers
-// before confirming.
-//
-// Never edits a receipted charge. That refuses the split outright;
-// withoutSplit moves the guest and leaves every charge alone.
-export async function planRoomMove(params: {
-  booking: { id: string; ratePlanId: string | null; arrivalDate: Date; departureDate: Date | null };
-  from: { id: string; occupiedFrom: Date | null; occupiedTo: Date | null; pax: number | null; unit: MovingRoom };
-  toUnit: MovingRoom;
-  now: Date;
-  // Only read for a room with no charge yet; a charged room keeps the
-  // type it was charged as.
-  unchargedType: ChargeTypeKey;
-  withoutSplit: boolean;
-}): Promise<RoomMovePlan> {
-  const { booking, from, toUnit, now } = params;
-  const charges = await prisma.folioCharge.findMany({
-    where: { bookingId: booking.id, source: 'ROOM', sourceId: from.id, status: 'POSTED', deletedAt: null },
-    include: LATEST_OVERRIDE,
-  });
-  const roomCharges = charges.filter((c) => c.parentChargeId === null);
-  if (roomCharges.length > 1) {
-    throw new ApiError(409, 'DUPLICATE_ROOM_CHARGE', `${from.unit.code} is charged more than once. Revert the extra charge before moving this guest.`);
-  }
-  const charge = roomCharges[0];
-  const extraLine = charges.find((c) => c.parentChargeId === charge?.id);
-
-  const today = startOfManilaDay(now);
-  const start = startOfManilaDay(from.occupiedFrom ?? booking.arrivalDate);
-  const nightsUsed = Math.max(0, nightsBetween(start, today));
-  // A booking moved before arrival keeps its future start date.
-  const occupiedFrom = start > today ? start : now;
-  const plannedEnd = from.occupiedTo ?? booking.departureDate;
-  const chargeType = charge?.chargeType ?? params.unchargedType;
-  const isDayTour = chargeType === 'DAY_TOUR';
-  const nightsLeft = plannedEnd ? nightsBetween(startOfManilaDay(occupiedFrom), plannedEnd) : 0;
-  const occupiedTo = nightsLeft > 0 || isDayTour ? plannedEnd : null;
-
-  // A receipt for exactly the nights used is right as it stands, so it
-  // doesn't block the move.
-  const needsCorrection = charge !== undefined && (isDayTour || charge.qty !== nightsUsed);
-  for (const line of needsCorrection ? charges : []) {
-    if (!(await isReferencedByAnIssuedReceipt(line.id))) continue;
-    const billedFor = isDayTour ? 'a day tour' : countOf(charge!.qty, 'night');
-    const usedText = isDayTour ? '' : ` but ${countOf(nightsUsed, 'night')} ${nightsUsed === 1 ? 'was' : 'were'} used`;
-    const remedy = !isDayTour && nightsUsed > charge!.qty ? 'a charge for the missing nights' : 'a discount for what was billed but not used';
-    if (!params.withoutSplit) {
-      throw new ApiError(
-        409,
-        'ROOM_MOVE_RECEIPTED',
-        `${from.unit.code} is already receipted for ${billedFor}${usedText}, so its charge can't be corrected here. Void that receipt and then move the guest, or move the guest now and correct the bill yourself with ${remedy}.`,
-      );
-    }
-    return {
-      occupiedFrom,
-      // Left open on purpose: a dated room is charged automatically on
-      // the next plan switch, on top of nights already receipted.
-      occupiedTo: null,
-      proposal: null,
-      notices: [
-        {
-          unitCode: toUnit.code,
-          message: `Not charged — ${from.unit.code} is still receipted for ${billedFor}${usedText}. When you charge ${toUnit.code}, also add ${remedy} in ${from.unit.code}.`,
-        },
-      ],
-      applyCharges: async () => {},
-    };
-  }
-
-  const ratePlanId = booking.ratePlanId ?? charge?.ratePlanId ?? null;
-  const oldNightsToBill = isDayTour ? 0 : nightsUsed;
-  if (!charge && !ratePlanId && oldNightsToBill === 0) {
-    return { occupiedFrom, occupiedTo, proposal: null, notices: [], applyCharges: async () => {} };
-  }
-
-  const notes: string[] = [];
-  const notices: RoomChargeNotice[] = [];
-
-  const tryPrice = async (unit: MovingRoom, nights: number): Promise<{ priced: PricedRoomCharge } | { reason: string }> => {
-    if (!ratePlanId) return { reason: 'No rate plan is chosen for this booking.' };
-    try {
-      return { priced: await priceStay({ unit, pax: from.pax, ratePlanId, chargeType, nights }) };
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error;
-      return { reason: error.message };
-    }
-  };
-  const totalOf = (p: PricedRoomCharge) =>
-    roundMoney(roundMoney(p.qty * p.unitPrice) + (p.extraPerson ? roundMoney(p.extraPerson.qty * p.extraPerson.unitPrice) : 0));
-
-  // Old room.
-  const oldAmount = roundMoney(Number(charge?.amount ?? 0) + Number(extraLine?.amount ?? 0));
-  let newOldAmount = 0;
-  let oldRoomToPost: PricedRoomCharge | null = null;
-  let trimmedRoom: { qty: number; amount: number } | null = null;
-  let trimmedExtra: { qty: number; description: string; amount: number } | null = null;
-  if (charge && !needsCorrection) {
-    newOldAmount = oldAmount;
-  } else if (charge && oldNightsToBill > 0) {
-    trimmedRoom = { qty: oldNightsToBill, amount: roundMoney(oldNightsToBill * Number(charge.unitPrice)) };
-    if (extraLine) {
-      // The guests already billed, not the current count: this corrects
-      // nights, nothing else.
-      const line = extraPersonLine(Math.round(extraLine.qty / charge.qty), oldNightsToBill, from.unit.unitType.name, from.unit.code);
-      trimmedExtra = { ...line, amount: roundMoney(line.qty * Number(extraLine.unitPrice)) };
-    }
-    newOldAmount = roundMoney(trimmedRoom.amount + (trimmedExtra?.amount ?? 0));
-  } else if (!charge && oldNightsToBill > 0) {
-    const result = await tryPrice(from.unit, oldNightsToBill);
-    if ('priced' in result) {
-      oldRoomToPost = result.priced;
-      newOldAmount = totalOf(result.priced);
-      if (result.priced.warning) notes.push(`${from.unit.code}: ${result.priced.warning}`);
-    } else {
-      notes.push(
-        `${from.unit.code}'s ${countOf(oldNightsToBill, 'night')} can't be charged: ${result.reason} Fix this before moving, or those nights go unbilled.`,
-      );
-    }
-  }
-
-  if (charge && charges.some(isManuallyPriced)) {
-    notes.push(`${from.unit.code} was manually priced. ${toUnit.code} is charged at the rate plan's own price.`);
-  }
-
-  // New room.
-  let newRoomToPost: PricedRoomCharge | null = null;
-  if (isDayTour || nightsLeft > 0) {
-    const result = await tryPrice(toUnit, isDayTour ? 1 : nightsLeft);
-    if ('priced' in result) {
-      newRoomToPost = result.priced;
-      if (result.priced.warning) notices.push({ unitCode: toUnit.code, message: result.priced.warning });
-    } else {
-      notices.push({ unitCode: toUnit.code, message: `Not charged yet — ${result.reason}` });
-    }
-  } else {
-    notices.push({ unitCode: toUnit.code, message: 'Not charged yet — enter its checkout date in Manage rooms.' });
-  }
-  notes.push(...notices.map((n) => `${n.unitCode}: ${n.message}`));
-  const toAmount = newRoomToPost ? totalOf(newRoomToPost) : null;
-
-  return {
-    occupiedFrom,
-    occupiedTo,
-    notices,
-    proposal: {
-      from: { unitCode: from.unit.code, oldNights: charge && !isDayTour ? charge.qty : null, newNights: oldNightsToBill, oldAmount, newAmount: newOldAmount },
-      to: { unitCode: toUnit.code, nights: isDayTour ? null : nightsLeft > 0 ? nightsLeft : null, amount: toAmount },
-      isDayTour,
-      oldTotal: oldAmount,
-      newTotal: roundMoney(newOldAmount + (toAmount ?? 0)),
-      notes,
-    },
-    applyCharges: async (tx, newBookingUnitId, actor) => {
-      if (charge && trimmedRoom) {
-        await tx.folioCharge.update({ where: { id: charge.id }, data: trimmedRoom });
-        if (extraLine && trimmedExtra) await tx.folioCharge.update({ where: { id: extraLine.id }, data: trimmedExtra });
-      } else if (needsCorrection) {
-        await tx.folioCharge.updateMany({ where: { id: { in: charges.map((c) => c.id) } }, data: { deletedAt: now } });
-      }
-      const toPost = [
-        { priced: oldRoomToPost, sourceId: from.id },
-        { priced: newRoomToPost, sourceId: newBookingUnitId },
-      ];
-      for (const { priced, sourceId } of toPost) {
-        if (!priced) continue;
-        const { chargeType, description, qty, unitPrice, extraPerson } = priced;
-        await createChargeWithExtraPerson(
-          tx,
-          { bookingId: booking.id, source: 'ROOM', sourceId, ratePlanId, chargeType, description, qty, unitPrice, extraPerson },
-          actor,
-        );
-      }
-    },
-  };
-}
-
-function nightsBetween(from: Date, to: Date): number {
-  return Math.round((to.getTime() - from.getTime()) / MS_PER_NIGHT);
-}
-
-export function describeRoomMove(p: RoomMoveProposal): string {
-  const from = p.isDayTour
-    ? `${p.from.unitCode}: day tour charge of ${peso(p.from.oldAmount)} removed.`
-    : p.from.oldNights === null
-      ? `${p.from.unitCode}: ${countOf(p.from.newNights, 'night')}, ${peso(p.from.newAmount)}.`
-      : `${p.from.unitCode}: ${countOf(p.from.oldNights, 'night')} → ${countOf(p.from.newNights, 'night')}, ${peso(p.from.oldAmount)} → ${peso(p.from.newAmount)}.`;
-  const to =
-    p.to.amount === null
-      ? `${p.to.unitCode}: not charged yet.`
-      : `${p.to.unitCode}: ${p.to.nights === null ? 'day tour' : countOf(p.to.nights, 'night')}, ${peso(p.to.amount)}.`;
-  return `${from} ${to} Room total: ${peso(p.oldTotal)} → ${peso(p.newTotal)}.`;
 }
 
 // ————————————————————————————————————————————————————————————

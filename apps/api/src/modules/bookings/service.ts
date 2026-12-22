@@ -1,4 +1,3 @@
-import { TZDate } from '@date-fns/tz';
 import {
   BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY,
   isBookableUnitKind,
@@ -10,6 +9,7 @@ import {
 } from '@lwwbr/shared';
 import { getRealtimeAdapter } from '../../adapters/realtime/index.js';
 import { ApiError } from '../../lib/apiError.js';
+import { resolveManilaDate, startOfManilaDay } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
 // First real cross-module import in this codebase — see
 // applyAutomaticUnitStatusChange's own doc comment in units/service.ts
@@ -20,7 +20,9 @@ import { applyAutomaticUnitStatusChange } from '../units/service.js';
 // Spec.md §13 decision 18 (2026-11-06): checkout's own warn-but-allow
 // balance check reads the same whole-account truth the printed receipt
 // does — one computation, not two independently-maintained ones.
-import { describeRoomMove, getFolioOutstandingBalance, planRoomMove, postFolioCharge, type RoomChargeNotice } from '../billing/service.js';
+import { describeRoomMove, inRoomTransaction, planRoomMove, requireNightsPriceable } from '../billing/roomNights.js';
+import type { RoomChargeNotice } from '../billing/roomPricing.js';
+import { getFolioOutstandingBalance, postFolioCharge } from '../billing/service.js';
 import { requirePlanCoversRooms } from '../rateplans/service.js';
 import type {
   AddUnitToBookingInput,
@@ -40,24 +42,6 @@ import type {
 // gone entirely — there's no reservation to create or search for
 // anymore. A Booking row now only ever comes into existence via
 // checkInBooking below, already occupying real rooms right now.
-
-// Spec §3.2: "Timezone Asia/Manila everywhere... never store naive local
-// time." Used for every plain calendar date this module collects —
-// check-in's own arrival date, and (spec.md §13 decision 16) the
-// pre-arrival flow's check-in/check-out dates — resolved to real
-// midnight in Asia/Manila rather than however UTC midnight happens to
-// fall for that calendar day.
-const RESORT_TIMEZONE = 'Asia/Manila';
-
-function resolveManilaDate(dateStr: string): Date {
-  const [year, month, day] = dateStr.split('-').map(Number) as [number, number, number];
-  return new TZDate(year, month - 1, day, 0, 0, RESORT_TIMEZONE);
-}
-
-function startOfManilaDay(date: Date): Date {
-  const local = new TZDate(date.getTime(), RESORT_TIMEZONE);
-  return new TZDate(local.getFullYear(), local.getMonth(), local.getDate(), 0, 0, RESORT_TIMEZONE);
-}
 
 // department/roles/permissions, added 2026-08-24: applyAutomaticUnitStatusChange
 // needs the caller's full identity (not just id) to auto-create the
@@ -465,17 +449,26 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
     if (!plan) {
       throw new ApiError(422, 'RATE_PLAN_INACTIVE', 'This rate plan is no longer active — pick a different one.');
     }
-    await requirePlanCoversRooms(
-      plan,
-      units.map((u) => ({
-        bookingUnitId: u.id,
-        unitCode: u.code,
-        unitTypeId: u.unitTypeId,
-        unitTypeName: u.unitType.name,
-        chargeType: input.chargeType,
-      })),
-      'Booking refused',
-    );
+    if (input.chargeType === 'DAY_TOUR') {
+      await requirePlanCoversRooms(
+        plan,
+        units.map((u) => ({
+          bookingUnitId: u.id,
+          unitCode: u.code,
+          unitTypeId: u.unitTypeId,
+          unitTypeName: u.unitType.name,
+          chargeType: input.chargeType,
+        })),
+        'Booking refused',
+      );
+    } else {
+      await requireNightsPriceable(
+        units.map((u, i) => ({ unit: u, pax: input.units[i]!.pax ?? null })),
+        plan.id,
+        input.checkInDate,
+        input.checkOutDate,
+      );
+    }
   }
 
   const booking = await prisma.booking.create({
@@ -501,8 +494,8 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
   }
 
   // Coverage is already settled above, so what can still leave a room
-  // uncharged here is a sibling booking under the same external ID
-  // charged on a different plan.
+  // uncharged here is a day tour under the same external ID charged on a
+  // different plan.
   const roomChargeNotices: RoomChargeNotice[] = [];
   if (input.ratePlanId) {
     for (const bu of booking.units) {
@@ -947,7 +940,7 @@ export async function moveBookingUnit(bookingId: string, input: MoveBookingUnitI
   const now = new Date();
   const activeAssignment = await prisma.bookingUnit.findFirst({
     where: { bookingId, unitId: input.fromUnitId, deletedAt: null, ...ACTIVE_BOOKING_UNIT_WHERE },
-    include: { unit: { include: { unitType: true } } },
+    include: { unit: true },
   });
   if (!activeAssignment) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'This booking has no current, open assignment for that unit.');
@@ -969,11 +962,11 @@ export async function moveBookingUnit(bookingId: string, input: MoveBookingUnitI
   }
 
   const move = await planRoomMove({
-    booking,
-    from: activeAssignment,
+    bookingId,
+    bookingUnitId: activeAssignment.id,
     toUnit,
     now,
-    unchargedType: input.chargeType,
+    isUnchargedDayTour: input.chargeType === 'DAY_TOUR',
     withoutSplit: input.moveWithoutSplit,
   });
   if (move.proposal && !input.confirmSplit) {
@@ -982,7 +975,7 @@ export async function moveBookingUnit(bookingId: string, input: MoveBookingUnitI
 
   // The move and its charges succeed or fail together: a moved guest with
   // an uncorrected charge is the double billing this exists to stop.
-  await prisma.$transaction(async (tx) => {
+  await inRoomTransaction(async (tx) => {
     await tx.bookingUnit.update({ where: { id: activeAssignment.id }, data: { releasedAt: now, occupiedTo: now } });
     const created = await tx.bookingUnit.create({
       data: { bookingId, unitId: toUnit.id, occupiedFrom: move.occupiedFrom, occupiedTo: move.occupiedTo, pax: activeAssignment.pax },

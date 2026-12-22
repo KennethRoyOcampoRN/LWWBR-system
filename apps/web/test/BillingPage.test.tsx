@@ -49,6 +49,14 @@ const confirmedBooking = {
   status: 'CONFIRMED',
 };
 
+const unchargedRoom = { bookingUnitId: 'bu_1', isDayTour: false, isReceipted: false, nights: [], unpriced: [], chargedNights: 0, totalNights: 2, chargedAmount: 0 };
+
+// What GET …/rate-plans/price returns: the lines a real charge would post.
+function priced(lines: [description: string, qty: number, unitPrice: number][], warning: string | null = null) {
+  const full = lines.map(([description, qty, unitPrice]) => ({ description, qty, unitPrice, amount: Math.round(qty * unitPrice * 100) / 100 }));
+  return { lines: full, total: full.reduce((sum, l) => sum + l.amount, 0), nights: [], warning };
+}
+
 const emptyPreview = {
   resort: {
     name: 'Lucky Waku Waku Beach Resort',
@@ -123,6 +131,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: postedRoomCharge ? [{ id: 'charge_1', bookingId: 'booking_1', source: 'ROOM', description: 'R01 room charge', qty: 2, unitPrice: 1100, amount: 2200, status: 'POSTED' }] : [] });
       }
@@ -140,7 +149,7 @@ describe('BillingPage', () => {
       }
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
       if (url.includes('/bookings/booking_1/rate-plans/price')) {
-        return jsonResponse(200, { unitPrice: 1100, qty: 2, amount: 2200 });
+        return jsonResponse(200, priced([['Couple B (R01)', 2, 1100]]));
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
         return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
@@ -212,12 +221,13 @@ describe('BillingPage', () => {
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
       // No posted room charge at all — exactly the client's screenshot:
       // guest and room assigned, rate plan selected, nothing charged.
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
       if (url.includes('/bookings/booking_1/rate-plans/price')) {
-        return jsonResponse(200, { unitPrice: 1100, qty: 2, amount: 2200, extraPerson: null, warning: null });
+        return jsonResponse(200, priced([['Couple B (R01)', 2, 1100]]));
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
         return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'WEEKDAYS', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
@@ -270,6 +280,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
@@ -285,21 +296,9 @@ describe('BillingPage', () => {
       if (url.includes('/bookings/booking_1/rate-plans/price')) {
         const params = new URL(url, 'http://localhost').searchParams;
         if (params.get('chargeType') === 'DAY_TOUR') {
-          return jsonResponse(200, {
-            unitPrice: 1200,
-            qty: 1,
-            amount: 1200,
-            extraPerson: { qty: 2, unitPrice: 299.99, amount: 599.98, description: 'Extra person × 2 guests — Couple B (R01)' },
-            warning: null,
-          });
+          return jsonResponse(200, priced([['Couple B (R01) — Day tour', 1, 1200], ['Extra person × 2 guests — Couple B (R01)', 2, 299.99]]));
         }
-        return jsonResponse(200, {
-          unitPrice: 1100,
-          qty: 2,
-          amount: 2200,
-          extraPerson: { qty: 4, unitPrice: 299.99, amount: 1199.96, description: 'Extra person × 2 guests × 2 nights — Couple B (R01)' },
-          warning: null,
-        });
+        return jsonResponse(200, priced([['Couple B (R01)', 2, 1100], ['Extra person × 2 guests × 2 nights — Couple B (R01)', 4, 299.99]]));
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
         return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
@@ -353,18 +352,13 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
       if (url.includes('/bookings/booking_1/rate-plans/price')) {
-        return jsonResponse(200, {
-          unitPrice: 1100,
-          qty: 2,
-          amount: 2200,
-          extraPerson: null,
-          warning: "2 guests over capacity weren't billed — no extra-person rate set for Couple B under Standard",
-        });
+        return jsonResponse(200, priced([['Couple B (R01)', 2, 1100]], "2 guests over capacity weren't billed — no extra-person rate set for Couple B under Standard"));
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
         return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
@@ -398,12 +392,13 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
       if (url.includes('/bookings/booking_1/rate-plans/price')) {
-        return jsonResponse(200, { unitPrice: 1100, qty: 2, amount: 2200, extraPerson: null, warning: null });
+        return jsonResponse(200, priced([['Couple B (R01)', 2, 1100]]));
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
         return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
@@ -443,6 +438,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
@@ -451,7 +447,7 @@ describe('BillingPage', () => {
       }
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
       if (url.includes('/bookings/booking_1/rate-plans/price')) {
-        return jsonResponse(200, { unitPrice: 1100, qty: 2, amount: 2200 });
+        return jsonResponse(200, priced([['Couple B (R01)', 2, 1100]]));
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
         return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
@@ -501,6 +497,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: walkUpBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
@@ -510,7 +507,7 @@ describe('BillingPage', () => {
       }
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
       if (url.includes('/bookings/booking_1/rate-plans/price')) {
-        return jsonResponse(200, { unitPrice: 1100, qty: 2, amount: 2200 });
+        return jsonResponse(200, priced([['Couple B (R01)', 2, 1100]]));
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
         return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
@@ -558,11 +555,12 @@ describe('BillingPage', () => {
         getBookingCallCount += 1;
         return jsonResponse(200, { booking: getBookingCallCount === 1 ? checkedInBooking : { ...checkedInBooking, ratePlanId: 'plan_xmas' } });
       }
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
-      if (url.includes('/bookings/booking_1/rate-plans/price')) return jsonResponse(200, { unitPrice: 2500, qty: 2, amount: 5000 });
+      if (url.includes('/bookings/booking_1/rate-plans/price')) return jsonResponse(200, priced([['Couple B (R01)', 2, 2500]]));
       if (url.endsWith('/bookings/booking_1/rate-plan') && init?.method === 'PATCH') {
         switchBody = JSON.parse(init.body as string);
         return jsonResponse(200, {
@@ -603,7 +601,7 @@ describe('BillingPage', () => {
     await userEvent.setup().selectOptions(select, 'plan_xmas');
 
     // The real switch call, not a local setState.
-    await waitFor(() => expect(switchBody).toEqual({ ratePlanId: 'plan_xmas', chargeTypes: {} }));
+    await waitFor(() => expect(switchBody).toEqual({ ratePlanId: 'plan_xmas', chargeTypes: {}, allNights: false }));
     // Client's own instruction: show what changed, old total -> new
     // total, rather than silently swapping the numbers under them.
     await waitFor(() => expect(screen.getByText('Re-priced under December Xmas')).toBeInTheDocument());
@@ -631,9 +629,10 @@ describe('BillingPage', () => {
         return jsonResponse(200, { ratePlanId: 'plan_xmas', ratePlanName: 'December Xmas', ...opts.switchResult });
       }
       if (url.endsWith('/bookings/booking_1')) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [posted || opts.addResult ? { ...unchargedRoom, isDayTour: true, chargedAmount: 5000 } : unchargedRoom] });
       if (url.endsWith('/folio-charges')) return jsonResponse(200, { folioCharges: posted || opts.addResult ? [roomCharge] : [] });
       if (url.endsWith('/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
-      if (url.includes('/rate-plans/price')) return jsonResponse(200, { unitPrice: 2500, qty: 2, amount: 5000, extraPerson: null, warning: null });
+      if (url.includes('/rate-plans/price')) return jsonResponse(200, priced([['Couple B (R01)', 2, 2500]]));
       if (url.endsWith('/rate-plans')) {
         return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }, { id: 'plan_xmas', name: 'December Xmas', uncoveredUnits: [] }], suggestedRatePlanId: null });
       }
@@ -689,6 +688,7 @@ describe('BillingPage', () => {
         return jsonResponse(200, { folioCharge: {} });
       }
       if (url.endsWith('/bookings/booking_1')) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [{ ...unchargedRoom, chargedNights: 3, totalNights: 3, chargedAmount: 3000 }] });
       if (url.endsWith('/folio-charges')) {
         const overrides = [
           { id: 'o1', previousUnitPrice: 1500, previousAmount: 4500, newUnitPrice: 1000, newAmount: 3000, reason: 'x', releasedToPlan: false, overriddenAt: '2026-12-22' },
@@ -759,6 +759,123 @@ describe('BillingPage', () => {
     expect(screen.queryByText(/Overridden/)).not.toBeInTheDocument();
   });
 
+  // Decision 58: every night at its own rate.
+  describe('nights', () => {
+    const night = (date: string, ratePlanName: string, unitPrice: number, extra: Record<string, unknown> = {}) => ({
+      date, ratePlanId: ratePlanName === 'Standard' ? 'plan_1' : 'plan_we', ratePlanName, isPicked: false, unitPrice, planUnitPrice: unitPrice, isManual: false,
+      extraGuests: 0, extraPersonRate: null, status: 'charged', tiedWith: [], ...extra,
+    });
+    const threeNights = {
+      ...unchargedRoom, chargedNights: 2, totalNights: 3, chargedAmount: 3500,
+      nights: [
+        night('2026-12-24', 'Standard', 1500),
+        night('2026-12-25', 'Weekend', 2000, { tiedWith: ['Old weekend'], extraGuests: 2, extraPersonRate: 300 }),
+      ],
+      unpriced: [{ date: '2026-12-26', reason: '"Christmas" has no rate set for R01.' }],
+    };
+
+    function openRooms(room: Record<string, unknown>, handle: (url: string, method: string, body: Record<string, unknown>) => Promise<Response> | undefined = () => undefined) {
+      const calls: { url: string; method: string; body: Record<string, unknown> }[] = [];
+      vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = (typeof input === 'string' ? input : input.toString()).replace(/^.*\/api\/v1/, '');
+        const method = init?.method ?? 'GET';
+        if (method !== 'GET' && !url.endsWith('/receipts/preview')) {
+          const body = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : {};
+          calls.push({ url, method, body });
+          return handle(url, method, body) ?? jsonResponse(200, {});
+        }
+        if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+        if (url.endsWith('/units')) return jsonResponse(200, { units: [] });
+        if (url.endsWith('/bookings/booking_1')) return jsonResponse(200, { booking: checkedInBooking });
+        if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [room] });
+        if (url.endsWith('/folio-charges')) return jsonResponse(200, { folioCharges: [] });
+        if (url.endsWith('/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
+        if (url.endsWith('/rate-plans')) {
+          return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }, { id: 'plan_we', name: 'Weekend', uncoveredUnits: [] }], suggestedRatePlanId: null });
+        }
+        if (url.endsWith('/receipts/preview')) return jsonResponse(200, emptyPreview);
+        return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+      }));
+      window.history.pushState({}, '', '/billing/booking_1');
+      render(<App />);
+      return calls;
+    }
+    const manageRooms = async (user: ReturnType<typeof userEvent.setup>) => user.click(await screen.findByRole('button', { name: 'Manage rooms' }));
+
+    it('shows each night with its plan, price, extra guests, any tie, and why one is not charged', async () => {
+      const user = userEvent.setup();
+      const calls = openRooms(threeNights);
+      expect(await screen.findByRole('button', { name: /1 room not fully charged — R01 \(2 of 3 nights charged\)/ })).toBeInTheDocument();
+      await manageRooms(user);
+      const rows = within(await screen.findByRole('list', { name: 'Nights' })).getAllByRole('listitem');
+      expect(rows[0]).toHaveTextContent('Thu, Dec 24Standard₱1,500.00Charged');
+      expect(rows[1]).toHaveTextContent('Fri, Dec 25Weekend · 2 extra × ₱300.00');
+      expect(rows[1]).toHaveTextContent('Old weekend also covers this night. Weekend was used because it is newer.');
+      expect(rows[2]).toHaveTextContent('"Christmas" has no rate set for R01.Not charged');
+      await user.click(screen.getByRole('button', { name: 'Charge remaining nights' }));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      expect(calls[0]).toMatchObject({ method: 'POST', url: '/bookings/booking_1/folio-charges', body: { sourceId: 'bu_1', ratePlanId: 'plan_1' } });
+    });
+
+    it('changes one night to another plan, a typed price with a reason, or back to automatic', async () => {
+      const user = userEvent.setup();
+      const calls = openRooms({ ...threeNights, nights: [night('2026-12-24', 'Standard', 900, { isManual: true, planUnitPrice: 1500 }), night('2026-12-26', 'Weekend', 2000, { status: 'receipted' })], unpriced: [] });
+      await manageRooms(user);
+      expect(await screen.findByText(/plan price ₱1,500\.00/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Change rate for Sat, Dec 26' })).not.toBeInTheDocument();
+
+      const change = () => user.click(screen.getByRole('button', { name: 'Change rate for Thu, Dec 24' }));
+      await change();
+      await user.selectOptions(screen.getByLabelText('Rate plan for this night'), 'plan_we');
+      await user.click(screen.getByRole('button', { name: 'Use this plan' }));
+      await waitFor(() => expect(calls).toHaveLength(1));
+
+      await change();
+      await user.type(screen.getByLabelText('Or type a price (₱)'), '800');
+      expect(screen.getByRole('button', { name: 'Set price' })).toBeDisabled();
+      await user.type(screen.getByLabelText('Reason'), 'Regular');
+      await user.click(screen.getByRole('button', { name: 'Set price' }));
+      await waitFor(() => expect(calls).toHaveLength(2));
+
+      await change();
+      await user.click(screen.getByRole('button', { name: 'Use automatic rate' }));
+      await waitFor(() => expect(calls).toHaveLength(3));
+      expect(calls.map((c) => c.body)).toEqual([{ kind: 'PLAN', ratePlanId: 'plan_we' }, { kind: 'PRICE', unitPrice: 800, reason: 'Regular' }, { kind: 'AUTO' }]);
+      expect(calls[0]!.url).toBe('/bookings/booking_1/units/bu_1/nights/2026-12-24');
+    });
+
+    it('says how many nights the booking\'s plan prices, and can use it for all of them', async () => {
+      const user = userEvent.setup();
+      const calls = openRooms(threeNights, () => jsonResponse(200, { ratePlanId: 'plan_1', ratePlanName: 'Standard', oldTotal: 0, newTotal: 0, changes: [], notices: [], planNights: 2, totalNights: 2 }));
+      expect(await screen.findByText(/Prices 1 of 2 nights/)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Use this plan for all nights' }));
+      await waitFor(() => expect(calls[0]?.body).toEqual({ ratePlanId: 'plan_1', chargeTypes: {}, allNights: true }));
+    });
+
+    it('shows what a new checkout date does to the bill before saving it', async () => {
+      const user = userEvent.setup();
+      const calls = openRooms(threeNights, (_url, _method, body) =>
+        body.confirm
+          ? jsonResponse(200, { roomChargeNotices: [{ unitCode: 'R01', message: '1 night not charged yet — why.' }] })
+          : jsonResponse(409, { error: { code: 'STAY_CHANGE', message: 'm', details: {
+              unitCode: 'R01', oldNights: 2, newNights: 4, oldAmount: 3000, newAmount: 7000,
+              added: [{ description: 'Couple B (R01) — Weekend', qty: 2, unitPrice: 2000, amount: 4000 }], notes: ['A note.'],
+            } } }),
+      );
+      await manageRooms(user);
+      await user.click(await screen.findByRole('button', { name: 'Change checkout date' }));
+      await user.type(screen.getByLabelText('New checkout date'), '2026-12-28');
+      await user.click(screen.getByRole('button', { name: 'Change date' }));
+      const box = await screen.findByRole('alert');
+      expect(box).toHaveTextContent('R01: 2 nights → 4 nights, ₱3,000.00 → ₱7,000.00');
+      expect(box).toHaveTextContent('+ Couple B (R01) — Weekend: 2 × ₱2,000.00 = ₱4,000.00');
+      expect(box).toHaveTextContent('A note.');
+      await user.click(screen.getByRole('button', { name: 'Confirm new date' }));
+      expect(await screen.findByText(/1 night not charged yet — why\./)).toBeInTheDocument();
+      expect(calls.map((c) => c.body)).toEqual([{ checkOutDate: '2026-12-28', confirm: false }, { checkOutDate: '2026-12-28', confirm: true }]);
+    });
+  });
+
   // Spec.md §13 decision 53: a legacy booking with no stored plan yet
   // shows the suggestion as a hint only — never silently applied.
   it('shows the suggestion as a hint, never auto-applied, when the booking has no stored plan yet', async () => {
@@ -767,6 +884,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: { ...checkedInBooking, ratePlanId: null } });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
@@ -804,11 +922,12 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
-      if (url.includes('/bookings/booking_1/rate-plans/price')) return jsonResponse(200, { unitPrice: 1500, qty: 2, amount: 3000 });
+      if (url.includes('/bookings/booking_1/rate-plans/price')) return jsonResponse(200, priced([['Couple B (R01)', 2, 1500]]));
       if (url.includes('/bookings/booking_1/rate-plans')) {
         return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
       }
@@ -823,8 +942,8 @@ describe('BillingPage', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Manage rooms' })).toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: 'Manage rooms' }));
 
-    await waitFor(() => expect(screen.getAllByText(/₱1,500\.00 × 2 nights/).length).toBeGreaterThan(0));
-    expect(screen.getAllByText('₱3,000.00').length).toBeGreaterThan(0);
+    await waitFor(() => expect(screen.getAllByText(/₱1,500\.00 × 2 = ₱3,000\.00/).length).toBeGreaterThan(0));
+    expect(screen.getByText('Total ₱3,000.00')).toBeInTheDocument();
   });
 
   // Spec.md §13 decision 30/31: the client's own "fail loudly" failure
@@ -838,6 +957,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
@@ -879,6 +999,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
@@ -897,7 +1018,7 @@ describe('BillingPage', () => {
         return jsonResponse(201, { folioCharge: { id: 'charge_1', ...body, description: 'Couple B (R01)' } });
       }
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
-      if (url.includes('/bookings/booking_1/rate-plans/price')) return jsonResponse(200, { unitPrice: 1500, qty: 2, amount: 3000 });
+      if (url.includes('/bookings/booking_1/rate-plans/price')) return jsonResponse(200, priced([['Couple B (R01)', 2, 1500]]));
       if (url.includes('/bookings/booking_1/rate-plans')) {
         return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: 'plan_1' });
       }
@@ -933,6 +1054,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [{ id: 'charge_1', bookingId: 'booking_1', source: 'ROOM', description: 'R01 room charge', qty: 2, unitPrice: 1100, amount: 2200, status: 'POSTED' }] });
       }
@@ -981,6 +1103,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: confirmedBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
@@ -1017,6 +1140,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, {
           folioCharges: [
@@ -1080,6 +1204,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
@@ -1146,6 +1271,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, {
           folioCharges: [
@@ -1263,6 +1389,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: deleted ? [] : charges });
       }
@@ -1307,6 +1434,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [deleted ? unchargedRoom : { ...unchargedRoom, chargedNights: 2, chargedAmount: 2200 }] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: deleted ? [] : charges });
       }
@@ -1315,7 +1443,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
         return jsonResponse(200, deleted ? emptyPreview : previewWithRoomCharge);
       }
-      if (url.endsWith('/folio-charges/charge_1') && init?.method === 'DELETE') {
+      if (url.endsWith('/bookings/booking_1/units/bu_1/room-charges') && init?.method === 'DELETE') {
         deleted = true;
         return jsonResponse(204, {});
       }
@@ -1352,6 +1480,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [{ ...unchargedRoom, chargedNights: 2, chargedAmount: 2200, isReceipted: true }] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: charges });
       }
@@ -1388,6 +1517,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
@@ -1431,6 +1561,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, { folioCharges: [] });
       }
@@ -1484,6 +1615,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, {
           folioCharges: [
@@ -1607,6 +1739,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierWithSubmit });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) return jsonResponse(200, { folioCharges: [] });
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
       if (url.endsWith('/bookings/booking_1/payments') && (!init || init.method === undefined)) {
@@ -1649,6 +1782,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, {
           folioCharges: [{ id: 'charge_1', bookingId: 'booking_1', source: 'ROOM', sourceId: 'bu_1', description: 'R01 room charge', qty: 2, unitPrice: 1100, amount: 2200, status: 'POSTED', overrides: [], hasBeenReceipted: false }],
@@ -1698,6 +1832,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) {
         return jsonResponse(200, {
           folioCharges: [{ id: 'charge_1', bookingId: 'booking_1', source: 'OTHER', sourceId: null, description: 'Tapsilog', qty: 1, unitPrice: 400, amount: 400, status: 'POSTED', overrides: [], hasBeenReceipted: false }],
@@ -1741,6 +1876,7 @@ describe('BillingPage', () => {
       if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [] });
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/room-nights')) return jsonResponse(200, { rooms: [unchargedRoom] });
       if (url.endsWith('/bookings/booking_1/folio-charges') && (!init || init.method === undefined)) return jsonResponse(200, { folioCharges: [] });
       if (url.endsWith('/bookings/booking_1/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
       if (url.endsWith('/bookings/booking_1/payments') && (!init || init.method === undefined)) return jsonResponse(200, { payments: [] });

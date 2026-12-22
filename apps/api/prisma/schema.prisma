@@ -316,6 +316,7 @@ model RatePlan {
   rates     RatePlanRate[]
   charges   FolioCharge[]
   bookings  Booking[]
+  nights    RoomNight[]
 }
 
 // One row per (plan, unit type) — a plan is a complete price list, not
@@ -618,11 +619,48 @@ model BookingUnit {
   updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?
 
-  booking Booking @relation(fields: [bookingId], references: [id])
-  unit    Unit    @relation(fields: [unitId], references: [id])
+  booking Booking     @relation(fields: [bookingId], references: [id])
+  nights  RoomNight[]
+  unit    Unit        @relation(fields: [unitId], references: [id])
 
   @@index([unitId])
   @@index([bookingId])
+}
+
+// Spec.md §13 decision 58: one night of one room assignment. What each
+// night costs and why lives here; the overnight FolioCharges a receipt
+// prints are built from these rows, one per distinct rate. A row with no
+// folioChargeId is a cashier's choice for a night not charged yet.
+model RoomNight {
+  id              String   @id @default(cuid())
+  bookingUnitId   String
+  // The Manila calendar date the night starts on, "YYYY-MM-DD". Text, not
+  // DateTime @db.Date: Prisma maps those through UTC, which would store a
+  // Manila midnight as the day before.
+  date            String
+  ratePlanId      String?
+  // The cashier chose ratePlanId for this night; otherwise it is whatever
+  // plan covers the date.
+  isPicked        Boolean  @default(false)
+  unitPrice       Decimal  @db.Decimal(12, 2)
+  // What the plan would charge, kept beside a typed price.
+  planUnitPrice   Decimal? @db.Decimal(12, 2)
+  isManual        Boolean  @default(false)
+  extraGuests     Int      @default(0)
+  // Null when the plan has no extra-person rate: those guests go unbilled.
+  extraPersonRate Decimal? @db.Decimal(12, 2)
+  isExtraManual   Boolean  @default(false)
+  reason          String?
+  folioChargeId   String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  bookingUnit BookingUnit  @relation(fields: [bookingUnitId], references: [id])
+  ratePlan    RatePlan?    @relation(fields: [ratePlanId], references: [id])
+  folioCharge FolioCharge? @relation(fields: [folioChargeId], references: [id])
+
+  @@unique([bookingUnitId, date])
+  @@index([folioChargeId])
 }
 
 model CheckInRecord {
@@ -694,16 +732,16 @@ enum ChargeType {
 }
 
 model FolioCharge {
-  id          String            @id @default(cuid())
-  bookingId   String
-  source      FolioChargeSource
-  sourceId    String?
-  description String
-  qty         Int               @default(1)
-  unitPrice   Decimal           @db.Decimal(12, 2)
-  amount      Decimal           @db.Decimal(12, 2)
-  status      FolioChargeStatus @default(POSTED)
-  chargeType  ChargeType        @default(OVERNIGHT)
+  id             String            @id @default(cuid())
+  bookingId      String
+  source         FolioChargeSource
+  sourceId       String?
+  description    String
+  qty            Int               @default(1)
+  unitPrice      Decimal           @db.Decimal(12, 2)
+  amount         Decimal           @db.Decimal(12, 2)
+  status         FolioChargeStatus @default(POSTED)
+  chargeType     ChargeType        @default(OVERNIGHT)
   // Spec.md §13 decision 38: set only on an extra-person line, pointing
   // back at the room charge it was billed alongside — both share
   // `source: 'ROOM'` and the same `sourceId` (the billed BookingUnit),
@@ -718,14 +756,14 @@ model FolioCharge {
   // extra-person line it now sits alongside being mistaken for a second
   // room charge on the same assignment.
   parentChargeId String?
-  postedById  String
-  postedAt    DateTime
-  voidedById  String?
-  voidedAt    DateTime?
-  voidReason  String?
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
-  deletedAt   DateTime?
+  postedById     String
+  postedAt       DateTime
+  voidedById     String?
+  voidedAt       DateTime?
+  voidReason     String?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  deletedAt      DateTime?
 
   // Spec.md §13 decision 29 (2026-11-15): which RatePlan priced this
   // charge — ROOM charges only (postFolioChargeSchema's own refinement
@@ -748,6 +786,7 @@ model FolioCharge {
   overrides    FolioChargeOverride[]
   parentCharge FolioCharge?          @relation("FolioChargeExtraPerson", fields: [parentChargeId], references: [id])
   childCharges FolioCharge[]         @relation("FolioChargeExtraPerson")
+  nights       RoomNight[]
 
   @@index([bookingId, status])
 }
