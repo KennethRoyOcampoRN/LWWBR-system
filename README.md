@@ -9531,3 +9531,9 @@ again.
 
 Decided but not built: billing each night at its own rate (decision 56).
 Until then, one rate plan still applies to the whole stay.
+
+### A rate plan's end date now counts (spec.md §13 decision 57), 2026-12-22
+
+A plan's last day was shown as included but never matched, so a one-day
+holiday plan was never suggested and a plan ending 31 December missed
+that night. Fixed. Only suggestions were affected; no charge changes.

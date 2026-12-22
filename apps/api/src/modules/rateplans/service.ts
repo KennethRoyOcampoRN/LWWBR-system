@@ -1,6 +1,7 @@
 import { TZDate } from '@date-fns/tz';
 import type { ChargeTypeKey } from '@lwwbr/shared';
 import { ApiError } from '../../lib/apiError.js';
+import { RESORT_TIMEZONE, startOfManilaDay } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
 import type { CreateRatePlanInput, SetRatePlanRateInput, UpdateRatePlanInput } from './schema.js';
 
@@ -13,7 +14,6 @@ interface RatePlanActor {
 // name — not promoted to a shared lib location for the same reason
 // billing/service.ts's own copy gives: no caller here justifies it on
 // its own either.
-const RESORT_TIMEZONE = 'Asia/Manila';
 function resolveManilaDate(dateStr: string): Date {
   const [year, month, day] = dateStr.split('-').map(Number) as [number, number, number];
   return new TZDate(year, month - 1, day, 0, 0, RESORT_TIMEZONE);
@@ -259,7 +259,10 @@ export async function suggestRatePlanForBooking(
   let best: { plan: (typeof activePlans)[number]; specificity: number } | null = null;
   for (const plan of activePlans) {
     const hasDateRange = plan.startDate !== null && plan.endDate !== null;
-    const dateMatches = hasDateRange && stayFrom < plan.endDate! && stayTo > plan.startDate!;
+    // endDate is the plan's last day, included, and is stored as that
+    // day's midnight. The stay's first day is floored to match: a room
+    // added at 3 PM on the last day still starts on it.
+    const dateMatches = hasDateRange && startOfManilaDay(stayFrom) <= plan.endDate! && stayTo > plan.startDate!;
     const hasWeekdayMask = plan.weekdayMask !== null;
     const weekdayMatches = hasWeekdayMask && [...stayWeekdays].some((day) => ((plan.weekdayMask! >> day) & 1) === 1);
 

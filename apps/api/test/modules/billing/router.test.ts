@@ -1096,6 +1096,27 @@ describe('GET /bookings/:bookingId/rate-plans — the cashier-facing suggestion 
     expect(res.body.reason).toBe('date-match');
   });
 
+  // Manila midnight on 25 and 31 December, as createRatePlan stores them.
+  const dec25 = new Date('2026-12-24T16:00:00.000Z');
+  const dec31 = new Date('2026-12-30T16:00:00.000Z');
+  it.each([
+    ['a one-day plan on its day', dec25, dec25, '2026-12-24T16:00:00.000Z', '2026-12-25T16:00:00.000Z', true],
+    ['the last day of a range', dec25, dec31, '2026-12-30T16:00:00.000Z', '2026-12-31T16:00:00.000Z', true],
+    ['the last day, from an afternoon start', dec25, dec31, '2026-12-31T07:00:00.000Z', '2026-12-31T16:00:00.000Z', true],
+    ['the day after the range', dec25, dec31, '2026-12-31T16:00:00.000Z', '2027-01-01T16:00:00.000Z', false],
+    ['a stay checking out on the first day', dec25, dec31, '2026-12-23T16:00:00.000Z', '2026-12-24T16:00:00.000Z', false],
+  ])('treats a plan\'s end date as included: %s', async (_name, startDate, endDate, from, to, matches) => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.booking.findFirst.mockResolvedValue(booking);
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([{ ...liveBookingUnit, occupiedFrom: new Date(from), occupiedTo: new Date(to) }]);
+    mockPrisma.folioCharge.findFirst.mockResolvedValue(null);
+    mockPrisma.ratePlan.findMany.mockResolvedValue([
+      { id: 'plan_holiday', name: 'Holiday', startDate, endDate, weekdayMask: null, isActive: true, createdAt: new Date('2026-02-01') },
+    ]);
+    const res = await request(createApp()).get('/api/v1/bookings/booking_1/rate-plans').set('Cookie', authCookie());
+    expect(res.body.reason).toBe(matches ? 'date-match' : 'standard-default');
+  });
+
   it('falls back to "Standard" ("standard-default") when nothing is remembered and no plan date-matches', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     mockPrisma.booking.findFirst.mockResolvedValue(booking);
