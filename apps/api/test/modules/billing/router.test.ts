@@ -1203,7 +1203,7 @@ describe('PATCH /bookings/:bookingId/rate-plan — switchBookingRatePlan (spec.m
     unitPrice: 1500,
     amount: 3000,
     postedById: 'user_1',
-    overrides: [] as { id: string }[],
+    overrides: [] as { releasedToPlan: boolean }[],
   };
   const xmasRate = { rate: 2500, dayTourRate: null, extraPersonRate: null };
 
@@ -1428,7 +1428,7 @@ describe('PATCH /bookings/:bookingId/rate-plan — switchBookingRatePlan (spec.m
     });
 
     it('keeps a manually overridden room price and names it', async () => {
-      arrange({ charge: { unitPrice: 1000, amount: 2000, overrides: [{ id: 'ov_1' }] } });
+      arrange({ charge: { unitPrice: 1000, amount: 2000, overrides: [{ releasedToPlan: false }] } });
       const res = await switchPlan();
       expect(mockPrisma.folioCharge.update).toHaveBeenCalledWith({
         where: { id: 'charge_1' },
@@ -1437,12 +1437,19 @@ describe('PATCH /bookings/:bookingId/rate-plan — switchBookingRatePlan (spec.m
       expect(res.body).toMatchObject({ oldTotal: 2000, newTotal: 2000 });
       expect(res.body.notices).toContainEqual({
         unitCode: 'fam 1',
-        message: 'Manual price of ₱1,000.00 kept — December Xmas would charge ₱2,500.00.',
+        message: 'Manual price of ₱1,000.00 kept — December Xmas would charge ₱2,500.00. Press "Use plan price" on that charge to change it.',
       });
     });
 
+    it('follows the switch again once an override has been released', async () => {
+      arrange({ charge: { overrides: [{ releasedToPlan: true }] } });
+      const res = await switchPlan();
+      expect(res.body).toMatchObject({ newTotal: 5000 });
+      expect(JSON.stringify(res.body.notices)).not.toContain('Manual price');
+    });
+
     it('keeps a manually overridden extra-person price even when the new plan has no extra-person rate', async () => {
-      arrange({ room: { pax: 6 }, child: { unitPrice: 100, amount: 400, overrides: [{ id: 'ov_2' }] } });
+      arrange({ room: { pax: 6 }, child: { unitPrice: 100, amount: 400, overrides: [{ releasedToPlan: false }] } });
       const res = await switchPlan();
       expect(mockPrisma.folioCharge.update).toHaveBeenCalledWith({ where: { id: 'charge_x' }, data: { ratePlanId: 'plan_xmas' } });
       expect(res.body.newTotal).toBe(5400);
@@ -1476,6 +1483,58 @@ describe('PATCH /bookings/:bookingId/rate-plan — switchBookingRatePlan (spec.m
       expect(res.body.newTotal).toBe(800);
       expect(mockPrisma.folioCharge.create).toHaveBeenCalledWith({ data: expect.objectContaining({ chargeType: 'DAY_TOUR', amount: 800 }) });
     });
+  });
+});
+
+describe('POST /folio-charges/:id/use-plan-price (decision 55)', () => {
+  const overridden = {
+    id: 'charge_1', bookingId: 'booking_1', source: 'ROOM', sourceId: 'bu_1', status: 'POSTED', chargeType: 'OVERNIGHT',
+    description: 'Family (fam 1)', qty: 2, unitPrice: 1000, amount: 2000, ratePlanId: 'plan_1',
+    parentChargeId: null, parentCharge: null, overrides: [{ releasedToPlan: false }],
+  };
+  function arrange(charge: Record<string, unknown> = {}, rate: Record<string, unknown> = {}) {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.folioCharge.findFirst.mockResolvedValue({ ...overridden, ...charge });
+    mockPrisma.bookingUnit.findFirst.mockResolvedValue({ id: 'bu_1', pax: 6, unit: { code: 'fam 1', unitType: { id: 'type_fam', name: 'Family', defaultCapacity: 4 } } });
+    mockPrisma.ratePlanRate.findUnique.mockResolvedValue({ rate: 1500, dayTourRate: null, extraPersonRate: 300, ...rate });
+    mockPrisma.folioCharge.update.mockImplementation(({ data }: { data: object }) => Promise.resolve({ ...overridden, ...data }));
+  }
+  const release = () => request(createApp()).post('/api/v1/folio-charges/charge_1/use-plan-price').set('Cookie', authCookie());
+
+  it('takes the plan price back and records it in the same audit trail', async () => {
+    arrange();
+    const res = await release();
+    expect(res.status).toBe(200);
+    expect(res.body.folioCharge).toMatchObject({ unitPrice: 1500, amount: 3000, qty: 2 });
+    expect(mockPrisma.folioChargeOverride.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ previousUnitPrice: 1000, newUnitPrice: 1500, newAmount: 3000, releasedToPlan: true, overriddenById: 'user_1' }),
+    });
+  });
+
+  it('re-works an extra-person line from the current guest count and its room charge nights', async () => {
+    arrange({ parentChargeId: 'charge_0', parentCharge: { chargeType: 'OVERNIGHT', qty: 2 }, qty: 2, unitPrice: 50, amount: 100 });
+    const res = await release();
+    expect(res.body.folioCharge).toMatchObject({ qty: 4, unitPrice: 300, amount: 1200 });
+  });
+
+  it.each([
+    ['no manual price in force', { overrides: [{ releasedToPlan: true }] }, {}, 409, 'NOT_OVERRIDDEN'],
+    ['never overridden', { overrides: [] }, {}, 409, 'NOT_OVERRIDDEN'],
+    ['not a room charge', { source: 'MISC', ratePlanId: null }, {}, 422, 'VALIDATION_ERROR'],
+    ['extra-person line whose plan has no such rate', { parentChargeId: 'c0', parentCharge: { chargeType: 'OVERNIGHT', qty: 2 } }, { extraPersonRate: null }, 422, 'RATE_PLAN_RATE_MISSING'],
+  ])('refuses: %s', async (_name, charge, rate, status, code) => {
+    arrange(charge, rate);
+    const res = await release();
+    expect(res.status).toBe(status);
+    expect(res.body.error.code).toBe(code);
+    expect(mockPrisma.folioCharge.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses once the charge is on an issued receipt', async () => {
+    arrange();
+    mockPrisma.receiptLine.findFirst.mockResolvedValue({ id: 'rl_1' });
+    const res = await release();
+    expect(res.body.error.code).toBe('ALREADY_RECEIPTED');
   });
 });
 

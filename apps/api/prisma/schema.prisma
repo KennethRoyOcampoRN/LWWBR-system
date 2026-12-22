@@ -783,6 +783,10 @@ model FolioChargeOverride {
   newUnitPrice      Decimal  @db.Decimal(12, 2)
   newAmount         Decimal  @db.Decimal(12, 2)
   reason            String
+  // True on the row that hands the charge back to its rate plan. The
+  // newest row decides whether a charge is manually priced right now;
+  // the table stays append-only, so the audit trail keeps both moves.
+  releasedToPlan    Boolean  @default(false)
   overriddenById    String
   overriddenAt      DateTime
   createdAt         DateTime @default(now())

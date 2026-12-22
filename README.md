@@ -9509,3 +9509,25 @@ for the whole stay, so charging the new room bills those nights twice.
 Decision 53 added a nullable `Booking.ratePlanId` column and its section
 above forgot to say so; without it, booking queries fail. Decision 54
 adds no further database change.
+
+### Room moves split the bill, and manual prices can be released (spec.md §13 decision 55), 2026-12-22
+
+**Before starting this version, run `npx prisma db push` in `apps/api`**
+(new `FolioChargeOverride.releasedToPlan` column).
+
+Moving a guest used to leave the old room charged for the whole stay, so
+charging the new room billed the same nights twice. The cashier now sees
+the split first, for example "R01: 3 nights → 1 night, ₱6,300 → ₱2,100.
+R02: 2 nights, ₱4,200", and confirms it. The new room is then charged
+automatically.
+
+If the old room is already on an issued receipt, its charge is not
+touched. The cashier can void the receipt and then move the guest, or
+move the guest now and correct the bill by hand.
+
+A charge with a manual price has a "Use plan price" button. It returns
+the charge to its rate plan's price, and later plan switches move it
+again.
+
+Decided but not built: billing each night at its own rate (decision 56).
+Until then, one rate plan still applies to the whole stay.

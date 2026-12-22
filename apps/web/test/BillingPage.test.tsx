@@ -675,6 +675,90 @@ describe('BillingPage', () => {
     expect(await screen.findByText(/Not charged yet — why\./)).toBeInTheDocument();
   });
 
+  // Decision 55.
+  function mockMovePage(respond: (body: Record<string, unknown>) => Promise<Response>, charge: Record<string, unknown> = {}) {
+    const released: string[] = [];
+    vi.stubGlobal('confirm', () => true);
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+      if (url.endsWith('/units')) return jsonResponse(200, { units: [{ id: 'unit_2', code: 'R02', name: 'Room 2', type: 'ROOM', status: 'READY' }] });
+      if (url.endsWith('/move-unit')) return respond(JSON.parse(init!.body as string));
+      if (url.endsWith('/use-plan-price')) {
+        released.push(url);
+        return jsonResponse(200, { folioCharge: {} });
+      }
+      if (url.endsWith('/bookings/booking_1')) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/folio-charges')) {
+        const overrides = [
+          { id: 'o1', previousUnitPrice: 1500, previousAmount: 4500, newUnitPrice: 1000, newAmount: 3000, reason: 'x', releasedToPlan: false, overriddenAt: '2026-12-22' },
+          ...(released.length > 0 ? [{ id: 'o2', previousUnitPrice: 1000, previousAmount: 3000, newUnitPrice: 1500, newAmount: 4500, reason: 'y', releasedToPlan: true, overriddenAt: '2026-12-22' }] : []),
+        ];
+        return jsonResponse(200, { folioCharges: [{ id: 'c1', bookingId: 'booking_1', source: 'ROOM', sourceId: 'bu_1', chargeType: 'OVERNIGHT', parentChargeId: null, description: 'Standard Room (R01)', qty: 3, unitPrice: 1000, amount: 3000, status: 'POSTED', overrides, hasBeenReceipted: false, ...charge }] });
+      }
+      if (url.endsWith('/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
+      if (url.endsWith('/rate-plans')) return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }], suggestedRatePlanId: null });
+      if (url.endsWith('/receipts/preview')) return jsonResponse(200, emptyPreview);
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    }));
+    window.history.pushState({}, '', '/billing/booking_1');
+    render(<App />);
+    return released;
+  }
+
+  async function startMove(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: 'Manage rooms' }));
+    await user.click(await screen.findByRole('button', { name: 'Move' }));
+    await user.selectOptions(screen.getByLabelText('Move to (Ready only)'), 'unit_2');
+    await user.click(screen.getByRole('button', { name: 'Move guest' }));
+  }
+
+  it('shows the split before moving a guest, and only sends confirmSplit after the cashier confirms', async () => {
+    const user = userEvent.setup();
+    const bodies: Record<string, unknown>[] = [];
+    mockMovePage((body) => {
+      bodies.push(body);
+      if (body.confirmSplit) return jsonResponse(200, { roomChargeNotices: [] });
+      return jsonResponse(409, { error: { code: 'ROOM_MOVE_SPLIT', message: 'm', details: {
+        from: { unitCode: 'R01', oldNights: 3, newNights: 1, oldAmount: 6300, newAmount: 2100 },
+        to: { unitCode: 'R02', nights: 2, amount: 4200 }, isDayTour: false, oldTotal: 6300, newTotal: 6300, notes: [],
+      } } });
+    });
+    await startMove(user);
+    const box = await screen.findByText('This move changes the bill');
+    expect(box.parentElement).toHaveTextContent('R01: 3 nights → 1 night, ₱6,300.00 → ₱2,100.00');
+    expect(box.parentElement).toHaveTextContent('R02: 2 nights, ₱4,200.00');
+    expect(bodies[0]).not.toHaveProperty('confirmSplit');
+    await user.click(screen.getByRole('button', { name: 'Confirm move' }));
+    await waitFor(() => expect(bodies[1]).toMatchObject({ toUnitId: 'unit_2', confirmSplit: true }));
+    await waitFor(() => expect(screen.queryByText('This move changes the bill')).not.toBeInTheDocument());
+  });
+
+  it('stops on a receipted room and moves without correcting only when the cashier says so', async () => {
+    const user = userEvent.setup();
+    const bodies: Record<string, unknown>[] = [];
+    mockMovePage((body) => {
+      bodies.push(body);
+      if (body.moveWithoutSplit) return jsonResponse(200, { roomChargeNotices: [{ unitCode: 'R02', message: 'Not charged — add a discount.' }] });
+      return jsonResponse(409, { error: { code: 'ROOM_MOVE_RECEIPTED', message: 'R01 is already receipted for 3 nights.' } });
+    });
+    await startMove(user);
+    expect(await screen.findByText('R01 is already receipted for 3 nights.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Confirm move' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Move without correcting the charge' }));
+    expect(await screen.findByText(/add a discount/)).toBeInTheDocument();
+    expect(bodies[1]).not.toHaveProperty('confirmSplit');
+  });
+
+  it('offers "Use plan price" only while a manual price is in force', async () => {
+    const user = userEvent.setup();
+    const released = mockMovePage(() => jsonResponse(500, {}));
+    await user.click((await screen.findAllByRole('button', { name: 'Use plan price' }))[0]!);
+    await waitFor(() => expect(released).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Use plan price' })).not.toBeInTheDocument());
+    expect(screen.queryByText(/Overridden/)).not.toBeInTheDocument();
+  });
+
   // Spec.md §13 decision 53: a legacy booking with no stored plan yet
   // shows the suggestion as a hint only — never silently applied.
   it('shows the suggestion as a hint, never auto-applied, when the booking has no stored plan yet', async () => {

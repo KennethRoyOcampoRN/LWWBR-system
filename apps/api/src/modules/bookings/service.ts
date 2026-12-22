@@ -20,7 +20,7 @@ import { applyAutomaticUnitStatusChange } from '../units/service.js';
 // Spec.md §13 decision 18 (2026-11-06): checkout's own warn-but-allow
 // balance check reads the same whole-account truth the printed receipt
 // does — one computation, not two independently-maintained ones.
-import { getFolioOutstandingBalance, postFolioCharge, type RoomChargeNotice } from '../billing/service.js';
+import { describeRoomMove, getFolioOutstandingBalance, planRoomMove, postFolioCharge, type RoomChargeNotice } from '../billing/service.js';
 import { requirePlanCoversRooms } from '../rateplans/service.js';
 import type {
   AddUnitToBookingInput,
@@ -947,13 +947,13 @@ export async function moveBookingUnit(bookingId: string, input: MoveBookingUnitI
   const now = new Date();
   const activeAssignment = await prisma.bookingUnit.findFirst({
     where: { bookingId, unitId: input.fromUnitId, deletedAt: null, ...ACTIVE_BOOKING_UNIT_WHERE },
-    include: { unit: true },
+    include: { unit: { include: { unitType: true } } },
   });
   if (!activeAssignment) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'This booking has no current, open assignment for that unit.');
   }
 
-  const toUnit = await prisma.unit.findFirst({ where: { id: input.toUnitId, deletedAt: null } });
+  const toUnit = await prisma.unit.findFirst({ where: { id: input.toUnitId, deletedAt: null }, include: { unitType: true } });
   if (!toUnit) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'The destination unit could not be found.');
   }
@@ -968,18 +968,26 @@ export async function moveBookingUnit(bookingId: string, input: MoveBookingUnitI
     });
   }
 
-  await prisma.bookingUnit.update({ where: { id: activeAssignment.id }, data: { releasedAt: now, occupiedTo: now } });
-  // Bug found in review, 2026-12-21: this used to create the new
-  // assignment with no pax at all, silently dropping the guest count —
-  // a 4-guest booking moved to another room lost the headcount, and the
-  // extra-person line that should follow the guests never got billed.
-  // Decision 38's "never block, never silent" doesn't catch this: from
-  // priceRoomCharge's point of view there's no over-capacity guest
-  // count to warn about any more, just an unremarkable empty pax field.
-  // Carrying it across is what keeps a room move from being a quiet way
-  // to lose extra-person revenue.
-  await prisma.bookingUnit.create({
-    data: { bookingId, unitId: input.toUnitId, occupiedFrom: now, pax: activeAssignment.pax },
+  const move = await planRoomMove({
+    booking,
+    from: activeAssignment,
+    toUnit,
+    now,
+    unchargedType: input.chargeType,
+    withoutSplit: input.moveWithoutSplit,
+  });
+  if (move.proposal && !input.confirmSplit) {
+    throw new ApiError(409, 'ROOM_MOVE_SPLIT', `${describeRoomMove(move.proposal)} Confirm to move this guest.`, move.proposal);
+  }
+
+  // The move and its charges succeed or fail together: a moved guest with
+  // an uncorrected charge is the double billing this exists to stop.
+  await prisma.$transaction(async (tx) => {
+    await tx.bookingUnit.update({ where: { id: activeAssignment.id }, data: { releasedAt: now, occupiedTo: now } });
+    const created = await tx.bookingUnit.create({
+      data: { bookingId, unitId: toUnit.id, occupiedFrom: move.occupiedFrom, occupiedTo: move.occupiedTo, pax: activeAssignment.pax },
+    });
+    await move.applyCharges(tx, created.id, { id: actor.id });
   });
 
   await applyAutomaticUnitStatusChange(activeAssignment.unit.id, 'VACANT_DIRTY', actor);
@@ -998,7 +1006,7 @@ export async function moveBookingUnit(bookingId: string, input: MoveBookingUnitI
     console.error('Realtime broadcast for booking.status.changed (room move) failed:', error);
   }
 
-  return { bookingId, fromUnitId: input.fromUnitId, toUnitId: input.toUnitId };
+  return { bookingId, fromUnitId: input.fromUnitId, toUnitId: input.toUnitId, roomChargeNotices: move.notices };
 }
 
 // The stay an added room is held (and billed) for. It leaves with the

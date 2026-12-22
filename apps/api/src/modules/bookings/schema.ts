@@ -125,6 +125,13 @@ export type SearchBookingsQuery = z.infer<typeof searchBookingsQuerySchema>;
 export const moveBookingUnitSchema = z.object({
   fromUnitId: z.string().min(1),
   toUnitId: z.string().min(1),
+  // The cashier's Overnight/Day tour choice for a room not charged yet.
+  chargeType: z.enum(CHARGE_TYPE_KEYS).optional().default('OVERNIGHT'),
+  // Set only after the cashier has seen ROOM_MOVE_SPLIT's numbers.
+  confirmSplit: z.boolean().optional().default(false),
+  // Set only after ROOM_MOVE_RECEIPTED: move the guest, leave every
+  // charge as it is.
+  moveWithoutSplit: z.boolean().optional().default(false),
 });
 export type MoveBookingUnitInput = z.infer<typeof moveBookingUnitSchema>;
 

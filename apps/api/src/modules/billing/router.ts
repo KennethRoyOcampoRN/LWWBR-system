@@ -34,6 +34,7 @@ import {
   previewRoomCharge,
   submitPayment,
   switchBookingRatePlan,
+  useRatePlanPrice,
   voidReceipt,
 } from './service.js';
 
@@ -156,6 +157,15 @@ billingRouter.post(
   asyncHandler(async (req, res) => {
     const body = overrideFolioChargeSchema.parse(req.body);
     const folioCharge = await overrideFolioCharge(req.params.id as string, body, { id: req.authUser!.id });
+    res.status(200).json({ folioCharge });
+  }),
+);
+
+billingRouter.post(
+  '/folio-charges/:id/use-plan-price',
+  requirePermission('folio:charge'),
+  asyncHandler(async (req, res) => {
+    const folioCharge = await useRatePlanPrice(req.params.id as string, { id: req.authUser!.id });
     res.status(200).json({ folioCharge });
   }),
 );

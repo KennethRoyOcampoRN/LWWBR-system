@@ -26,6 +26,7 @@ process.env.STORAGE_ADAPTER = 'supabase';
 process.env.GEOFENCE_CHECK_ENABLED = 'true';
 process.env.SERVE_WEB_DIST = 'false';
 process.env.JWT_SECRET = 'test-jwt-secret-at-least-32-characters-long-ok';
+process.env.JOB_SECRET = 'test-job-secret';
 
 // DATABASE_URL/DIRECT_URL are the one deliberate exception, per the
 // client's own correction: "that's where it has always lived on the

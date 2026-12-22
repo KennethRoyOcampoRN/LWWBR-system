@@ -203,6 +203,7 @@ interface FolioChargeOverrideRow {
   newUnitPrice: number;
   newAmount: number;
   reason: string;
+  releasedToPlan: boolean;
   overriddenAt: string;
 }
 
@@ -251,6 +252,26 @@ function findPostedRoomCharge(folioCharges: FolioChargeRow[], bookingUnitId: str
   return folioCharges.find(
     (c) => c.source === 'ROOM' && c.sourceId === bookingUnitId && c.status !== 'VOIDED' && c.parentChargeId == null,
   );
+}
+
+// Overridden now, not ever: the newest row may be the one that returned
+// the charge to its plan.
+function isManuallyPriced(charge: FolioChargeRow): boolean {
+  const latest = charge.overrides?.at(-1);
+  return latest !== undefined && !latest.releasedToPlan;
+}
+
+interface RoomMoveProposal {
+  from: { unitCode: string; oldNights: number | null; newNights: number; oldAmount: number; newAmount: number };
+  to: { unitCode: string; nights: number | null; amount: number | null };
+  isDayTour: boolean;
+  oldTotal: number;
+  newTotal: number;
+  notes: string[];
+}
+
+function nightCount(n: number): string {
+  return `${n} night${n === 1 ? '' : 's'}`;
 }
 
 interface UnsettledFnbCharge {
@@ -311,6 +332,36 @@ const EMPTY_PAYMENT_FORM = { amount: '', method: 'CASH' as PaymentMethodKey, kin
 
 function formatPeso(amount: number): string {
   return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function RoomMoveSummary({ proposal: { from, to, isDayTour, oldTotal, newTotal, notes } }: { proposal: RoomMoveProposal }) {
+  return (
+    <>
+      <p className="font-medium">This move changes the bill</p>
+      <ul className="flex flex-col gap-1">
+        <li>
+          <span className="font-medium">{from.unitCode}:</span>{' '}
+          {isDayTour
+            ? `day tour charge removed, ${formatPeso(from.oldAmount)} → ${formatPeso(from.newAmount)}`
+            : from.oldNights === null
+              ? `${nightCount(from.newNights)}, ${formatPeso(from.newAmount)} (not charged until now)`
+              : `${nightCount(from.oldNights)} → ${nightCount(from.newNights)}, ${formatPeso(from.oldAmount)} → ${formatPeso(from.newAmount)}`}
+        </li>
+        <li>
+          <span className="font-medium">{to.unitCode}:</span>{' '}
+          {to.amount === null ? 'not charged yet' : `${to.nights === null ? 'day tour' : nightCount(to.nights)}, ${formatPeso(to.amount)}`}
+        </li>
+        <li className="font-medium">
+          Room total: {formatPeso(oldTotal)} → {formatPeso(newTotal)}
+        </li>
+      </ul>
+      {notes.map((note) => (
+        <p key={note} className="text-xs text-ink-secondary">
+          {note}
+        </p>
+      ))}
+    </>
+  );
 }
 
 // Re-plan, spec.md §13 decision 16, Stage C (2026-11-05): rebuilt around
@@ -389,6 +440,11 @@ export function BillingPage() {
   const [showReasonFor, setShowReasonFor] = useState<'CANCELLED' | 'NO_SHOW' | null>(null);
   const [movingFromUnitId, setMovingFromUnitId] = useState<string | null>(null);
   const [moveToUnitId, setMoveToUnitId] = useState('');
+  // The server's answer to a move it won't make unasked: the split it
+  // proposes, or a receipt that stops it splitting at all.
+  const [pendingMove, setPendingMove] = useState<
+    { kind: 'split'; proposal: RoomMoveProposal } | { kind: 'receipted'; message: string } | null
+  >(null);
   const [addUnitId, setAddUnitId] = useState('');
   const [addUnitPax, setAddUnitPax] = useState('');
   const [addUnitChargeType, setAddUnitChargeType] = useState<ChargeTypeKey | null>(null);
@@ -919,16 +975,39 @@ export function BillingPage() {
     }
   }
 
-  async function handleMoveUnit(fromUnitId: string) {
+  function closeMove() {
+    setMovingFromUnitId(null);
+    setMoveToUnitId('');
+    setPendingMove(null);
+  }
+
+  async function handleMoveUnit(bu: BookingUnitRow, answer: { confirmSplit?: true; moveWithoutSplit?: true } = {}) {
     if (!bookingId || !moveToUnitId) return;
     setRoomActionBusy(true);
     setRoomActionError(null);
     try {
-      await api.post(`/bookings/${bookingId}/move-unit`, { fromUnitId, toUnitId: moveToUnitId });
-      setMovingFromUnitId(null);
-      setMoveToUnitId('');
+      const { roomChargeNotices: notices } = await api.post<{ roomChargeNotices: RoomChargeNotice[] }>(`/bookings/${bookingId}/move-unit`, {
+        fromUnitId: bu.unitId,
+        toUnitId: moveToUnitId,
+        chargeType: roomChargeTypes[bu.id],
+        ...answer,
+      });
+      closeMove();
+      setRoomChargeNotices(notices);
       refetchBooking();
+      refetchFolio();
+      refetchReadyUnits();
+      refetchRatePlanOptions();
+      void runPreview();
     } catch (err) {
+      if (err instanceof ApiRequestError && err.code === 'ROOM_MOVE_SPLIT') {
+        setPendingMove({ kind: 'split', proposal: err.details as RoomMoveProposal });
+        return;
+      }
+      if (err instanceof ApiRequestError && err.code === 'ROOM_MOVE_RECEIPTED') {
+        setPendingMove({ kind: 'receipted', message: err.message });
+        return;
+      }
       setRoomActionError(err instanceof ApiRequestError ? err.message : 'Could not move this room.');
     } finally {
       setRoomActionBusy(false);
@@ -1024,6 +1103,18 @@ export function BillingPage() {
       setOverrideError(err instanceof ApiRequestError ? err.message : 'Could not override this charge.');
     } finally {
       setOverriding(false);
+    }
+  }
+
+  async function handleUsePlanPrice(chargeId: string) {
+    if (!window.confirm("Remove the manual price and charge the rate plan's price instead?")) return;
+    setChargeError(null);
+    try {
+      await api.post(`/folio-charges/${chargeId}/use-plan-price`);
+      refetchFolio();
+      void runPreview();
+    } catch (err) {
+      setChargeError(err instanceof ApiRequestError ? err.message : 'Could not go back to the plan price.');
     }
   }
 
@@ -1126,6 +1217,11 @@ export function BillingPage() {
         <Button type="button" variant="secondary" onClick={() => startOverride(l)}>
           Override amount
         </Button>
+        {l.source === 'ROOM' && isManuallyPriced(l) && (
+          <Button type="button" variant="secondary" onClick={() => void handleUsePlanPrice(l.id)}>
+            Use plan price
+          </Button>
+        )}
         <Button type="button" variant="secondary" onClick={() => void handleDeleteCharge(l.id)}>
           Delete
         </Button>
@@ -1141,9 +1237,9 @@ export function BillingPage() {
         <>
           {l.description}
           {/* Spec.md §13 decision 17: the earliest override row's
-              previousAmount is "original" — a line with no override
-              rows was never touched, so no badge renders. */}
-          {(l.overrides ?? []).length > 0 && (
+              previousAmount is "original". No badge once the charge is
+              back at its plan's price. */}
+          {isManuallyPriced(l) && (
             <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
               Overridden (was {formatPeso(l.overrides[0]!.previousAmount)})
             </span>
@@ -2097,7 +2193,11 @@ export function BillingPage() {
                             <Button
                               type="button"
                               variant="secondary"
-                              onClick={() => setMovingFromUnitId(movingFromUnitId === bu.id ? null : bu.id)}
+                              onClick={() => {
+                                const opening = movingFromUnitId !== bu.id;
+                                closeMove();
+                                if (opening) setMovingFromUnitId(bu.id);
+                              }}
                             >
                               Move
                             </Button>
@@ -2106,7 +2206,10 @@ export function BillingPage() {
                         {movingFromUnitId === bu.id && (
                           <div className="flex flex-wrap items-end gap-3">
                             <Field label="Move to (Ready only)">
-                              <select className={INPUT_CLASSES} value={moveToUnitId} onChange={(e) => setMoveToUnitId(e.target.value)}>
+                              <select className={INPUT_CLASSES} value={moveToUnitId} onChange={(e) => {
+                                setMoveToUnitId(e.target.value);
+                                setPendingMove(null);
+                              }}>
                                 <option value="">Select…</option>
                                 {readyUnits.map((u) => (
                                   <option key={u.id} value={u.id}>
@@ -2125,9 +2228,33 @@ export function BillingPage() {
                                 </p>
                               )}
                             </Field>
-                            <Button type="button" onClick={() => void handleMoveUnit(bu.unitId)} disabled={roomActionBusy || !moveToUnitId}>
-                              Confirm move
-                            </Button>
+                            {!pendingMove && (
+                              <Button type="button" onClick={() => void handleMoveUnit(bu)} disabled={roomActionBusy || !moveToUnitId}>
+                                Move guest
+                              </Button>
+                            )}
+                            {pendingMove && (
+                              <div role="alert" className="flex w-full flex-col gap-2 rounded-lg border border-warning-300 bg-warning-50 p-3 text-sm text-ink">
+                                {pendingMove.kind === 'split' ? (
+                                  <RoomMoveSummary proposal={pendingMove.proposal} />
+                                ) : (
+                                  <p>{pendingMove.message}</p>
+                                )}
+                                <div className="flex flex-wrap gap-2">
+                                  <Button
+                                    type="button"
+                                    variant={pendingMove.kind === 'split' ? 'primary' : 'secondary'}
+                                    disabled={roomActionBusy}
+                                    onClick={() => void handleMoveUnit(bu, pendingMove.kind === 'split' ? { confirmSplit: true } : { moveWithoutSplit: true })}
+                                  >
+                                    {pendingMove.kind === 'split' ? 'Confirm move' : 'Move without correcting the charge'}
+                                  </Button>
+                                  <Button type="button" variant="secondary" onClick={closeMove}>
+                                    Cancel
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
                           </div>
                         )}
                       </li>
