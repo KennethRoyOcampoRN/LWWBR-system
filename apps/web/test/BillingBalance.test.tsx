@@ -111,7 +111,7 @@ describe('BillingPage — balance after an action', () => {
     const { ui } = await open((n) => reply(200, n === 1 ? charged : { ...charged, pendingPaymentsTotal: 2000 }));
     await record(ui, '2000', 'GCASH');
 
-    expect(await screen.findByText(/₱2,000.00 more is recorded but not counted/)).toBeInTheDocument();
+    expect(await screen.findByText(/₱2,000.00 more was paid but isn't counted yet/)).toBeInTheDocument();
     expect(within(takePayment()).getByRole('status')).toHaveTextContent('once a manager verifies it');
   });
 
@@ -181,5 +181,22 @@ describe('BillingPage — balance after an action', () => {
     expect(within(takePayment()).getByRole('status')).toHaveTextContent('₱800.00 Cash refund recorded.');
     await ui.click(screen.getByRole('button', { name: 'Payment history' }));
     expect((await screen.findAllByText('-₱800.00')).length).toBeGreaterThan(0);
+  });
+
+  it('says an unverified refund is already counted, on its own line apart from verified ones', async () => {
+    const { ui } = await open(
+      (n) => reply(200, n === 1 ? { ...inCredit, refundsTotal: 300 } : { ...inCredit, refundsTotal: 300, pendingRefundsTotal: 1000, outstandingBalance: -700, amountDue: -700 }),
+      () => reply(200, { payments: [{ id: 'p1', amount: 1000, method: 'BANK', kind: 'REFUND', status: 'PENDING', submittedAt: '2026-12-22T01:00:00Z', submittedBy: { fullName: 'C' } }] }),
+    );
+    await ui.selectOptions(within(takePayment()).getByLabelText('Kind'), 'REFUND');
+    await ui.selectOptions(within(takePayment()).getByLabelText('Method'), 'BANK');
+    await ui.type(within(takePayment()).getByLabelText('Amount'), '1000');
+    await ui.click(screen.getByRole('button', { name: 'Record refund' }));
+
+    expect((await screen.findByText('Plus refunds given, awaiting verification')).parentElement).toHaveTextContent('₱1,000.00');
+    expect(screen.getByText('Plus refunds given').parentElement).toHaveTextContent('₱300.00');
+    expect(within(takePayment()).getByRole('status')).toHaveTextContent("come off the guest's balance now");
+    await ui.click(screen.getByRole('button', { name: 'Payment history' }));
+    expect((await screen.findAllByText('Already counted — awaiting verification')).length).toBeGreaterThan(0);
   });
 });

@@ -61,6 +61,16 @@ describe('Account balance (decision 59)', () => {
     expect(body.issueBlocker.message).toContain('₱500.00 more than the ₱1,000.00 of charges');
   });
 
+  // Failed on a real database from decision 26 until decision 61.
+  it('issues a receipt that carries a payment and a discount', async () => {
+    await pay(500);
+    charge('c1', 1500);
+    const res = await call('/receipts', { preparedByName: 'yssa', deductions: discount(200) });
+    expect(res.status).toBe(201);
+    expect(res.body.receipt).toMatchObject({ grandTotal: 1500, totalAmountDue: 800 });
+    expect(db.rows('receiptDeduction').map((d) => [d.type, Number(d.amount)])).toEqual([['DISCOUNT_PROMO', 200], ['DOWNPAYMENT', 500]]);
+  });
+
   it.each([
     ['no charges', [], 'NO_CHARGES'],
     ['a discount and no charges', discount(100), 'NO_CHARGES'],
@@ -97,17 +107,34 @@ describe('Refunds (decision 60)', () => {
     expect(body).toMatchObject({ outstandingBalance: 3500, totalAmountDue: 3500 });
   });
 
-  it('waits for a manager on a non-cash refund, but holds that credit against a second one', async () => {
-    await pay(2000);
-    await refund(2000, 'GCASH');
-    expect(await preview()).toMatchObject({ refundsTotal: 0, pendingRefundsTotal: 2000, pendingPaymentsTotal: 0, outstandingBalance: -2000 });
-
-    const again = await refund(2000);
-    expect(again.status).toBe(409);
-    expect(again.body.error.message).toContain('awaiting verification');
+  // Decision 61: the opposite of a payment, on purpose.
+  it('counts a non-cash refund as soon as it is recorded, and verifying it changes nothing but the label', async () => {
+    await pay(2500);
+    await refund(1000, 'BANK');
+    expect(await preview()).toMatchObject({ refundsTotal: 0, pendingRefundsTotal: 1000, pendingPaymentsTotal: 0, outstandingBalance: -1500 });
 
     db.rows('payment')[1]!.status = 'VERIFIED';
-    expect(await preview()).toMatchObject({ refundsTotal: 2000, pendingRefundsTotal: 0, outstandingBalance: 0 });
+    expect(await preview()).toMatchObject({ refundsTotal: 1000, pendingRefundsTotal: 0, outstandingBalance: -1500 });
+  });
+
+  it('never lets an issued receipt use money in a refund still awaiting verification', async () => {
+    await pay(2500);
+    await refund(1000, 'BANK');
+    charge('c1', 2500);
+    expect(await preview()).toMatchObject({ totalAmountDue: 1000, outstandingBalance: 1000, availableCredit: [{ amount: 1500 }] });
+
+    expect((await call('/receipts', { preparedByName: 'yssa' })).status).toBe(201);
+    expect(db.rows('folioSettlement').map((s) => Number(s.amount))).toEqual([1500]);
+  });
+
+  it('counts an unverified refund once, not twice, when warning about another', async () => {
+    await pay(2000);
+    await refund(1500, 'GCASH');
+    const again = await refund(800);
+    expect(again.status).toBe(409);
+    expect(again.body.error.message).toBe(
+      'The guest has ₱500.00 in credit (after ₱1,500.00 of refunds awaiting verification). Refunding ₱800.00 would leave them owing ₱300.00.',
+    );
   });
 
   it('asks before refunding more than the credit, with the numbers, and records it only once confirmed', async () => {
@@ -125,10 +152,10 @@ describe('Refunds (decision 60)', () => {
     expect(await preview()).toMatchObject({ outstandingBalance: 300 });
   });
 
-  it('ignores a rejected refund', async () => {
+  it('gives the credit back when a refund is rejected, for the balance and for receipts', async () => {
     await pay(2000);
     await refund(500, 'GCASH');
     db.rows('payment')[1]!.status = 'REJECTED';
-    expect(await preview()).toMatchObject({ refundsTotal: 0, pendingRefundsTotal: 0, outstandingBalance: -2000 });
+    expect(await preview()).toMatchObject({ refundsTotal: 0, pendingRefundsTotal: 0, outstandingBalance: -2000, availableCredit: [{ amount: 2000 }] });
   });
 });

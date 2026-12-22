@@ -701,11 +701,9 @@ export async function submitPayment(bookingId: string, input: SubmitPaymentInput
 
 // Refunding more than the guest has in credit leaves them owing, which is
 // sometimes meant (the charge is removed next) and sometimes a typing
-// slip, so it needs a confirmation with the numbers. Refunds still waiting
-// for a manager count here, or the same credit could be handed back twice.
+// slip, so it needs a confirmation with the numbers.
 async function assertRefundWithinCredit(booking: { id: string; referenceNo: string }, amount: number) {
-  const { outstandingBalance, pendingRefundsTotal } = await computeFolioBalance(await gatherBookingIdsForBilling(booking));
-  const owingBefore = roundMoney(outstandingBalance + pendingRefundsTotal);
+  const { outstandingBalance: owingBefore, pendingRefundsTotal } = await computeFolioBalance(await gatherBookingIdsForBilling(booking));
   const owingAfter = roundMoney(owingBefore + amount);
   if (owingAfter <= 0) return;
   const pending = pendingRefundsTotal > 0 ? ` (after ${peso(pendingRefundsTotal)} of refunds awaiting verification)` : '';
@@ -889,9 +887,21 @@ function computeReceiptTotals(lines: ComputedReceiptLine[], deductions: Computed
 // submitted a non-cash payment can't self-verify it). A REJECTED
 // payment never counts, cash or not — rejecting one is how a mistaken
 // cash entry gets corrected.
-function isPaymentEffective(payment: { method: string; status: string }): boolean {
+//
+// Decision 61: refunds differ ON PURPOSE. Do not "align" them with
+// payments. Each direction takes the reading that can't lose the resort
+// money: a payment isn't counted until it is known to have arrived, a
+// refund is counted from the moment it is recorded because the money has
+// already left. Waiting for verification would leave the guest a credit
+// they no longer have, and a receipt could be paid with it. Rejecting a
+// refund is what releases the money back.
+function isPaymentEffective(payment: { method: string; status: string; kind: string }): boolean {
   if (payment.status === 'REJECTED') return false;
-  return payment.method === 'CASH' || payment.status === 'VERIFIED';
+  return isRefund(payment) || !awaitsVerification(payment);
+}
+
+function awaitsVerification(payment: { method: string; status: string }): boolean {
+  return payment.method !== 'CASH' && payment.status === 'PENDING';
 }
 
 // Payment.amount is always positive; kind says which way the money went.
@@ -1048,10 +1058,12 @@ interface FolioBalanceBreakdown {
   chargesTotal: number;
   // Money in. Refunds are separate, never netted off here.
   paymentsTotal: number;
-  refundsTotal: number;
-  // Recorded but not counted yet: non-cash waits for a manager to verify
-  // it (decision 18), in either direction.
+  // Awaiting a manager's verification, and NOT counted (decision 18).
   pendingPaymentsTotal: number;
+  // Cash or verified.
+  refundsTotal: number;
+  // Awaiting verification, but already counted (decision 61). Not part of
+  // refundsTotal.
   pendingRefundsTotal: number;
   // Charges minus payments plus refunds, never clamped. Negative means the guest has
   // paid ahead and the resort is holding their money.
@@ -1062,7 +1074,7 @@ interface FolioBalanceBreakdown {
 // FolioSettlement has attributed any payment to any particular receipt
 // — every POSTED FolioCharge across the whole referenceNo group, minus
 // every effective Payment under the CASH-is-immediate/others-need-
-// VERIFIED split, plus every effective refund. Used both for the printed receipt's own
+// VERIFIED split, plus every refund not rejected (decision 61). Used both for the printed receipt's own
 // outstandingBalance snapshot and for checkOutUnits's pre-mutation
 // balance warning (bookings/service.ts).
 async function computeFolioBalance(bookingIds: string[]): Promise<FolioBalanceBreakdown> {
@@ -1071,17 +1083,19 @@ async function computeFolioBalance(bookingIds: string[]): Promise<FolioBalanceBr
     prisma.payment.findMany({ where: { bookingId: { in: bookingIds }, deletedAt: null, status: { not: 'REJECTED' } } }),
   ]);
   const chargesTotal = sumMoney(charges.map((c) => roundMoney(c.qty * Number(c.unitPrice))));
-  const total = (refund: boolean, effective: boolean) =>
-    sumMoney(payments.filter((p) => isRefund(p) === refund && isPaymentEffective(p) === effective).map((p) => Number(p.amount)));
-  const paymentsTotal = total(false, true);
-  const refundsTotal = total(true, true);
+  const total = (rows: typeof payments) => sumMoney(rows.map((p) => Number(p.amount)));
+  const received = payments.filter((p) => !isRefund(p));
+  const refunds = payments.filter((p) => isRefund(p) && isPaymentEffective(p));
+  const paymentsTotal = total(received.filter((p) => isPaymentEffective(p)));
+  const refundsTotal = total(refunds.filter((p) => !awaitsVerification(p)));
+  const pendingRefundsTotal = total(refunds.filter((p) => awaitsVerification(p)));
   return {
     chargesTotal,
     paymentsTotal,
     refundsTotal,
-    pendingPaymentsTotal: total(false, false),
-    pendingRefundsTotal: total(true, false),
-    outstandingBalance: roundMoney(chargesTotal - paymentsTotal + refundsTotal),
+    pendingPaymentsTotal: total(received.filter((p) => !isPaymentEffective(p))),
+    pendingRefundsTotal,
+    outstandingBalance: roundMoney(chargesTotal - paymentsTotal + refundsTotal + pendingRefundsTotal),
   };
 }
 
@@ -1439,7 +1453,11 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
             issuedAt: new Date(),
             preparedByName: input.preparedByName,
             lines: { create: totals.lines },
-            deductions: { create: totals.deductions },
+            // Named one by one: a computed deduction also carries
+            // paymentSubmittedAt, which is for display and has no column.
+            deductions: {
+              create: totals.deductions.map(({ type, label, amount, sourcePaymentId }) => ({ type, label, amount, sourcePaymentId })),
+            },
           },
           include: RECEIPT_INCLUDE,
         });

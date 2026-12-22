@@ -106,7 +106,7 @@ export function PendingPaymentsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Payment Verification"
-        description="GCash, bank transfer, card and other non-cash payments awaiting verification before they count toward a booking's balance."
+        description="GCash, bank transfer, card and other non-cash payments awaiting verification before they count toward a booking's balance. Refunds already count, because the money has left; rejecting one gives the credit back."
       />
       {actionError && (
         <p role="alert" className="text-sm font-medium text-danger-600">

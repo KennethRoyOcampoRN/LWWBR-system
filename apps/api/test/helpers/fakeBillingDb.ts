@@ -18,6 +18,14 @@ function knownError(code: string) {
   return new Prisma.PrismaClientKnownRequestError(code, { code, clientVersion: 'test' });
 }
 
+// A real database refuses a column it doesn't have; so must this, or a test
+// passes on a write that fails in production (decision 61).
+const COLUMNS = new Map(Prisma.dmmf.datamodel.models.map((m) => [m.name.charAt(0).toLowerCase() + m.name.slice(1), new Set(m.fields.map((f) => f.name))]));
+function assertColumns(model: string, data: Row) {
+  const unknown = Object.keys(data).filter((key) => !COLUMNS.get(model)?.has(key));
+  if (unknown.length > 0) throw new Error(`fakeBillingDb: ${model} has no column ${unknown.join(', ')}`);
+}
+
 export function createFakeBillingDb() {
   let tables: Record<string, Row[]> = {};
   let nextId = 1;
@@ -39,9 +47,13 @@ export function createFakeBillingDb() {
     roomNight: { ratePlan: (r) => table('ratePlan').find((p) => p.id === r.ratePlanId) ?? null },
     ratePlan: { rates: (r) => table('ratePlanRate').filter((x) => x.ratePlanId === r.id) },
     payment: { settlements: (r) => table('folioSettlement').filter((x) => x.paymentId === r.id) },
+    receipt: {
+      lines: (r) => table('receiptLine').filter((x) => x.receiptId === r.id),
+      deductions: (r) => table('receiptDeduction').filter((x) => x.receiptId === r.id),
+    },
     receiptLine: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
   };
-  const targets: Record<string, string> = { unit: 'unit', booking: 'booking', nights: 'roomNight', units: 'bookingUnit', unitType: 'unitType', ratePlan: 'ratePlan', overrides: 'folioChargeOverride', rates: 'ratePlanRate', receipt: 'receipt', settlements: 'folioSettlement' };
+  const targets: Record<string, string> = { unit: 'unit', booking: 'booking', nights: 'roomNight', units: 'bookingUnit', unitType: 'unitType', ratePlan: 'ratePlan', overrides: 'folioChargeOverride', rates: 'ratePlanRate', receipt: 'receipt', settlements: 'folioSettlement', lines: 'receiptLine', deductions: 'receiptDeduction' };
 
   function matches(model: string, row: Row, where: Where): boolean {
     return Object.entries(where ?? {}).every(([key, want]) => {
@@ -95,21 +107,33 @@ export function createFakeBillingDb() {
       findFirst: async (args?: Row) => find(args)[0] ?? null,
       findUnique: async (args?: Row) => find(args)[0] ?? null,
       findUniqueOrThrow: async (args: Row) => expand(model, one(args), args),
-      create: async ({ data }: Row) => {
+      create: async ({ data, include }: Row) => {
+        assertColumns(model, data);
         if (model === 'roomNight' && table(model).some((r) => r.bookingUnitId === data.bookingUnitId && r.date === data.date)) throw knownError('P2002');
         const defaults: Row = model === 'payment' ? { status: 'PENDING', submittedAt: new Date() } : model === 'folioCharge' ? { status: 'POSTED', chargeType: 'OVERNIGHT', parentChargeId: null } : {};
-        const { units, ...plain } = data;
+        const { units, lines, deductions, ...plain } = data;
         const row: Row = { id: `${model}_${nextId++}`, deletedAt: null, releasedAt: null, createdAt: new Date(Date.now() + nextId), ...defaults, ...plain };
         table(model).push(row);
         if (units) for (const u of units.create) await delegate('bookingUnit').create({ data: { bookingId: row.id, ...u } });
-        return expand(model, row, { include: units ? { units: true } : {} });
+        for (const line of lines?.create ?? []) await delegate('receiptLine').create({ data: { receiptId: row.id, ...line } });
+        for (const d of deductions?.create ?? []) await delegate('receiptDeduction').create({ data: { receiptId: row.id, ...d } });
+        return expand(model, row, { include: include ?? (units ? { units: true } : {}) });
+      },
+      // Only the sequence counter upserts: create it, or add one.
+      upsert: async (args: Row) => {
+        const row = table(model).find((r) => matches(model, r, args.where));
+        if (!row) return delegate(model).create({ data: args.create });
+        for (const [key, value] of Object.entries(args.update as Row)) row[key] = value?.increment ? row[key] + value.increment : value;
+        return { ...row };
       },
       update: async (args: Row) => {
+        assertColumns(model, args.data);
         const row = one(args);
         Object.assign(row, args.data);
         return { ...row };
       },
       updateMany: async (args: Row) => {
+        assertColumns(model, args.data);
         const rows = table(model).filter((r) => matches(model, r, args.where));
         for (const row of rows) Object.assign(row, args.data);
         return { count: rows.length };

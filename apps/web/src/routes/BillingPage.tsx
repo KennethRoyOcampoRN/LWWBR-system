@@ -126,6 +126,8 @@ interface PreviewResponse {
   // Recorded, but waiting for a manager to verify before it counts.
   pendingPaymentsTotal: number;
   refundsTotal: number;
+  // Unlike pendingPaymentsTotal, already counted in the balance
+  // (decision 61). Not part of refundsTotal.
   pendingRefundsTotal: number;
   amountDue: number;
   // Why this draft can't be issued as a receipt yet.
@@ -1308,12 +1310,14 @@ export function BillingPage() {
       key: 'effect',
       header: 'Balance effect',
       render: (p) =>
-        p.method === 'CASH' ? (
+        p.status === 'REJECTED' ? (
+          <span className="text-danger-600">Rejected — no effect</span>
+        ) : p.method === 'CASH' ? (
           <span className="font-medium text-success-600">Effective immediately (cash)</span>
         ) : p.status === 'VERIFIED' ? (
           <span className="font-medium text-success-600">Effective (verified)</span>
-        ) : p.status === 'REJECTED' ? (
-          <span className="text-danger-600">Rejected — no effect</span>
+        ) : p.kind === 'REFUND' ? (
+          <span className="text-amber-700">Already counted — awaiting verification</span>
         ) : (
           <span className="text-amber-700">Awaiting verification — not yet applied</span>
         ),
@@ -1727,6 +1731,12 @@ export function BillingPage() {
                       <span className="font-mono tabular-nums">{formatPeso(preview.refundsTotal)}</span>
                     </div>
                   )}
+                  {preview.pendingRefundsTotal > 0 && (
+                    <div className="flex justify-between text-warning-600">
+                      <span>Plus refunds given, awaiting verification</span>
+                      <span className="font-mono tabular-nums">{formatPeso(preview.pendingRefundsTotal)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span>Less discounts</span>
                     <span className="font-mono tabular-nums">-{formatPeso(preview.discountsTotal)}</span>
@@ -1737,12 +1747,7 @@ export function BillingPage() {
                   </div>
                   {preview.pendingPaymentsTotal > 0 && (
                     <p className="text-xs font-medium text-warning-600">
-                      {formatPeso(preview.pendingPaymentsTotal)} more is recorded but not counted: it needs a manager to verify it.
-                    </p>
-                  )}
-                  {preview.pendingRefundsTotal > 0 && (
-                    <p className="text-xs font-medium text-warning-600">
-                      A refund of {formatPeso(preview.pendingRefundsTotal)} is recorded but not counted: it needs a manager to verify it.
+                      {formatPeso(preview.pendingPaymentsTotal)} more was paid but isn't counted yet: a manager needs to verify it.
                     </p>
                   )}
                   {preview.unappliedDiscounts > 0 && (
@@ -1771,7 +1776,9 @@ export function BillingPage() {
                     ? `Don't ${recordedPayment.kind === 'REFUND' ? 'pay it out' : 'take it'} again: only the totals failed to refresh.`
                     : recordedPayment.method === 'CASH'
                       ? 'It counts now.'
-                      : 'The totals change once a manager verifies it.'}
+                      : recordedPayment.kind === 'REFUND'
+                        ? "It has come off the guest's balance now. A manager still needs to verify it."
+                        : 'The totals change once a manager verifies it.'}
                 </p>
               )}
               <form
@@ -2512,7 +2519,7 @@ export function BillingPage() {
             {rightPanel === 'paymentHistory' && (
               <Section
                 title="Payment history"
-                description="Cash counts toward the balance immediately; GCash, bank transfer and card wait for a manager to verify them."
+                description="Cash counts toward the balance immediately; GCash, bank transfer and card wait for a manager to verify them. Refunds always count immediately, unless a manager rejects them."
               >
                 {paymentsStale && (
                   <div role="alert" className="flex flex-wrap items-center gap-3 text-sm font-medium text-danger-600">

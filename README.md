@@ -9583,9 +9583,15 @@ A payment recorded with the kind "Refund" was counted as money received.
 It now counts as money given back. Refunding more than the guest's credit
 asks for confirmation and shows what they would owe.
 
+A refund counts as soon as it is recorded, even a GCash, bank or card
+refund no manager has verified yet, because the money has already left
+(decision 61). Payments still wait for verification. Rejecting a refund
+gives the credit back.
+
 **Before deploying, list the refunds already recorded.** Each one raises
-that booking's balance by twice its amount, because it was counted the
-wrong way round. (GCash, bank and card refunds only count once verified.)
+that booking's balance: by twice its amount if it was cash or verified
+(it was counted the wrong way round), or by its amount if it is still
+awaiting verification (it wasn't counted at all).
 
 ```sql
 SELECT b."referenceNo", b."guestName", p.amount, p.method, p.status, p."submittedAt",
@@ -9597,3 +9603,9 @@ ORDER BY p."submittedAt";
 
 Where `onReceipt` is true, an issued receipt used that refund as a
 payment. Void and reissue that receipt.
+
+### Receipts with a payment or discount can be issued again (spec.md §13 decision 62), 2026-12-22
+
+Issuing a receipt that included a recorded payment or a discount failed
+with a server error. Fixed. Nothing was saved by the failed attempts, so
+there is nothing to clean up; issue those receipts now.
