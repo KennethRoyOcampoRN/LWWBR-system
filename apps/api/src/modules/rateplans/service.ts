@@ -1,4 +1,5 @@
 import { TZDate } from '@date-fns/tz';
+import type { ChargeTypeKey } from '@lwwbr/shared';
 import { ApiError } from '../../lib/apiError.js';
 import { prisma } from '../../lib/prisma.js';
 import type { CreateRatePlanInput, SetRatePlanRateInput, UpdateRatePlanInput } from './schema.js';
@@ -328,6 +329,42 @@ export async function findUncoveredRooms(
   return rooms.filter((r) => !covered.has(r.unitTypeId));
 }
 
+// All-or-nothing coverage refusal, shared by booking creation and the
+// plan switch so the two can't disagree about what "covered" means or
+// how a gap is named. dayTourRate is checked separately because it is
+// nullable on an otherwise-covered row.
+export async function requirePlanCoversRooms(
+  plan: { id: string; name: string },
+  rooms: (RatePlanCoverageRoom & { chargeType: ChargeTypeKey })[],
+  refusal: 'Booking refused' | 'Switch refused',
+): Promise<void> {
+  const nameRooms = (gaps: RatePlanCoverageRoom[]) => gaps.map((r) => `${r.unitCode} (${r.unitTypeName})`).join(', ');
+  const uncovered = await findUncoveredRooms(plan.id, rooms);
+  if (uncovered.length > 0) {
+    throw new ApiError(
+      422,
+      'RATE_PLAN_RATE_MISSING',
+      `"${plan.name}" has no rate set for: ${nameRooms(uncovered)}. ${refusal} — set the missing rate(s) first, or choose a different plan.`,
+    );
+  }
+
+  const dayTourRooms = rooms.filter((r) => r.chargeType === 'DAY_TOUR');
+  if (dayTourRooms.length === 0) return;
+  const missing = await prisma.ratePlanRate.findMany({
+    where: { ratePlanId: plan.id, unitTypeId: { in: [...new Set(dayTourRooms.map((r) => r.unitTypeId))] }, dayTourRate: null },
+    select: { unitTypeId: true },
+  });
+  const missingTypeIds = new Set(missing.map((r) => r.unitTypeId));
+  const dayTourGaps = dayTourRooms.filter((r) => missingTypeIds.has(r.unitTypeId));
+  if (dayTourGaps.length > 0) {
+    throw new ApiError(
+      422,
+      'RATE_PLAN_DAYTOUR_RATE_MISSING',
+      `"${plan.name}" has no day-tour rate set for: ${nameRooms(dayTourGaps)}. ${refusal} — set the missing rate(s) first, or choose a different plan.`,
+    );
+  }
+}
+
 export interface RatePlanOption {
   id: string;
   name: string;
@@ -384,7 +421,11 @@ export async function listRatePlanOptionsForNewBooking(
     include: { unitType: true },
   });
   const stayFrom = resolveManilaDate(checkInDate);
-  const stayTo = checkOutDate ? resolveManilaDate(checkOutDate) : new Date(stayFrom.getTime() + 24 * 60 * 60 * 1000);
+  // A same-day (day-tour) stay still needs one day in the window, or no
+  // weekday plan could ever match it.
+  const nextDay = new Date(stayFrom.getTime() + 24 * 60 * 60 * 1000);
+  const typedCheckOut = checkOutDate ? resolveManilaDate(checkOutDate) : nextDay;
+  const stayTo = typedCheckOut > stayFrom ? typedCheckOut : nextDay;
 
   const [activePlans, suggestion] = await Promise.all([
     listActiveRatePlans(),

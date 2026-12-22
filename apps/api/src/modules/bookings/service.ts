@@ -20,7 +20,8 @@ import { applyAutomaticUnitStatusChange } from '../units/service.js';
 // Spec.md §13 decision 18 (2026-11-06): checkout's own warn-but-allow
 // balance check reads the same whole-account truth the printed receipt
 // does — one computation, not two independently-maintained ones.
-import { getFolioOutstandingBalance, postFolioCharge } from '../billing/service.js';
+import { getFolioOutstandingBalance, postFolioCharge, type RoomChargeNotice } from '../billing/service.js';
+import { requirePlanCoversRooms } from '../rateplans/service.js';
 import type {
   AddUnitToBookingInput,
   CheckInBookingInput,
@@ -53,6 +54,11 @@ function resolveManilaDate(dateStr: string): Date {
   return new TZDate(year, month - 1, day, 0, 0, RESORT_TIMEZONE);
 }
 
+function startOfManilaDay(date: Date): Date {
+  const local = new TZDate(date.getTime(), RESORT_TIMEZONE);
+  return new TZDate(local.getFullYear(), local.getMonth(), local.getDate(), 0, 0, RESORT_TIMEZONE);
+}
+
 // department/roles/permissions, added 2026-08-24: applyAutomaticUnitStatusChange
 // needs the caller's full identity (not just id) to auto-create the
 // post-checkout HOUSEKEEPING work order via createWorkOrder, which
@@ -80,21 +86,27 @@ interface BookingActor {
 // a sibling booking already charged under a different plan). The
 // button stays the one path for all of those — this call is the
 // exception getting handled automatically, not a replacement for it.
+//
+// Returns what the cashier needs to know about this room, or null when
+// it was charged in full — never swallowed (decision 38).
 async function tryAutoPostRoomCharge(
   bookingId: string,
-  bookingUnitId: string,
+  room: { bookingUnitId: string; unitCode: string },
   ratePlanId: string,
   chargeType: ChargeTypeKey,
   actor: BookingActor,
-): Promise<void> {
+): Promise<RoomChargeNotice | null> {
   try {
-    await postFolioCharge(
+    const { warning } = await postFolioCharge(
       bookingId,
-      { source: 'ROOM', sourceId: bookingUnitId, ratePlanId, chargeType, confirmRatePlanMismatch: false },
+      { source: 'ROOM', sourceId: room.bookingUnitId, ratePlanId, chargeType, confirmRatePlanMismatch: false },
       { id: actor.id },
     );
+    return warning ? { unitCode: room.unitCode, message: warning } : null;
   } catch (error) {
-    console.error(`Auto-post of room charge failed for booking ${bookingId}/unit ${bookingUnitId} — left uncharged:`, error);
+    console.error(`Auto-post of room charge failed for booking ${bookingId}/unit ${room.bookingUnitId} — left uncharged:`, error);
+    const reason = error instanceof ApiError ? error.message : 'Charge it from Manage rooms.';
+    return { unitCode: room.unitCode, message: `Not charged yet — ${reason}` };
   }
 }
 
@@ -317,9 +329,12 @@ export async function checkInBooking(input: CheckInBookingInput, actor: BookingA
   // schema's own header comment). An OVERNIGHT walk-up room stays
   // uncharged until the cashier supplies one from Manage Rooms — the
   // same exception item 5 itself names.
+  const roomChargeNotices: RoomChargeNotice[] = [];
   if (input.ratePlanId && input.chargeType === 'DAY_TOUR') {
     for (const bu of booking.units) {
-      await tryAutoPostRoomCharge(booking.id, bu.id, input.ratePlanId, input.chargeType, actor);
+      const unitCode = units.find((u) => u.id === bu.unitId)!.code;
+      const notice = await tryAutoPostRoomCharge(booking.id, { bookingUnitId: bu.id, unitCode }, input.ratePlanId, input.chargeType, actor);
+      if (notice) roomChargeNotices.push(notice);
     }
   }
 
@@ -350,7 +365,7 @@ export async function checkInBooking(input: CheckInBookingInput, actor: BookingA
     console.error('Realtime broadcast for booking.checkin failed:', error);
   }
 
-  return getBooking(booking.id);
+  return { booking: await getBooking(booking.id), roomChargeNotices };
 }
 
 // Validates a single candidate unit for either the pre-arrival flow or
@@ -360,7 +375,7 @@ export async function checkInBooking(input: CheckInBookingInput, actor: BookingA
 // which neither new flow collects (both only ever offer a currently-
 // READY unit to begin with — see each caller's own comment for why).
 async function requireAvailableUnitForNewAssignment(unitId: string) {
-  const unit = await prisma.unit.findFirst({ where: { id: unitId, deletedAt: null } });
+  const unit = await prisma.unit.findFirst({ where: { id: unitId, deletedAt: null }, include: { unitType: true } });
   if (!unit) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'The selected unit could not be found.');
   }
@@ -426,12 +441,41 @@ const ACTIVE_BOOKING_UNIT_WHERE = { releasedAt: null } as const;
 // the night count drives room pricing — it writes straight into the
 // new BookingUnit's own occupiedFrom/occupiedTo, the Cashier-tab plan's
 // (§13.4) own fields, finally getting a real writer.
+//
+// Everything is validated before anything is written: one unavailable
+// room, or one room the plan has no rate for, refuses the whole group.
 export async function createPreArrivalBooking(input: CreatePreArrivalBookingInput, actor: BookingActor) {
-  const unit = await requireAvailableUnitForNewAssignment(input.unitId);
+  if (new Set(input.units.map((u) => u.unitId)).size !== input.units.length) {
+    throw new ApiError(422, 'VALIDATION_ERROR', 'The same unit was selected more than once.');
+  }
   const occupiedFrom = resolveManilaDate(input.checkInDate);
   const occupiedTo = resolveManilaDate(input.checkOutDate);
-  if (occupiedTo <= occupiedFrom) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'Check-out date must be after check-in date.');
+  const isSameDay = occupiedTo.getTime() === occupiedFrom.getTime();
+  if (occupiedTo < occupiedFrom || (isSameDay && input.chargeType !== 'DAY_TOUR')) {
+    throw new ApiError(422, 'VALIDATION_ERROR', 'Check-out date must be after check-in date, unless this is a day tour.');
+  }
+
+  const units: Awaited<ReturnType<typeof requireAvailableUnitForNewAssignment>>[] = [];
+  for (const { unitId } of input.units) {
+    units.push(await requireAvailableUnitForNewAssignment(unitId));
+  }
+
+  if (input.ratePlanId) {
+    const plan = await prisma.ratePlan.findFirst({ where: { id: input.ratePlanId, deletedAt: null, isActive: true } });
+    if (!plan) {
+      throw new ApiError(422, 'RATE_PLAN_INACTIVE', 'This rate plan is no longer active — pick a different one.');
+    }
+    await requirePlanCoversRooms(
+      plan,
+      units.map((u) => ({
+        bookingUnitId: u.id,
+        unitCode: u.code,
+        unitTypeId: u.unitTypeId,
+        unitTypeName: u.unitType.name,
+        chargeType: input.chargeType,
+      })),
+      'Booking refused',
+    );
   }
 
   const booking = await prisma.booking.create({
@@ -447,23 +491,25 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
       notes: input.notes,
       createdById: actor.id,
       ratePlanId: input.ratePlanId ?? null,
-      units: { create: [{ unitId: unit.id, occupiedFrom, occupiedTo, pax: input.pax ?? null }] },
+      units: { create: input.units.map((u) => ({ unitId: u.unitId, occupiedFrom, occupiedTo, pax: u.pax ?? null })) },
     },
     include: { units: true },
   });
 
-  await applyAutomaticUnitStatusChange(unit.id, 'OCCUPIED', actor);
+  for (const unit of units) {
+    await applyAutomaticUnitStatusChange(unit.id, 'OCCUPIED', actor);
+  }
 
-  // Spec.md §13 decision 53, item 5: both dates are always known here
-  // (unlike the walk-up form above), so this is the normal case, not
-  // the exception — a pre-arrival room with a plan chosen posts right
-  // away, through the exact same postFolioCharge path the "Charge room
-  // to folio" button uses. A failure here (no rate for this plan/unit
-  // type, a cross-booking plan mismatch) leaves the room uncharged,
-  // exactly where decision 52's uncharged-room notice already catches
-  // it — never a reason to fail the booking itself.
+  // Coverage is already settled above, so what can still leave a room
+  // uncharged here is a sibling booking under the same external ID
+  // charged on a different plan.
+  const roomChargeNotices: RoomChargeNotice[] = [];
   if (input.ratePlanId) {
-    await tryAutoPostRoomCharge(booking.id, booking.units[0]!.id, input.ratePlanId, input.chargeType, actor);
+    for (const bu of booking.units) {
+      const unitCode = units.find((u) => u.id === bu.unitId)!.code;
+      const notice = await tryAutoPostRoomCharge(booking.id, { bookingUnitId: bu.id, unitCode }, input.ratePlanId, input.chargeType, actor);
+      if (notice) roomChargeNotices.push(notice);
+    }
   }
 
   try {
@@ -471,7 +517,7 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
       entityId: booking.id,
       actorId: actor.id,
       at: new Date().toISOString(),
-      summary: `${input.externalBookingId} billed ahead of arrival — ${input.guestName} (${unit.code})`,
+      summary: `${input.externalBookingId} billed ahead of arrival — ${input.guestName} (${units.map((u) => u.code).join(', ')})`,
       fromStatus: null,
       toStatus: 'CONFIRMED',
     });
@@ -479,7 +525,7 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
     console.error('Realtime broadcast for booking.status.changed (pre-arrival) failed:', error);
   }
 
-  return getBooking(booking.id);
+  return { booking: await getBooking(booking.id), roomChargeNotices };
 }
 
 // Resolves a CONFIRMED (pre-arrival) booking one of three ways. All
@@ -955,13 +1001,30 @@ export async function moveBookingUnit(bookingId: string, input: MoveBookingUnitI
   return { bookingId, fromUnitId: input.fromUnitId, toUnitId: input.toUnitId };
 }
 
+// The stay an added room is held (and billed) for. It leaves with the
+// booking, but only starts at the booking's arrival if the guest hasn't
+// arrived: a room added on day 2 of a stay wasn't held on day 1.
+function resolveAddedRoomStay(
+  booking: { status: string; arrivalDate: Date; departureDate: Date | null },
+  chargeType: ChargeTypeKey,
+  now: Date,
+): { occupiedFrom: Date; occupiedTo: Date | null } {
+  if (booking.departureDate) {
+    const today = startOfManilaDay(now);
+    const occupiedFrom = booking.status === 'CHECKED_IN' && today > booking.arrivalDate ? today : booking.arrivalDate;
+    if (occupiedFrom < booking.departureDate || (chargeType === 'DAY_TOUR' && occupiedFrom <= booking.departureDate)) {
+      return { occupiedFrom, occupiedTo: booking.departureDate };
+    }
+  }
+  return { occupiedFrom: now, occupiedTo: null };
+}
+
 // Add-room-to-booking (spec.md §13 decision 16, 2026-11-05) — distinct
 // from moveBookingUnit above: this never closes an existing assignment,
 // it only ever opens a new one. Same unit-availability guard as
 // createPreArrivalBooking (a currently-READY unit only), and the new
-// unit goes OCCUPIED the same way — "if they have several rooms" (the
-// client's own words) is this call, repeated once per extra room, not
-// a units array on the original booking call.
+// unit goes OCCUPIED the same way. For a room that joins the group after
+// the booking was made; rooms known up front go in at creation.
 export async function addUnitToBooking(bookingId: string, input: AddUnitToBookingInput, actor: BookingActor) {
   const booking = await prisma.booking.findFirst({ where: { id: bookingId, deletedAt: null } });
   if (!booking) {
@@ -973,8 +1036,20 @@ export async function addUnitToBooking(bookingId: string, input: AddUnitToBookin
 
   const unit = await requireAvailableUnitForNewAssignment(input.unitId);
   const now = new Date();
-  await prisma.bookingUnit.create({ data: { bookingId, unitId: unit.id, occupiedFrom: now } });
+  const { occupiedFrom, occupiedTo } = resolveAddedRoomStay(booking, input.chargeType, now);
+  const bookingUnit = await prisma.bookingUnit.create({
+    data: { bookingId, unitId: unit.id, occupiedFrom, occupiedTo, pax: input.pax ?? null },
+  });
   await applyAutomaticUnitStatusChange(unit.id, 'OCCUPIED', actor);
+
+  // Unlike creation, a plan with no rate for this room doesn't refuse
+  // the room: the guest needs it either way, and the notice says why it
+  // is still uncharged.
+  const roomChargeNotices: RoomChargeNotice[] = [];
+  if (booking.ratePlanId && (input.chargeType === 'DAY_TOUR' || occupiedTo)) {
+    const notice = await tryAutoPostRoomCharge(bookingId, { bookingUnitId: bookingUnit.id, unitCode: unit.code }, booking.ratePlanId, input.chargeType, actor);
+    if (notice) roomChargeNotices.push(notice);
+  }
 
   try {
     await getRealtimeAdapter().emit('property', 'booking.status.changed', {
@@ -989,7 +1064,7 @@ export async function addUnitToBooking(bookingId: string, input: AddUnitToBookin
     console.error('Realtime broadcast for booking.status.changed (add room) failed:', error);
   }
 
-  return getBooking(bookingId);
+  return { booking: await getBooking(bookingId), roomChargeNotices };
 }
 
 // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): corrects a

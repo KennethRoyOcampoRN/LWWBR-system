@@ -41,8 +41,8 @@ bookingsRouter.post(
   requirePermission('booking:checkin'),
   asyncHandler(async (req, res) => {
     const body = checkInBookingSchema.parse(req.body);
-    const booking = await checkInBooking(body, req.authUser!);
-    res.status(201).json({ booking });
+    const result = await checkInBooking(body, req.authUser!);
+    res.status(201).json(result);
   }),
 );
 
@@ -132,8 +132,8 @@ bookingsRouter.post(
   requirePermission('booking:checkin'),
   asyncHandler(async (req, res) => {
     const body = createPreArrivalBookingSchema.parse(req.body);
-    const booking = await createPreArrivalBooking(body, req.authUser!);
-    res.status(201).json({ booking });
+    const result = await createPreArrivalBooking(body, req.authUser!);
+    res.status(201).json(result);
   }),
 );
 
@@ -157,8 +157,8 @@ bookingsRouter.post(
   requirePermission('booking:checkin'),
   asyncHandler(async (req, res) => {
     const body = addUnitToBookingSchema.parse(req.body);
-    const booking = await addUnitToBooking(req.params.bookingId as string, body, req.authUser!);
-    res.status(200).json({ booking });
+    const result = await addUnitToBooking(req.params.bookingId as string, body, req.authUser!);
+    res.status(200).json(result);
   }),
 );
 

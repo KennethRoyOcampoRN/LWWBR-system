@@ -19,7 +19,7 @@ import {
   type ReceiptDeductionTypeKey,
 } from '@lwwbr/shared';
 import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
@@ -166,6 +166,19 @@ interface RatePlanOption {
   uncoveredUnits: { unitCode: string; unitTypeName: string }[];
 }
 
+interface RoomChargeNotice {
+  unitCode: string;
+  message: string;
+}
+
+interface PlanSwitchChange {
+  bookingUnitId: string;
+  unitCode: string;
+  oldAmount: number;
+  newAmount: number;
+  newlyCharged: boolean;
+}
+
 interface BookingDetail {
   id: string;
   referenceNo: string;
@@ -203,6 +216,7 @@ interface FolioChargeRow {
   // "already posted" from "not yet charged" per room, rather than
   // leaving double-posting to the cashier's own memory.
   sourceId: string | null;
+  chargeType: ChargeTypeKey;
   // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): null on the
   // room's own charge; set to that charge's id on the paired extra-
   // person line. This is what tells the two apart now that a room's
@@ -376,6 +390,8 @@ export function BillingPage() {
   const [movingFromUnitId, setMovingFromUnitId] = useState<string | null>(null);
   const [moveToUnitId, setMoveToUnitId] = useState('');
   const [addUnitId, setAddUnitId] = useState('');
+  const [addUnitPax, setAddUnitPax] = useState('');
+  const [addUnitChargeType, setAddUnitChargeType] = useState<ChargeTypeKey | null>(null);
   const [roomActionError, setRoomActionError] = useState<string | null>(null);
   const [roomActionBusy, setRoomActionBusy] = useState(false);
   // Item 2's fix: a walk-up room (occupiedTo still null — never
@@ -406,8 +422,19 @@ export function BillingPage() {
     ratePlanName: string;
     oldTotal: number;
     newTotal: number;
-    changes: { bookingUnitId: string; unitCode: string; oldAmount: number; newAmount: number }[];
+    changes: PlanSwitchChange[];
   } | null>(null);
+  // What the server couldn't charge, or charged differently than the
+  // cashier may expect, after creating the booking (handed over by
+  // CashierPage), adding a room, or switching plans.
+  const location = useLocation();
+  const [roomChargeNotices, setRoomChargeNotices] = useState<RoomChargeNotice[]>(
+    () => (location.state as { roomChargeNotices?: RoomChargeNotice[] } | null)?.roomChargeNotices ?? [],
+  );
+  useEffect(() => {
+    // Router state survives a reload; these notices describe one moment.
+    if (location.state) navigate(location.pathname, { replace: true, state: null });
+  }, [location, navigate]);
   // Spec.md §13 decision 31 (2026-11-16): the Rooms-section rate-
   // visibility fix — rate/nights/amount for the currently selected
   // plan, per room, fetched from the same pricing function a real
@@ -576,10 +603,7 @@ export function BillingPage() {
     refetchPayments();
     refetchReceipts();
     void runPreview();
-    api
-      .get<{ units: ReadyUnit[] }>('/units')
-      .then((res) => setReadyUnits(res.units.filter((u) => u.status === 'READY' && isBookableUnitKind(u.type))))
-      .catch(() => setReadyUnits([]));
+    refetchReadyUnits();
     // Only on mount (keyed on bookingId) — every later recompute/refetch
     // is an explicit action (posting a charge, Update preview), not an
     // auto-refetch on every keystroke.
@@ -598,6 +622,10 @@ export function BillingPage() {
   useEffect(() => {
     if (!bookingId || booking === 'loading' || booking === 'error' || ratePlanOptionsFetchedOnce.current) return;
     ratePlanOptionsFetchedOnce.current = true;
+    refetchRatePlanOptions();
+  }, [bookingId, booking]);
+
+  function refetchRatePlanOptions() {
     api
       .get<{ ratePlans: RatePlanOption[]; suggestedRatePlanId: string | null }>(`/bookings/${bookingId}/rate-plans`)
       .then((res) => {
@@ -605,7 +633,14 @@ export function BillingPage() {
         setSuggestedRatePlanId(res.suggestedRatePlanId);
       })
       .catch((err) => setRatePlanLoadError(err instanceof ApiRequestError ? err.message : 'Could not load rate plans.'));
-  }, [bookingId, booking]);
+  }
+
+  function refetchReadyUnits() {
+    api
+      .get<{ units: ReadyUnit[] }>('/units')
+      .then((res) => setReadyUnits(res.units.filter((u) => u.status === 'READY' && isBookableUnitKind(u.type))))
+      .catch(() => setReadyUnits([]));
+  }
 
   // Spec.md §13 decision 53: the one place Booking.ratePlanId ever
   // changes — switchBookingRatePlan re-prices every live room's
@@ -619,21 +654,26 @@ export function BillingPage() {
     if (!bookingId) return;
     setSwitchingPlan(true);
     setPlanSwitchError(null);
+    setPlanSwitchSummary(null);
+    setRoomChargeNotices([]);
     try {
       const result = await api.patch<{
         ratePlanId: string;
         ratePlanName: string;
         oldTotal: number;
         newTotal: number;
-        changes: { bookingUnitId: string; unitCode: string; oldAmount: number; newAmount: number }[];
-      }>(`/bookings/${bookingId}/rate-plan`, { ratePlanId: newRatePlanId });
+        changes: PlanSwitchChange[];
+        notices: RoomChargeNotice[];
+      }>(`/bookings/${bookingId}/rate-plan`, { ratePlanId: newRatePlanId, chargeTypes: roomChargeTypes });
       setPlanSwitchSummary({
         ratePlanName: result.ratePlanName,
         oldTotal: result.oldTotal,
         newTotal: result.newTotal,
         changes: result.changes,
       });
+      setRoomChargeNotices(result.notices);
       refetchBooking();
+      refetchFolio();
       void runPreview();
     } catch (err) {
       setPlanSwitchError(err instanceof ApiRequestError ? err.message : 'Could not switch the rate plan.');
@@ -900,9 +940,19 @@ export function BillingPage() {
     setRoomActionBusy(true);
     setRoomActionError(null);
     try {
-      await api.post(`/bookings/${bookingId}/add-unit`, { unitId: addUnitId });
+      const { roomChargeNotices: notices } = await api.post<{ roomChargeNotices: RoomChargeNotice[] }>(`/bookings/${bookingId}/add-unit`, {
+        unitId: addUnitId,
+        pax: addUnitPax ? Number(addUnitPax) : undefined,
+        chargeType: addedRoomChargeType,
+      });
+      setRoomChargeNotices(notices);
       setAddUnitId('');
+      setAddUnitPax('');
       refetchBooking();
+      refetchFolio();
+      refetchReadyUnits();
+      refetchRatePlanOptions();
+      void runPreview();
     } catch (err) {
       setRoomActionError(err instanceof ApiRequestError ? err.message : 'Could not add this room.');
     } finally {
@@ -1185,6 +1235,11 @@ export function BillingPage() {
   // mistaken for the room itself having been charged.
   const unchargedRooms = activeUnits.filter((bu) => !findPostedRoomCharge(folioCharges, bu.id));
   const firstUnchargedRoom = unchargedRooms[0];
+  // Follows how this booking's rooms are already charged until the
+  // cashier picks: a day-tour group's extra cottage is a day tour too.
+  const addedRoomChargeType =
+    addUnitChargeType ??
+    (activeUnits.some((bu) => findPostedRoomCharge(folioCharges, bu.id)?.chargeType === 'DAY_TOUR') ? 'DAY_TOUR' : 'OVERNIGHT');
   // Spec.md §13 decision 19: the Payments section's own outstanding-
   // balance readout and the Deductions section's automatic-downpayment
   // readout both need the loaded preview, same narrowing idiom as
@@ -1371,7 +1426,13 @@ export function BillingPage() {
                 {planSwitchSummary && (
                   <div className="flex flex-col gap-1 rounded-lg border border-brand-300 bg-brand-50 p-3 text-sm">
                     <div className="flex items-start justify-between gap-2">
-                      <p className="font-medium text-ink">Re-priced under {planSwitchSummary.ratePlanName}</p>
+                      <p className="font-medium text-ink">
+                        {planSwitchSummary.changes.length === 0
+                          ? `Rate plan set to ${planSwitchSummary.ratePlanName}. No room charges changed.`
+                          : planSwitchSummary.changes.every((c) => c.newlyCharged)
+                            ? `Charged under ${planSwitchSummary.ratePlanName}`
+                            : `Re-priced under ${planSwitchSummary.ratePlanName}`}
+                      </p>
                       <button
                         type="button"
                         onClick={() => setPlanSwitchSummary(null)}
@@ -1380,16 +1441,39 @@ export function BillingPage() {
                         Dismiss
                       </button>
                     </div>
-                    <p className="text-ink-secondary">
-                      {formatPeso(planSwitchSummary.oldTotal)} → <span className="font-medium text-ink">{formatPeso(planSwitchSummary.newTotal)}</span>
-                    </p>
+                    {planSwitchSummary.changes.length > 0 && (
+                      <p className="text-ink-secondary">
+                        {planSwitchSummary.oldTotal === planSwitchSummary.newTotal ? (
+                          `Total unchanged at ${formatPeso(planSwitchSummary.newTotal)}`
+                        ) : (
+                          <>
+                            {formatPeso(planSwitchSummary.oldTotal)} → <span className="font-medium text-ink">{formatPeso(planSwitchSummary.newTotal)}</span>
+                          </>
+                        )}
+                      </p>
+                    )}
                     <ul className="flex flex-col gap-0.5 text-xs text-ink-secondary">
                       {planSwitchSummary.changes.map((c) => (
                         <li key={c.bookingUnitId}>
-                          {c.unitCode}: {formatPeso(c.oldAmount)} → {formatPeso(c.newAmount)}
+                          {c.unitCode}:{' '}
+                          {c.newlyCharged ? `charged ${formatPeso(c.newAmount)}` : `${formatPeso(c.oldAmount)} → ${formatPeso(c.newAmount)}`}
                         </li>
                       ))}
                     </ul>
+                  </div>
+                )}
+                {roomChargeNotices.length > 0 && (
+                  <div role="status" className="flex items-start justify-between gap-2 rounded-lg border border-warning-300 bg-warning-50 p-3 text-sm text-warning-700">
+                    <ul className="flex flex-col gap-1">
+                      {roomChargeNotices.map((n) => (
+                        <li key={`${n.unitCode}-${n.message}`}>
+                          <span className="font-medium">{n.unitCode}:</span> {n.message}
+                        </li>
+                      ))}
+                    </ul>
+                    <button type="button" onClick={() => setRoomChargeNotices([])} className="shrink-0 text-xs underline">
+                      Dismiss
+                    </button>
                   </div>
                 )}
                 <div>
@@ -2092,11 +2176,33 @@ export function BillingPage() {
                       </p>
                     )}
                   </Field>
-                  {/* Relabeled 2026-11-06 (item 4's fix): this only assigns a
-                      unit (addUnitToBooking) — it never bills anything. The
-                      client read this as the way to post the room's charge;
-                      "Assign room" plus the field label above should no
-                      longer read that way next to "Charge room to folio". */}
+                  <div className="flex flex-wrap gap-3">
+                    <Field label="Guests in this room">
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        className={INPUT_CLASSES}
+                        value={addUnitPax}
+                        onChange={(e) => setAddUnitPax(e.target.value)}
+                      />
+                    </Field>
+                    <Field label="Charge added room as">
+                      <select
+                        className={INPUT_CLASSES}
+                        value={addedRoomChargeType}
+                        onChange={(e) => setAddUnitChargeType(e.target.value as ChargeTypeKey)}
+                      >
+                        {CHARGE_TYPE_KEYS.map((key) => (
+                          <option key={key} value={key}>
+                            {CHARGE_TYPE_LABELS[key]}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  </div>
+                  {/* Decision 54: assigning a room also charges it when the
+                      booking has a rate plan and a departure date. */}
                   <Button type="button" variant="secondary" onClick={() => void handleAddUnit()} disabled={roomActionBusy || !addUnitId}>
                     Assign room
                   </Button>

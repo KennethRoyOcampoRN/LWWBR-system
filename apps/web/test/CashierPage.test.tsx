@@ -67,7 +67,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [readyUnit] });
       if (url.endsWith('/bookings/pre-arrival') && init?.method === 'POST') {
         const body = JSON.parse(init.body as string);
-        expect(body).toMatchObject({ guestName: 'Jane Dela Cruz', externalBookingId: 'EXT-200', unitId: 'unit_1' });
+        expect(body).toMatchObject({ guestName: 'Jane Dela Cruz', externalBookingId: 'EXT-200', units: [{ unitId: 'unit_1' }] });
         return jsonResponse(201, { booking: { id: 'booking_1', status: 'CONFIRMED' } });
       }
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: { id: 'booking_1', referenceNo: 'EXT-200', guestName: 'Jane Dela Cruz', status: 'CONFIRMED', units: [] } });
@@ -98,8 +98,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
     await user.type(screen.getByLabelText('Booking ID (from the external booking website)'), 'EXT-200');
     await user.type(screen.getByLabelText('Check-in date'), '2026-11-10');
     await user.type(screen.getByLabelText('Check-out date'), '2026-11-12');
-    await waitFor(() => expect(screen.getByRole('option', { name: /R01/ })).toBeInTheDocument());
-    await user.selectOptions(screen.getByLabelText('Room (Ready only)'), 'unit_1');
+    await user.click(await screen.findByLabelText('R01 — Room 1'));
     await user.click(screen.getByRole('button', { name: 'Create booking' }));
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Bill guest' })).toBeInTheDocument());
@@ -150,17 +149,81 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
     await user.type(screen.getByLabelText('Booking ID (from the external booking website)'), 'EXT-200');
     await user.type(screen.getByLabelText('Check-in date'), '2026-11-10');
     await user.type(screen.getByLabelText('Check-out date'), '2026-11-12');
-    await waitFor(() => expect(screen.getByRole('option', { name: /R01/ })).toBeInTheDocument());
-    await user.selectOptions(screen.getByLabelText('Room (Ready only)'), 'unit_1');
+    await user.click(await screen.findByLabelText('R01 — Room 1'));
 
-    // Shown as a hint, never silently applied.
-    await waitFor(() => expect(screen.getByText('Suggested: Standard')).toBeInTheDocument());
+    // Preselected, not just hinted at: an ignored hint used to leave
+    // every room uncharged.
+    await waitFor(() => expect(screen.getByLabelText('Rate plan')).toHaveValue('plan_1'));
     expect((screen.getByLabelText('Overnight / Day tour') as HTMLSelectElement).value).toBe('OVERNIGHT');
 
-    await user.selectOptions(screen.getByLabelText('Rate plan'), 'plan_1');
     await user.click(screen.getByRole('button', { name: 'Create booking' }));
 
     await waitFor(() => expect(postedBody).toMatchObject({ ratePlanId: 'plan_1', chargeType: 'OVERNIGHT' }));
+  });
+
+  // Decision 54: the client's groups book several rooms under one number.
+  it('books several rooms at once with their own guest counts, and carries charge notices to the billing page', async () => {
+    const user = userEvent.setup();
+    let postedBody: Record<string, unknown> | null = null;
+    const room = (n: number) => ({ id: `unit_${n}`, code: `R0${n}`, name: `Room ${n}`, type: 'ROOM', status: 'READY' });
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+      if (url.includes('/bookings/search')) return jsonResponse(200, { bookings: [] });
+      if (url.endsWith('/units')) return jsonResponse(200, { units: [room(1), room(2), room(3)] });
+      if (url.includes('/rate-plans/for-new-booking')) {
+        const coversAll = !url.includes('unitIds=unit_2');
+        return jsonResponse(200, {
+          ratePlans: [
+            { id: 'plan_1', name: 'Weekdays', uncoveredUnits: coversAll ? [] : [{ unitCode: 'R02', unitTypeName: 'Family' }] },
+            { id: 'plan_2', name: 'Standard', uncoveredUnits: [] },
+          ],
+          suggestedRatePlanId: 'plan_1',
+        });
+      }
+      if (url.endsWith('/bookings/pre-arrival')) {
+        postedBody = JSON.parse(init!.body as string);
+        return jsonResponse(201, { booking: { id: 'booking_1' }, roomChargeNotices: [{ unitCode: 'R02', message: 'Not charged yet — reason.' }] });
+      }
+      if (url.endsWith('/bookings/booking_1')) return jsonResponse(200, { booking: { id: 'booking_1', referenceNo: 'EXT-200', guestName: 'Jane', status: 'CONFIRMED', ratePlanId: 'plan_2', units: [] } });
+      if (url.endsWith('/folio-charges')) return jsonResponse(200, { folioCharges: [] });
+      if (url.endsWith('/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
+      if (url.endsWith('/receipts/preview')) {
+        return jsonResponse(200, {
+          resort: { name: 'r', address: 'a', cellNo: null, contactNo: null, website: null, facebookUrl: null, logo: null },
+          guest: { name: 'Jane', address: null, contactNo: null, email: null },
+          lines: [], deductions: [], grandTotal: 0, totalDeductions: 0, totalAmountDue: 0, outstandingBalance: 0,
+          chargesTotal: 0, paymentsTotal: 0, discountsTotal: 0, amountDue: 0, billingNumberPreview: 'x', availableCredit: [],
+        });
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    window.history.pushState({}, '', '/cashier');
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'New pre-arrival booking' }));
+    await user.type(screen.getByLabelText('Guest name'), 'Jane');
+    await user.type(screen.getByLabelText('Booking ID (from the external booking website)'), 'EXT-200');
+    await user.type(screen.getByLabelText('Check-in date'), '2026-11-10');
+    await user.type(screen.getByLabelText('Check-out date'), '2026-11-12');
+
+    await user.click(screen.getByRole('button', { name: 'Create booking' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Select at least one room.');
+
+    await user.click(await screen.findByLabelText('R01 — Room 1'));
+    await waitFor(() => expect(screen.getByLabelText('Rate plan')).toHaveValue('plan_1'));
+    // The suggested plan misses R02, and the server would refuse it: back
+    // to a hint, with the gap named.
+    await user.click(screen.getByLabelText('R02 — Room 2'));
+    await waitFor(() => expect(screen.getByLabelText('Rate plan')).toHaveValue(''));
+    expect(screen.getByRole('option', { name: 'Weekdays — no rate for R02' })).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Rate plan'), 'plan_2');
+    await user.type(screen.getByLabelText('Guests in R02'), '6');
+    await user.click(screen.getByRole('button', { name: 'Create booking' }));
+
+    await waitFor(() => expect(postedBody).toMatchObject({ ratePlanId: 'plan_2', units: [{ unitId: 'unit_1' }, { unitId: 'unit_2', pax: 6 }] }));
+    expect(await screen.findByText(/Not charged yet — reason\./)).toBeInTheDocument();
   });
 
   // Spec.md §13 decision 53: a default, not an inference — shown and
@@ -209,6 +272,6 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
 
     expect(await screen.findByText(/No rooms are currently Ready/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Units' })).toHaveAttribute('href', '/units');
-    expect(screen.queryByRole('option', { name: /R02/ })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/R02/)).not.toBeInTheDocument();
   });
 });

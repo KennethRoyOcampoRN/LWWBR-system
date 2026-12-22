@@ -9471,3 +9471,41 @@ a note rather than removed from the list.
 `npm run typecheck`/`lint` clean across all three packages. `apps/api`
 812/815 (3 skipped, the known opt-in live-Supabase tests; 18 new).
 `apps/web` 253/253.
+
+### Group bookings ahead of arrival, added rooms arrive priced, and four plan-switch fixes (spec.md §13 decision 54), 2026-12-22
+
+The pre-arrival form now takes up to ten rooms at once, each with its
+own guest count. Every room is charged when the booking is created. If
+one room is unavailable, or the rate plan has no rate for it, nothing is
+created and the message names the room.
+
+A room added later takes the booking's departure date and is charged
+the same way. It starts at the booking's arrival date, or today if the
+guest is already in-house. The walk-up check-in form also asks for
+guests per room now.
+
+Switching the rate plan now:
+
+- charges rooms that had no charge yet, except overnight rooms with no
+  checkout date, which it names
+- keeps any price a cashier set by hand
+- says so when an extra-person charge is removed because the new plan
+  has no extra-person rate
+- says "No room charges changed" instead of "₱0.00 → ₱0.00"
+
+Anything that could not be charged is listed on screen with the reason.
+
+Three things the decision 53 section above got wrong are fixed here: the
+suggested rate plan is now actually preselected, same-day day tours are
+accepted, and the room-move test now charges the moved room.
+
+Not fixed, needs a decision: moving a guest leaves the old room charged
+for the whole stay, so charging the new room bills those nights twice.
+
+`POST /bookings/pre-arrival` takes `units: [{ unitId, pax? }]` instead of
+`unitId`/`pax`, so deploy the API and web app together.
+
+**Before starting this version, run `npx prisma db push` in `apps/api`.**
+Decision 53 added a nullable `Booking.ratePlanId` column and its section
+above forgot to say so; without it, booking queries fail. Decision 54
+adds no further database change.

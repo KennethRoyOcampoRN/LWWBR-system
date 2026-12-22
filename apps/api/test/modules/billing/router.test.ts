@@ -1185,7 +1185,9 @@ describe('PATCH /bookings/:bookingId/rate-plan — switchBookingRatePlan (spec.m
     bookingId: 'booking_1',
     deletedAt: null,
     releasedAt: null,
-    pax: null,
+    pax: null as number | null,
+    occupiedFrom: new Date('2026-12-20T16:00:00.000Z'),
+    occupiedTo: new Date('2026-12-22T16:00:00.000Z') as Date | null,
     unit: { id: 'unit_1', code: 'fam 1', unitType: { id: 'type_fam', name: 'Family', defaultCapacity: 4 } },
   };
   const liveRoomCharge = {
@@ -1201,6 +1203,7 @@ describe('PATCH /bookings/:bookingId/rate-plan — switchBookingRatePlan (spec.m
     unitPrice: 1500,
     amount: 3000,
     postedById: 'user_1',
+    overrides: [] as { id: string }[],
   };
   const xmasRate = { rate: 2500, dayTourRate: null, extraPersonRate: null };
 
@@ -1339,8 +1342,8 @@ describe('PATCH /bookings/:bookingId/rate-plan — switchBookingRatePlan (spec.m
       .mockResolvedValueOnce([{ ...liveRoomCharge, chargeType: 'DAY_TOUR', qty: 1, unitPrice: 2500, amount: 2500 }])
       .mockResolvedValueOnce([]);
     mockPrisma.receiptLine.findFirst.mockResolvedValue(null);
-    mockPrisma.ratePlanRate.findMany.mockResolvedValue([{ unitTypeId: 'type_fam' }]); // base rate covered
-    mockPrisma.ratePlanRate.findUnique.mockResolvedValue({ rate: 2500, dayTourRate: null, extraPersonRate: null }); // but no day-tour rate
+    // Base rate covered; the second lookup finds the null day-tour rate.
+    mockPrisma.ratePlanRate.findMany.mockResolvedValue([{ unitTypeId: 'type_fam' }]);
 
     const res = await request(createApp())
       .patch('/api/v1/bookings/booking_1/rate-plan')
@@ -1350,6 +1353,151 @@ describe('PATCH /bookings/:bookingId/rate-plan — switchBookingRatePlan (spec.m
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe('RATE_PLAN_DAYTOUR_RATE_MISSING');
     expect(mockPrisma.booking.update).not.toHaveBeenCalled();
+  });
+
+  // Decision 54: the four gaps in the switch itself.
+  describe('what the switch keeps, removes, and newly charges (decision 54)', () => {
+    const child = {
+      ...liveRoomCharge,
+      id: 'charge_x',
+      parentChargeId: 'charge_1',
+      description: 'Extra person × 2 guests × 2 nights — Family (fam 1)',
+      qty: 4,
+      unitPrice: 300,
+      amount: 1200,
+    };
+
+    function arrange(opts: {
+      room?: Partial<typeof liveRoom>;
+      charge?: Partial<typeof liveRoomCharge> | null;
+      child?: Partial<typeof child>;
+      rate?: { rate: number; dayTourRate: number | null; extraPersonRate: number | null };
+    }) {
+      const room = { ...liveRoom, ...opts.room };
+      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+      mockPrisma.booking.findFirst.mockResolvedValue(booking);
+      mockNewPlanActive();
+      mockPrisma.bookingUnit.findMany.mockResolvedValue([room]);
+      mockPrisma.bookingUnit.findFirst.mockResolvedValue({
+        ...room,
+        booking: { arrivalDate: new Date('2026-12-20T16:00:00.000Z'), departureDate: new Date('2026-12-22T16:00:00.000Z') },
+      });
+      if (opts.charge === null) {
+        mockPrisma.folioCharge.findMany.mockResolvedValueOnce([]);
+      } else {
+        mockPrisma.folioCharge.findMany
+          .mockResolvedValueOnce([{ ...liveRoomCharge, ...opts.charge }])
+          .mockResolvedValueOnce(opts.child ? [{ ...child, ...opts.child }] : []);
+      }
+      const rate = opts.rate ?? xmasRate;
+      mockPrisma.ratePlanRate.findMany.mockImplementation(({ where }: { where: { dayTourRate?: null } }) =>
+        Promise.resolve('dayTourRate' in where && rate.dayTourRate !== null ? [] : [{ unitTypeId: 'type_fam' }]),
+      );
+      mockPrisma.ratePlanRate.findUnique.mockResolvedValue(rate);
+      mockPrisma.folioCharge.update.mockResolvedValue({});
+      mockPrisma.folioCharge.create.mockResolvedValue({ id: 'charge_new' });
+    }
+
+    function switchPlan(body: Record<string, unknown> = {}) {
+      return request(createApp())
+        .patch('/api/v1/bookings/booking_1/rate-plan')
+        .set('Cookie', authCookie())
+        .send({ ratePlanId: 'plan_xmas', ...body });
+    }
+
+    it('says so when the new plan has no extra-person rate and the posted extra-person charge is removed', async () => {
+      arrange({ room: { pax: 6 }, child: {} });
+      const res = await switchPlan();
+      expect(res.status).toBe(200);
+      expect(mockPrisma.folioCharge.update).toHaveBeenCalledWith({ where: { id: 'charge_x' }, data: { deletedAt: expect.any(Date) } });
+      expect(res.body.notices).toHaveLength(1);
+      expect(res.body.notices[0].unitCode).toBe('fam 1');
+      expect(res.body.notices[0].message).toContain('₱1,200.00 removed');
+      expect(res.body.notices[0].message).toContain('no extra-person rate set for Family under December Xmas');
+      expect(res.body).toMatchObject({ oldTotal: 4200, newTotal: 5000 });
+    });
+
+    it('keeps billing the same extra guests when the guest count was cleared after charging', async () => {
+      arrange({ room: { pax: null }, child: {}, rate: { rate: 2500, dayTourRate: null, extraPersonRate: 500 } });
+      const res = await switchPlan();
+      expect(mockPrisma.folioCharge.update).toHaveBeenCalledWith({
+        where: { id: 'charge_x' },
+        data: expect.objectContaining({ qty: 4, unitPrice: 500, amount: 2000 }),
+      });
+      expect(res.body.newTotal).toBe(7000);
+    });
+
+    it('keeps a manually overridden room price and names it', async () => {
+      arrange({ charge: { unitPrice: 1000, amount: 2000, overrides: [{ id: 'ov_1' }] } });
+      const res = await switchPlan();
+      expect(mockPrisma.folioCharge.update).toHaveBeenCalledWith({
+        where: { id: 'charge_1' },
+        data: expect.objectContaining({ unitPrice: 1000, amount: 2000, ratePlanId: 'plan_xmas' }),
+      });
+      expect(res.body).toMatchObject({ oldTotal: 2000, newTotal: 2000 });
+      expect(res.body.notices).toContainEqual({
+        unitCode: 'fam 1',
+        message: 'Manual price of ₱1,000.00 kept — December Xmas would charge ₱2,500.00.',
+      });
+    });
+
+    it('keeps a manually overridden extra-person price even when the new plan has no extra-person rate', async () => {
+      arrange({ room: { pax: 6 }, child: { unitPrice: 100, amount: 400, overrides: [{ id: 'ov_2' }] } });
+      const res = await switchPlan();
+      expect(mockPrisma.folioCharge.update).toHaveBeenCalledWith({ where: { id: 'charge_x' }, data: { ratePlanId: 'plan_xmas' } });
+      expect(res.body.newTotal).toBe(5400);
+    });
+
+    it('charges a live room that had no charge yet, extra guests included', async () => {
+      arrange({ room: { pax: 6 }, charge: null, rate: { rate: 2500, dayTourRate: null, extraPersonRate: 500 } });
+      const res = await switchPlan();
+      expect(res.status).toBe(200);
+      expect(mockPrisma.folioCharge.create).toHaveBeenNthCalledWith(1, {
+        data: expect.objectContaining({ sourceId: 'bu_1', qty: 2, unitPrice: 2500, amount: 5000, ratePlanId: 'plan_xmas' }),
+      });
+      expect(mockPrisma.folioCharge.create).toHaveBeenNthCalledWith(2, {
+        data: expect.objectContaining({ parentChargeId: 'charge_new', qty: 4, unitPrice: 500, amount: 2000 }),
+      });
+      expect(res.body).toMatchObject({ oldTotal: 0, newTotal: 7000, changes: [{ unitCode: 'fam 1', newlyCharged: true }] });
+    });
+
+    it('leaves an overnight room with no checkout date of its own uncharged, and says so, even if the booking has a departure date', async () => {
+      arrange({ room: { occupiedTo: null }, charge: null });
+      const res = await switchPlan();
+      expect(res.status).toBe(200);
+      expect(mockPrisma.folioCharge.create).not.toHaveBeenCalled();
+      expect(res.body.changes).toEqual([]);
+      expect(res.body.notices).toEqual([{ unitCode: 'fam 1', message: 'Not charged yet — enter its checkout date in Manage rooms.' }]);
+    });
+
+    it('charges an uncharged room as a day tour when the cashier chose that', async () => {
+      arrange({ room: { occupiedTo: null, pax: 2 }, charge: null, rate: { rate: 2500, dayTourRate: 800, extraPersonRate: null } });
+      const res = await switchPlan({ chargeTypes: { bu_1: 'DAY_TOUR' } });
+      expect(res.body.newTotal).toBe(800);
+      expect(mockPrisma.folioCharge.create).toHaveBeenCalledWith({ data: expect.objectContaining({ chargeType: 'DAY_TOUR', amount: 800 }) });
+    });
+  });
+});
+
+describe('night counting for a room whose assignment starts mid-day (decision 54)', () => {
+  it('counts the first night of a room added in the afternoon, and honours a typed checkout date over a passed departure date', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.booking.findFirst.mockResolvedValue(booking);
+    mockPrisma.bookingUnit.findFirst.mockResolvedValue({
+      id: 'bu_1',
+      bookingId: 'booking_1',
+      pax: 1,
+      occupiedFrom: new Date('2026-12-21T07:00:00.000Z'), // 3 PM in Manila
+      occupiedTo: null,
+      unit: { code: 'R01', unitType: { id: 'type_1', name: 'Standard Room', defaultCapacity: 2 } },
+      booking: { arrivalDate: new Date('2026-12-18T16:00:00.000Z'), departureDate: new Date('2026-12-20T16:00:00.000Z') },
+    });
+    const res = await request(createApp())
+      .get('/api/v1/bookings/booking_1/rate-plans/price')
+      .query({ bookingUnitId: 'bu_1', ratePlanId: 'plan_1', checkOutDate: '2026-12-22' })
+      .set('Cookie', authCookie());
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ qty: 1, amount: 1500 });
   });
 });
 

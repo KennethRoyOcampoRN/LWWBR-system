@@ -1155,14 +1155,14 @@ describe('App', () => {
       await user.click(screen.getByLabelText('R01 — Room 1'));
 
       await waitFor(() => expect(screen.getByText('Rate plan')).toBeInTheDocument());
-      expect(await screen.findByText('Suggested: Standard')).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByLabelText('Rate plan')).toHaveValue('plan_1'));
+      await user.type(screen.getByLabelText('Guests in R01'), '5');
       expect((screen.getByLabelText('Overnight / Day tour') as HTMLSelectElement).value).toBe('OVERNIGHT');
 
-      await user.selectOptions(screen.getByLabelText('Rate plan'), 'plan_1');
       await user.selectOptions(screen.getByLabelText('Overnight / Day tour'), 'DAY_TOUR');
       await user.click(screen.getByRole('button', { name: 'Check in' }));
 
-      await waitFor(() => expect(checkinBody).toMatchObject({ ratePlanId: 'plan_1', chargeType: 'DAY_TOUR' }));
+      await waitFor(() => expect(checkinBody).toMatchObject({ ratePlanId: 'plan_1', chargeType: 'DAY_TOUR', units: [{ unitId: 'unit_1', pax: 5 }] }));
     });
 
     it('warns rather than hard-blocking check-in from a not-yet-Ready room, then checks in on acknowledge', async () => {

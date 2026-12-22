@@ -132,21 +132,18 @@ export type MoveBookingUnitInput = z.infer<typeof moveBookingUnitSchema>;
 // — the cashier picks a READY unit, sets check-in/check-out dates
 // (required here, unlike checkInBookingSchema — night count drives
 // room pricing), and posts charges; check-in happens later, against
-// this already-existing booking. One unit per call, deliberately —
-// a second (or third) room is addUnitToBookingSchema below, not a
-// units array here, so the per-unit validation loop isn't duplicated
-// in two places. See createPreArrivalBooking in service.ts for why the
-// unit goes OCCUPIED immediately rather than waiting for arrival.
+// this already-existing booking. Takes several rooms at once (decision
+// 54), same shape as checkInBookingSchema: groups book ahead under one
+// booking number, so this is where they actually arrive. See
+// createPreArrivalBooking in service.ts for why the units go OCCUPIED
+// immediately rather than waiting for arrival.
 export const createPreArrivalBookingSchema = z.object({
   guestName: z.string().trim().min(1).max(200),
   externalBookingId: z.string().trim().min(1).max(200),
   checkInDate: z.string().date(),
   checkOutDate: z.string().date(),
-  unitId: z.string().min(1),
+  units: z.array(z.object({ unitId: z.string().min(1), pax: z.number().int().positive().optional() })).min(1).max(10),
   notes: z.string().trim().max(2000).optional(),
-  // Spec.md §13 decision 38: one room per call already (unlike
-  // checkInBookingSchema's own units array), so a single optional count.
-  pax: z.number().int().positive().optional(),
   // Spec.md §13 decision 53 (2026-12-21): the stored plan, chosen on
   // this same form (CashierPage.tsx's own picker, defaulted to the
   // suggestion). chargeType defaults to OVERNIGHT, or DAY_TOUR when the
@@ -187,5 +184,7 @@ export type ResolveConfirmedBookingInput = z.infer<typeof resolveConfirmedBookin
 // assignment, it only ever opens a new one.
 export const addUnitToBookingSchema = z.object({
   unitId: z.string().min(1),
+  pax: z.number().int().positive().optional(),
+  chargeType: z.enum(CHARGE_TYPE_KEYS).optional().default('OVERNIGHT'),
 });
 export type AddUnitToBookingInput = z.infer<typeof addUnitToBookingSchema>;

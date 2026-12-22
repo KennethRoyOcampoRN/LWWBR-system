@@ -990,10 +990,12 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
   const [externalBookingId, setExternalBookingId] = useState('');
   const [checkInDate, setCheckInDate] = useState(todayInManila);
   const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>([]);
+  const [paxByUnitId, setPaxByUnitId] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [notReadyWarning, setNotReadyWarning] = useState<{ unitCode: string; unitStatus: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [chargeNotices, setChargeNotices] = useState<{ unitCode: string; message: string }[]>([]);
 
   // Spec.md §13 decision 53, item 1: a plan for the whole walk-up
   // submission, chosen here rather than left for BillingPage to ask
@@ -1005,29 +1007,37 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
   // check-in-equals-check-out comparison to make here the way
   // CashierPage.tsx's pre-arrival form can.
   const [ratePlanOptions, setRatePlanOptions] = useState<CheckInRatePlanOption[]>([]);
-  const [ratePlanId, setRatePlanId] = useState('');
+  const [pickedRatePlanId, setPickedRatePlanId] = useState<string | null>(null);
   const [suggestedRatePlanId, setSuggestedRatePlanId] = useState<string | null>(null);
+  const suggestedPlan = ratePlanOptions.find((p) => p.id === suggestedRatePlanId);
+  const ratePlanId = pickedRatePlanId ?? (suggestedPlan?.uncoveredUnits.length === 0 ? suggestedPlan.id : '');
   const [chargeType, setChargeType] = useState<ChargeTypeKey>('OVERNIGHT');
 
   useEffect(() => {
     if (selectedUnitIds.length === 0 || !checkInDate) {
       setRatePlanOptions([]);
-      setRatePlanId('');
+      setPickedRatePlanId(null);
       setSuggestedRatePlanId(null);
       return;
     }
+    let stale = false;
     const params = new URLSearchParams({ checkInDate });
     for (const unitId of selectedUnitIds) params.append('unitIds', unitId);
     api
       .get<{ ratePlans: CheckInRatePlanOption[]; suggestedRatePlanId: string | null }>(`/rate-plans/for-new-booking?${params}`)
       .then((res) => {
+        if (stale) return;
         setRatePlanOptions(res.ratePlans);
         setSuggestedRatePlanId(res.suggestedRatePlanId);
       })
       .catch(() => {
+        if (stale) return;
         setRatePlanOptions([]);
         setSuggestedRatePlanId(null);
       });
+    return () => {
+      stale = true;
+    };
   }, [selectedUnitIds, checkInDate]);
 
   function toggleUnit(id: string) {
@@ -1038,11 +1048,11 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
     setSubmitting(true);
     setError(null);
     try {
-      await api.post('/bookings/checkin', {
+      const res = await api.post<{ roomChargeNotices?: { unitCode: string; message: string }[] }>('/bookings/checkin', {
         guestName: guestName.trim(),
         externalBookingId: externalBookingId.trim(),
         checkInDate,
-        units: selectedUnitIds.map((unitId) => ({ unitId })),
+        units: selectedUnitIds.map((unitId) => ({ unitId, pax: paxByUnitId[unitId] ? Number(paxByUnitId[unitId]) : undefined })),
         acknowledgeNotReady,
         ratePlanId: ratePlanId || undefined,
         chargeType,
@@ -1052,8 +1062,10 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
       setGuestName('');
       setExternalBookingId('');
       setCheckInDate(todayInManila());
+      setChargeNotices(res.roomChargeNotices ?? []);
       setSelectedUnitIds([]);
-      setRatePlanId('');
+      setPaxByUnitId({});
+      setPickedRatePlanId(null);
       setChargeType('OVERNIGHT');
       onCheckedIn();
     } catch (err) {
@@ -1076,6 +1088,7 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
     e.preventDefault();
     setError(null);
     setSuccess(null);
+    setChargeNotices([]);
     if (selectedUnitIds.length === 0) {
       setError('Select at least one room.');
       return;
@@ -1149,6 +1162,18 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
                   <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${UNIT_STATUS_CLASSES[unit.status]}`}>
                     {UNIT_STATUS_LABELS[unit.status]}
                   </span>
+                  {checked && (
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      placeholder="Guests"
+                      aria-label={`Guests in ${unit.code}`}
+                      className="w-20 rounded border border-gray-300 px-2 py-1"
+                      value={paxByUnitId[unit.id] ?? ''}
+                      onChange={(e) => setPaxByUnitId((prev) => ({ ...prev, [unit.id]: e.target.value }))}
+                    />
+                  )}
                 </li>
               );
             })}
@@ -1159,12 +1184,12 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
           <>
             <label className="flex flex-col gap-1 text-sm">
               Rate plan
-              <select className="rounded border border-gray-300 px-2 py-1" value={ratePlanId} onChange={(e) => setRatePlanId(e.target.value)}>
+              <select className="rounded border border-gray-300 px-2 py-1" value={ratePlanId} onChange={(e) => setPickedRatePlanId(e.target.value)}>
                 <option value="">Select…</option>
                 {ratePlanOptions.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
-                    {p.uncoveredUnits.length > 0 ? ' — no rate for some rooms' : ''}
+                    {p.uncoveredUnits.length > 0 ? ` — no rate for ${p.uncoveredUnits.map((u) => u.unitCode).join(', ')}` : ''}
                   </option>
                 ))}
               </select>
@@ -1174,8 +1199,8 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
                 (getByLabelText('Rate plan') would stop matching the
                 moment a suggestion appears), same trap Field.tsx's own
                 comment documents for every other form on this page. */}
-            {!ratePlanId && suggestedRatePlanId && (
-              <span className="text-xs text-blue-700">Suggested: {ratePlanOptions.find((p) => p.id === suggestedRatePlanId)?.name ?? ''}</span>
+            {suggestedPlan && ratePlanId !== suggestedPlan.id && (
+              <span className="text-xs text-blue-700">Suggested: {suggestedPlan.name}</span>
             )}
             <label className="flex flex-col gap-1 text-sm">
               Overnight / Day tour
@@ -1220,6 +1245,15 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
           <p role="status" className="text-sm font-medium text-green-800">
             {success}
           </p>
+        )}
+        {chargeNotices.length > 0 && (
+          <ul className="flex flex-col gap-0.5 text-xs text-amber-900">
+            {chargeNotices.map((n) => (
+              <li key={`${n.unitCode}-${n.message}`}>
+                {n.unitCode}: {n.message}
+              </li>
+            ))}
+          </ul>
         )}
 
         {!notReadyWarning && (

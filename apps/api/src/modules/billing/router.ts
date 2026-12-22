@@ -105,7 +105,7 @@ billingRouter.patch(
   requirePermission('folio:charge'),
   asyncHandler(async (req, res) => {
     const body = switchRatePlanSchema.parse(req.body);
-    const result = await switchBookingRatePlan(req.params.bookingId as string, body.ratePlanId, { id: req.authUser!.id });
+    const result = await switchBookingRatePlan(req.params.bookingId as string, body.ratePlanId, { id: req.authUser!.id }, body.chargeTypes);
     res.status(200).json(result);
   }),
 );

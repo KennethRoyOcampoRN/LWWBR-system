@@ -570,7 +570,8 @@ describe('BillingPage', () => {
           ratePlanName: 'December Xmas',
           oldTotal: 2200,
           newTotal: 5000,
-          changes: [{ bookingUnitId: 'bu_1', unitCode: 'R01', oldAmount: 2200, newAmount: 5000 }],
+          changes: [{ bookingUnitId: 'bu_1', unitCode: 'R01', oldAmount: 2200, newAmount: 5000, newlyCharged: false }],
+          notices: [],
         });
       }
       if (url.includes('/bookings/booking_1/rate-plans')) {
@@ -602,7 +603,7 @@ describe('BillingPage', () => {
     await userEvent.setup().selectOptions(select, 'plan_xmas');
 
     // The real switch call, not a local setState.
-    await waitFor(() => expect(switchBody).toEqual({ ratePlanId: 'plan_xmas' }));
+    await waitFor(() => expect(switchBody).toEqual({ ratePlanId: 'plan_xmas', chargeTypes: {} }));
     // Client's own instruction: show what changed, old total -> new
     // total, rather than silently swapping the numbers under them.
     await waitFor(() => expect(screen.getByText('Re-priced under December Xmas')).toBeInTheDocument());
@@ -610,6 +611,68 @@ describe('BillingPage', () => {
     expect(screen.getAllByText(/₱5,000.00/).length).toBeGreaterThan(0);
     // Refetches the booking, so the picker now reflects the switch.
     await waitFor(() => expect(select.value).toBe('plan_xmas'));
+  });
+
+  // Decision 54.
+  function mockSwitchPage(opts: { switchResult?: Record<string, unknown>; addResult?: Record<string, unknown>; onAdd?: (body: unknown) => void }) {
+    let posted = false;
+    const roomCharge = { id: 'c1', bookingId: 'booking_1', source: 'ROOM', sourceId: 'bu_1', chargeType: 'DAY_TOUR', parentChargeId: null, description: 'R01', qty: 2, unitPrice: 2500, amount: 5000, status: 'POSTED', overrides: [], hasBeenReceipted: false };
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+      if (url.endsWith('/units')) return jsonResponse(200, { units: [{ id: 'unit_2', code: 'R02', name: 'Room 2', type: 'ROOM', status: 'READY' }] });
+      if (url.endsWith('/add-unit')) {
+        posted = true;
+        opts.onAdd?.(JSON.parse(init!.body as string));
+        return jsonResponse(200, opts.addResult);
+      }
+      if (url.endsWith('/rate-plan')) {
+        posted = true;
+        return jsonResponse(200, { ratePlanId: 'plan_xmas', ratePlanName: 'December Xmas', ...opts.switchResult });
+      }
+      if (url.endsWith('/bookings/booking_1')) return jsonResponse(200, { booking: checkedInBooking });
+      if (url.endsWith('/folio-charges')) return jsonResponse(200, { folioCharges: posted || opts.addResult ? [roomCharge] : [] });
+      if (url.endsWith('/unsettled-fnb-charges')) return jsonResponse(200, { charges: [] });
+      if (url.includes('/rate-plans/price')) return jsonResponse(200, { unitPrice: 2500, qty: 2, amount: 5000, extraPerson: null, warning: null });
+      if (url.endsWith('/rate-plans')) {
+        return jsonResponse(200, { ratePlans: [{ id: 'plan_1', name: 'Standard', uncoveredUnits: [] }, { id: 'plan_xmas', name: 'December Xmas', uncoveredUnits: [] }], suggestedRatePlanId: null });
+      }
+      if (url.endsWith('/receipts/preview')) return jsonResponse(200, emptyPreview);
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    }));
+    window.history.pushState({}, '', '/billing/booking_1');
+    render(<App />);
+  }
+
+  it('says no charges changed, without a ₱0.00 → ₱0.00 line, when a switch touched nothing', async () => {
+    mockSwitchPage({ switchResult: { oldTotal: 0, newTotal: 0, changes: [], notices: [{ unitCode: 'R01', message: 'Not charged yet — enter its checkout date in Manage rooms.' }] } });
+    await userEvent.setup().selectOptions(await screen.findByLabelText('Rate plan'), 'plan_xmas');
+    expect(await screen.findByText('Rate plan set to December Xmas. No room charges changed.')).toBeInTheDocument();
+    expect(screen.queryByText(/→/)).not.toBeInTheDocument();
+    expect(screen.getByText(/enter its checkout date in Manage rooms/)).toBeInTheDocument();
+  });
+
+  it('shows a room the switch charged, and stops calling it uncharged', async () => {
+    mockSwitchPage({ switchResult: { oldTotal: 0, newTotal: 5000, changes: [{ bookingUnitId: 'bu_1', unitCode: 'R01', oldAmount: 0, newAmount: 5000, newlyCharged: true }], notices: [] } });
+    const select = await screen.findByLabelText('Rate plan');
+    expect(screen.getByText(/room not yet charged — R01/)).toBeInTheDocument();
+    await userEvent.setup().selectOptions(select, 'plan_xmas');
+    expect(await screen.findByText('Charged under December Xmas')).toBeInTheDocument();
+    expect(screen.getByText('R01: charged ₱5,000.00')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/not yet charged — R01/)).not.toBeInTheDocument());
+  });
+
+  it('adds a room with its guest count, following how the booking is already charged, and shows any notice', async () => {
+    const user = userEvent.setup();
+    let body: unknown = null;
+    mockSwitchPage({ addResult: { booking: {}, roomChargeNotices: [{ unitCode: 'R02', message: 'Not charged yet — why.' }] }, onAdd: (b) => (body = b) });
+    await user.click(await screen.findByRole('button', { name: 'Manage rooms' }));
+    await waitFor(() => expect(screen.getByLabelText('Charge added room as')).toHaveValue('DAY_TOUR'));
+    await user.selectOptions(screen.getByLabelText('Assign another room to this booking (Ready only)'), 'unit_2');
+    await user.type(screen.getByLabelText('Guests in this room'), '4');
+    await user.click(screen.getByRole('button', { name: 'Assign room' }));
+    await waitFor(() => expect(body).toEqual({ unitId: 'unit_2', pax: 4, chargeType: 'DAY_TOUR' }));
+    expect(await screen.findByText(/Not charged yet — why\./)).toBeInTheDocument();
   });
 
   // Spec.md §13 decision 53: a legacy booking with no stored plan yet

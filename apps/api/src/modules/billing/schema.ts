@@ -128,6 +128,10 @@ export type ListRatePlanOptionsQuery = z.infer<typeof listRatePlanOptionsQuerySc
 // reaching this schema's own concern (shape only).
 export const switchRatePlanSchema = z.object({
   ratePlanId: z.string().min(1),
+  // Keyed by BookingUnit id: the cashier's Overnight/Day tour choice for
+  // rooms not charged yet, which the switch now charges. A room already
+  // charged keeps the type it was charged as.
+  chargeTypes: z.record(z.string(), z.enum(CHARGE_TYPE_KEYS)).optional(),
 });
 export type SwitchRatePlanInput = z.infer<typeof switchRatePlanSchema>;
 

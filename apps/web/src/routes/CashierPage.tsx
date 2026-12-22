@@ -43,9 +43,11 @@ const EMPTY_PRE_ARRIVAL_FORM = {
   externalBookingId: '',
   checkInDate: '',
   checkOutDate: '',
-  unitId: '',
   notes: '',
 };
+
+// Same limit createPreArrivalBookingSchema enforces.
+const MAX_ROOMS = 10;
 
 // Cashier-tab plan, Stage C (2026-11-05): the standalone picker — "find
 // this guest's bill," client's own framing, not "is this guest
@@ -158,13 +160,15 @@ export function CashierPage() {
 
 // Re-plan, spec.md §13 decision 16: billing before check-in — pick a
 // READY unit, set check-in/check-out dates, and the booking exists (and
-// can be billed) before the guest arrives. One unit per call,
-// deliberately — a second room is CashierPage's own "add room" action
-// on the billing page itself, once the booking exists.
+// can be billed) before the guest arrives. Takes every room of a group
+// at once (decision 54); one that joins later is added from the billing
+// page.
 function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
   const navigate = useNavigate();
   const [form, setForm] = useState(EMPTY_PRE_ARRIVAL_FORM);
   const [readyUnits, setReadyUnits] = useState<ReadyUnit[]>([]);
+  // Selected rooms, in the order picked: unit id → guest count as typed.
+  const [rooms, setRooms] = useState<{ unitId: string; pax: string }[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -173,10 +177,13 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
   // — not left to BillingPage to ask for afterward. Defaulted to the
   // same suggestion listRatePlanOptionsForBooking itself computes
   // (listRatePlanOptionsForNewBooking, the pre-booking twin), shown and
-  // changeable, never silently applied.
+  // preselected but always changeable. A suggestion that misses one of
+  // the rooms is only hinted at, since the server would refuse it.
   const [ratePlanOptions, setRatePlanOptions] = useState<RatePlanOption[]>([]);
-  const [ratePlanId, setRatePlanId] = useState('');
+  const [pickedRatePlanId, setPickedRatePlanId] = useState<string | null>(null);
   const [suggestedRatePlanId, setSuggestedRatePlanId] = useState<string | null>(null);
+  const suggestedPlan = ratePlanOptions.find((p) => p.id === suggestedRatePlanId);
+  const ratePlanId = pickedRatePlanId ?? (suggestedPlan?.uncoveredUnits.length === 0 ? suggestedPlan.id : '');
   // Spec.md §13 decision 53, item "charge type stays explicit": a
   // default, not an inference — OVERNIGHT, or DAY_TOUR once check-in
   // equals check-out, until the cashier changes it themselves (tracked
@@ -197,51 +204,67 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
     }
   }, [form.checkInDate, form.checkOutDate]);
 
+  const roomIds = rooms.map((r) => r.unitId).join(',');
   useEffect(() => {
-    if (!form.unitId || !form.checkInDate) {
+    if (!roomIds || !form.checkInDate) {
       setRatePlanOptions([]);
-      setRatePlanId('');
+      setPickedRatePlanId(null);
       setSuggestedRatePlanId(null);
       return;
     }
-    const params = new URLSearchParams({ unitIds: form.unitId, checkInDate: form.checkInDate });
+    // Ticking several rooms fires several requests; only the last one's
+    // answer describes the rooms now selected.
+    let stale = false;
+    const params = new URLSearchParams({ checkInDate: form.checkInDate });
+    for (const unitId of roomIds.split(',')) params.append('unitIds', unitId);
     if (form.checkOutDate) params.set('checkOutDate', form.checkOutDate);
     api
       .get<{ ratePlans: RatePlanOption[]; suggestedRatePlanId: string | null }>(`/rate-plans/for-new-booking?${params}`)
       .then((res) => {
+        if (stale) return;
         setRatePlanOptions(res.ratePlans);
         setSuggestedRatePlanId(res.suggestedRatePlanId);
       })
       .catch(() => {
+        if (stale) return;
         setRatePlanOptions([]);
         setSuggestedRatePlanId(null);
       });
-    // Deliberately not keyed on ratePlanId itself — this effect only
-    // re-suggests when the room/dates change, never clobbering a
-    // cashier's own manual pick a moment later.
-  }, [form.unitId, form.checkInDate, form.checkOutDate]);
+    return () => {
+      stale = true;
+    };
+  }, [roomIds, form.checkInDate, form.checkOutDate]);
+
+  function toggleRoom(unitId: string) {
+    setRooms((prev) => (prev.some((r) => r.unitId === unitId) ? prev.filter((r) => r.unitId !== unitId) : [...prev, { unitId, pax: '' }]));
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    if (rooms.length === 0) {
+      setError('Select at least one room.');
+      return;
+    }
     setSubmitting(true);
     try {
-      const res = await api.post<{ booking: { id: string } }>('/bookings/pre-arrival', {
+      const res = await api.post<{ booking: { id: string }; roomChargeNotices: { unitCode: string; message: string }[] }>('/bookings/pre-arrival', {
         guestName: form.guestName.trim(),
         externalBookingId: form.externalBookingId.trim(),
         checkInDate: form.checkInDate,
         checkOutDate: form.checkOutDate,
-        unitId: form.unitId,
+        units: rooms.map((r) => ({ unitId: r.unitId, pax: r.pax ? Number(r.pax) : undefined })),
         notes: form.notes.trim() || undefined,
         ratePlanId: ratePlanId || undefined,
         chargeType,
       });
       setForm(EMPTY_PRE_ARRIVAL_FORM);
-      setRatePlanId('');
+      setRooms([]);
+      setPickedRatePlanId(null);
       chargeTypeTouched.current = false;
       setChargeType('OVERNIGHT');
       onCreated();
-      navigate(`/billing/${res.booking.id}`);
+      navigate(`/billing/${res.booking.id}`, { state: { roomChargeNotices: res.roomChargeNotices } });
     } catch (err) {
       setError(err instanceof ApiRequestError ? err.message : 'Could not create the booking.');
     } finally {
@@ -293,45 +316,69 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
               onChange={(e) => setForm((f) => ({ ...f, checkOutDate: e.target.value }))}
             />
           </Field>
-          <Field label="Room (Ready only)">
-            <select
-              required
-              className={INPUT_CLASSES}
-              value={form.unitId}
-              onChange={(e) => setForm((f) => ({ ...f, unitId: e.target.value }))}
-            >
-              <option value="">Select…</option>
-              {readyUnits.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.code} — {u.name}
-                </option>
-              ))}
-            </select>
-            {/* Client testing feedback, 2026-11-26: with every room Dirty,
-                this rendered as an unexplained empty "Select…" — the
-                cashier couldn't tell whether that meant no rooms exist or
-                something had broken. Said plainly instead of left silent. */}
-            {readyUnits.length === 0 && (
-              <p className="mt-1 text-xs text-ink-secondary">
+          <fieldset className="flex flex-col gap-1 text-sm sm:col-span-2">
+            <legend className="mb-1 font-medium text-ink">
+              Rooms (Ready only){rooms.length > 0 ? ` — ${rooms.length} selected` : ''}
+            </legend>
+            {readyUnits.length === 0 ? (
+              <p className="text-xs text-ink-secondary">
                 No rooms are currently Ready. A room must be marked Ready before a guest can be
                 booked into it — see <Link to="/units" className="font-medium text-brand-600 hover:underline">Units</Link>.
               </p>
+            ) : (
+              <ul className="grid max-h-72 grid-cols-1 gap-x-4 gap-y-1 overflow-y-auto rounded-lg border border-gray-300 p-3 sm:grid-cols-2">
+                {readyUnits.map((u) => {
+                  const room = rooms.find((r) => r.unitId === u.id);
+                  return (
+                    <li key={u.id} className="flex min-h-9 items-center justify-between gap-2">
+                      <label className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(room)}
+                          disabled={!room && rooms.length >= MAX_ROOMS}
+                          onChange={() => toggleRoom(u.id)}
+                        />
+                        {u.code} — {u.name}
+                      </label>
+                      {room && (
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          placeholder="Guests"
+                          aria-label={`Guests in ${u.code}`}
+                          className={`${INPUT_CLASSES} w-24 shrink-0`}
+                          value={room.pax}
+                          onChange={(e) =>
+                            setRooms((prev) => prev.map((r) => (r.unitId === u.id ? { ...r, pax: e.target.value } : r)))
+                          }
+                        />
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             )}
-          </Field>
+            {rooms.length >= MAX_ROOMS && (
+              <p className="text-xs text-ink-secondary">Up to {MAX_ROOMS} rooms at once. Add more from the billing page.</p>
+            )}
+          </fieldset>
           <Field
             label="Rate plan"
             hint={
-              !ratePlanId && suggestedRatePlanId
-                ? `Suggested: ${ratePlanOptions.find((p) => p.id === suggestedRatePlanId)?.name ?? ''}`
+              suggestedPlan
+                ? ratePlanId === suggestedPlan.id
+                  ? 'Suggested for these dates — change it if needed.'
+                  : `Suggested: ${suggestedPlan.name}`
                 : undefined
             }
           >
-            <select className={INPUT_CLASSES} value={ratePlanId} onChange={(e) => setRatePlanId(e.target.value)}>
+            <select className={INPUT_CLASSES} value={ratePlanId} onChange={(e) => setPickedRatePlanId(e.target.value)}>
               <option value="">Select…</option>
               {ratePlanOptions.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
-                  {p.uncoveredUnits.length > 0 ? ' — no rate for this room' : ''}
+                  {p.uncoveredUnits.length > 0 ? ` — no rate for ${p.uncoveredUnits.map((u) => u.unitCode).join(', ')}` : ''}
                 </option>
               ))}
             </select>
