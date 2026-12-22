@@ -853,10 +853,9 @@ async function gatherReceiptLines(bookingIds: string[]): Promise<ComputedReceipt
 // client-submitted line, at all — `lines` comes from gatherReceiptLines
 // above, never from `input`. `deductions` is already fully built by
 // deriveReceiptDeductions below (client-typed plus server-derived
-// DOWNPAYMENT draws) by the time this runs — purely a sum, no further
-// validation, since deriveReceiptDeductions already guarded against a
-// negative total on the client-typed portion before ever computing a
-// draw.
+// DOWNPAYMENT draws) by the time this runs — purely a sum. A preview's
+// draft may come out negative; findIssueBlocker keeps that from ever
+// being issued.
 function computeReceiptTotals(lines: ComputedReceiptLine[], deductions: ComputedReceiptDeduction[]): ComputedReceiptTotals {
   const grandTotal = sumMoney(lines.map((line) => line.amount));
   const totalDeductions = sumMoney(deductions.map((deduction) => deduction.amount));
@@ -928,11 +927,11 @@ function deriveDownpaymentDraws(available: AvailablePayment[], amountNeeded: num
 
 // Spec.md §13 decision 18: DOWNPAYMENT deductions are server-derived,
 // never cashier-typed (receiptDeductionInputSchema already rejects one
-// in `input.deductions`). Client-typed deductions are validated against
-// the grand total first — same DEDUCTIONS_EXCEED_GRAND_TOTAL guard
-// decision 16 built, just moved here — before any payment is drawn
-// down, so a mistyped discount can never be masked by also drawing on a
-// payment.
+// in `input.deductions`). Never refuses: a preview has to answer whatever
+// the draft looks like, because the account summary comes with it. Whether
+// the draft can be issued is findIssueBlocker's question. When typed
+// discounts exceed the charges, no payment is drawn, so a mistyped
+// discount can't be masked by also drawing on one.
 async function deriveReceiptDeductions(
   bookingIds: string[],
   lines: ComputedReceiptLine[],
@@ -949,18 +948,6 @@ async function deriveReceiptDeductions(
   const grandTotal = sumMoney(lines.map((line) => line.amount));
   const clientDeductionTotal = sumMoney(clientDeductions.map((deduction) => deduction.amount));
   const interimDue = roundMoney(grandTotal - clientDeductionTotal);
-
-  // See computeReceiptTotals's own history: a genuine refund-due case
-  // (deductions exceeding what was charged) is a materially different
-  // document from an acknowledgement receipt, so it's rejected outright
-  // rather than silently persisted a negative amount due.
-  if (interimDue < 0) {
-    throw new ApiError(
-      422,
-      'DEDUCTIONS_EXCEED_GRAND_TOTAL',
-      `Deductions total ₱${clientDeductionTotal.toFixed(2)}, which exceeds the grand total of ₱${grandTotal.toFixed(2)} by ₱${Math.abs(interimDue).toFixed(2)}. Adjust the deduction amount(s) before issuing.`,
-    );
-  }
 
   // Spec.md §13 decision 26 (2026-11-15): `available` is always
   // computed and returned, regardless of `applyAvailableCredit` — the
@@ -983,6 +970,35 @@ async function deriveReceiptDeductions(
   return { deductions: [...clientDeductions, ...downpaymentDeductions], draws, available };
 }
 
+interface IssueBlocker {
+  code: 'NO_CHARGES' | 'DEDUCTIONS_EXCEED_GRAND_TOTAL';
+  message: string;
+}
+
+// Why this draft can't be issued as a receipt yet, or null when it can.
+// A receipt can't pay out more than it bills; a guest who has paid ahead
+// of being charged is in credit, which is a balance, not a receipt.
+function findIssueBlocker(lines: ComputedReceiptLine[], deductions: ComputedReceiptDeduction[], chargesTotal: number): IssueBlocker | null {
+  if (lines.length === 0) {
+    return {
+      code: 'NO_CHARGES',
+      message:
+        chargesTotal > 0
+          ? "A receipt can't be issued yet: every posted charge is already on one."
+          : "A receipt can't be issued yet: no charges have been posted.",
+    };
+  }
+  const grandTotal = sumMoney(lines.map((line) => line.amount));
+  const typed = sumMoney(deductions.filter((d) => d.type !== 'DOWNPAYMENT').map((d) => d.amount));
+  if (typed > grandTotal) {
+    return {
+      code: 'DEDUCTIONS_EXCEED_GRAND_TOTAL',
+      message: `A receipt can't be issued yet: discounts of ${peso(typed)} are ${peso(roundMoney(typed - grandTotal))} more than the ${peso(grandTotal)} of charges on it. Post the missing charges or lower the discount.`,
+    };
+  }
+  return null;
+}
+
 // Spec.md §13 decision 23 (2026-11-14): the breakdown behind the
 // balance, not just the final number — the client's own finding was
 // that a client-side re-derivation of this same arithmetic (summing
@@ -996,6 +1012,11 @@ async function deriveReceiptDeductions(
 interface FolioBalanceBreakdown {
   chargesTotal: number;
   paymentsTotal: number;
+  // Recorded but not counted yet: a non-cash payment waits for a manager
+  // to verify it (decision 18).
+  pendingPaymentsTotal: number;
+  // Charges minus payments, never clamped. Negative means the guest has
+  // paid ahead and the resort is holding their money.
   outstandingBalance: number;
 }
 
@@ -1013,7 +1034,8 @@ async function computeFolioBalance(bookingIds: string[]): Promise<FolioBalanceBr
   ]);
   const chargesTotal = sumMoney(charges.map((c) => roundMoney(c.qty * Number(c.unitPrice))));
   const paymentsTotal = sumMoney(payments.filter((p) => isPaymentEffective(p)).map((p) => Number(p.amount)));
-  return { chargesTotal, paymentsTotal, outstandingBalance: roundMoney(chargesTotal - paymentsTotal) };
+  const pendingPaymentsTotal = sumMoney(payments.filter((p) => !isPaymentEffective(p)).map((p) => Number(p.amount)));
+  return { chargesTotal, paymentsTotal, pendingPaymentsTotal, outstandingBalance: roundMoney(chargesTotal - paymentsTotal) };
 }
 
 // Takes the Booking row itself, not just its id — every caller
@@ -1058,7 +1080,8 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
   const lines = await gatherReceiptLines(bookingIds);
   const { deductions, available } = await deriveReceiptDeductions(bookingIds, lines, input);
   const totals = computeReceiptTotals(lines, deductions);
-  const { chargesTotal, paymentsTotal, outstandingBalance } = await computeFolioBalance(bookingIds);
+  const { chargesTotal, paymentsTotal, pendingPaymentsTotal, outstandingBalance } = await computeFolioBalance(bookingIds);
+  const issueBlocker = findIssueBlocker(lines, deductions, chargesTotal);
 
   // Spec.md §13 decision 23 (2026-11-14): the cashier screen's totals
   // bridge (Charges, less payments, less discounts, equals Amount due)
@@ -1071,7 +1094,10 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
   // money), and amountDue is outstandingBalance net of those discounts,
   // exactly the number a cashier building this receipt is working
   // toward.
-  const discountsTotal = sumMoney(totals.deductions.filter((d) => d.type !== 'DOWNPAYMENT').map((d) => d.amount));
+  // Discounts the draft can't carry yet are held out of the summary: with
+  // nothing to discount, they would read as money owed to the guest.
+  const typedDiscounts = sumMoney(totals.deductions.filter((d) => d.type !== 'DOWNPAYMENT').map((d) => d.amount));
+  const discountsTotal = issueBlocker ? 0 : typedDiscounts;
   const amountDue = roundMoney(outstandingBalance - discountsTotal);
   const billingNumberPreview = await peekNextBillingNumber(booking.referenceNo);
   // Spec.md §13 decision 26 (2026-11-15): shown regardless of whether
@@ -1109,7 +1135,10 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
     chargesTotal,
     paymentsTotal,
     discountsTotal,
+    unappliedDiscounts: roundMoney(typedDiscounts - discountsTotal),
+    pendingPaymentsTotal,
     amountDue,
+    issueBlocker,
     billingNumberPreview,
     availableCredit,
   };
@@ -1293,12 +1322,11 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
   const resortIdentity = await getResortIdentityForSnapshot();
   const bookingIds = await gatherBookingIdsForBilling(booking);
   const lines = await gatherReceiptLines(bookingIds);
-  if (lines.length === 0) {
-    throw new ApiError(422, 'NO_CHARGES', 'This folio has no posted charges yet — nothing to issue a receipt for.');
-  }
   const { deductions, draws } = await deriveReceiptDeductions(bookingIds, lines, input);
+  const { chargesTotal, outstandingBalance } = await computeFolioBalance(bookingIds);
+  const blocker = findIssueBlocker(lines, deductions, chargesTotal);
+  if (blocker) throw new ApiError(422, blocker.code, blocker.message);
   const totals = computeReceiptTotals(lines, deductions);
-  const { outstandingBalance } = await computeFolioBalance(bookingIds);
   // Spec.md §13 decision 25 (2026-11-14): clarifies, rather than
   // reverses, decision 16's "typed from the pre-printed receipt
   // booklet" framing — the client's own words: "80512 is the booking

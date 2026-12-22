@@ -40,7 +40,7 @@ export function roomChargeStatus(view: RoomNightsView | undefined): 'none' | 'pa
 }
 
 export function formatPeso(amount: number): string {
-  return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${amount < 0 ? '-' : ''}₱${Math.abs(amount).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 // date is a plain calendar date from the server; read as UTC so no

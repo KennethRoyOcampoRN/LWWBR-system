@@ -1,0 +1,155 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { App } from '../src/App.js';
+
+// The Take Payment card and the account summary (spec.md §13 decision 59).
+
+const reply = (status: number, body: unknown) =>
+  Promise.resolve({ status, ok: status < 300, json: () => Promise.resolve(body) } as Response);
+
+const user = {
+  id: 'user_1', employeeCode: 'L', fullName: 'Cashier', email: null, department: 'FRONT_OFFICE', mustChangePassword: false,
+  roles: ['CASHIER'], permissions: { 'receipt:issue': 'ALL' },
+};
+const booking = { id: 'b1', referenceNo: '80512', guestName: 'Ana Cruz', status: 'CONFIRMED', ratePlanId: null, units: [] };
+const base = {
+  resort: { name: 'Lucky', address: '', cellNo: '', contactNo: '', website: '', facebookUrl: '', logo: null },
+  guest: { name: 'Ana Cruz', address: null, contactNo: null, email: null },
+  lines: [] as object[], deductions: [], grandTotal: 0, totalDeductions: 0, totalAmountDue: 0,
+  chargesTotal: 0, paymentsTotal: 0, discountsTotal: 0, unappliedDiscounts: 0, pendingPaymentsTotal: 0,
+  outstandingBalance: 0, amountDue: 0, issueBlocker: null as { code: string; message: string } | null,
+  billingNumberPreview: '80512-01', availableCredit: [],
+};
+const noCharges = { ...base, issueBlocker: { code: 'NO_CHARGES', message: "A receipt can't be issued yet: no charges have been posted." } };
+const charged = {
+  ...base, lines: [{ description: 'Room', qty: 1, unitPrice: 5000, amount: 5000 }],
+  grandTotal: 5000, totalAmountDue: 5000, chargesTotal: 5000, outstandingBalance: 5000, amountDue: 5000,
+};
+const inCredit = { ...noCharges, paymentsTotal: 2000, outstandingBalance: -2000, amountDue: -2000 };
+const failure = () => reply(500, { error: { code: 'X', message: 'Server hiccup.' } });
+
+type Draft = { deductions?: { amount: number }[] };
+async function open(preview: (call: number, body: Draft) => Promise<Response>, payments: () => Promise<Response> = () => reply(200, { payments: [] })) {
+  const drafts: Draft[] = [];
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const isPost = init?.method === 'POST';
+    if (url.endsWith('/auth/me')) return reply(200, { user });
+    if (url.endsWith('/receipts/preview')) {
+      drafts.push(JSON.parse(init!.body as string) as Draft);
+      return preview(drafts.length, drafts[drafts.length - 1]!);
+    }
+    if (url.endsWith('/payments')) return isPost ? reply(201, { payment: {} }) : payments();
+    if (url.endsWith('/receipts')) {
+      return isPost
+        ? reply(201, { receipt: { ...charged, id: 'r1', billingNumberFull: '80512-01', status: 'ISSUED', issuedAt: '2026-12-22T01:00:00Z', preparedByName: 'Cashier' } })
+        : reply(200, { receipts: [] });
+    }
+    if (url.endsWith('/bookings/b1')) return reply(200, { booking });
+    if (url.endsWith('/folio-charges')) return reply(200, { folioCharges: [] });
+    if (url.endsWith('/room-nights')) return reply(200, { rooms: [] });
+    if (url.endsWith('/unsettled-fnb-charges')) return reply(200, { charges: [] });
+    if (url.includes('/rate-plans')) return reply(200, { ratePlans: [], suggestedRatePlanId: null });
+    if (url.endsWith('/units')) return reply(200, { units: [] });
+    return reply(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+  }));
+  window.history.pushState({}, '', '/billing/b1');
+  render(<App />);
+  await screen.findByRole('button', { name: 'Record payment' });
+  await waitFor(() => expect(drafts.length).toBeGreaterThan(0));
+  return { ui: userEvent.setup(), drafts };
+}
+
+const takePayment = () => screen.getByRole('heading', { name: 'Take Payment' }).closest('section')!;
+
+async function record(ui: ReturnType<typeof userEvent.setup>, amount: string, method = 'CASH') {
+  await ui.selectOptions(within(takePayment()).getByLabelText('Method'), method);
+  await ui.type(within(takePayment()).getByLabelText('Amount'), amount);
+  await ui.click(screen.getByRole('button', { name: 'Record payment' }));
+}
+
+async function addDiscount(ui: ReturnType<typeof userEvent.setup>) {
+  await ui.click(screen.getByRole('button', { name: 'Add discount' }));
+  await ui.type(screen.getByLabelText('Label'), 'Promo');
+  await ui.type(screen.getAllByLabelText('Amount').at(-1)!, '300');
+  await ui.click(screen.getAllByRole('button', { name: /^Add/ }).at(-1)!);
+}
+
+describe('BillingPage — balance after an action', () => {
+  it('hides every total and says so when the refresh after a payment fails, then recovers', async () => {
+    const { ui } = await open((n) => (n === 1 ? reply(200, charged) : n === 2 ? failure() : reply(200, { ...charged, paymentsTotal: 2000, outstandingBalance: 3000, amountDue: 3000, totalAmountDue: 3000 })));
+    expect((await screen.findAllByText('₱5,000.00')).length).toBeGreaterThan(1);
+
+    await record(ui, '2000');
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Amount due is out of date');
+    expect(alert).toHaveTextContent('Server hiccup.');
+    expect(within(takePayment()).getByRole('status')).toHaveTextContent("₱2,000.00 Cash recorded. Don't take it again");
+    expect(screen.queryByText('₱5,000.00')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Issue receipt' })).toBeDisabled();
+
+    await ui.click(screen.getByRole('button', { name: 'Refresh totals' }));
+    expect((await screen.findAllByText('₱3,000.00')).length).toBeGreaterThan(1);
+    expect(screen.queryByText('Amount due is out of date')).not.toBeInTheDocument();
+  });
+
+  it('shows a deposit taken before any charge as guest credit, and says why no receipt can be issued', async () => {
+    const { ui } = await open((n) => reply(200, n === 1 ? noCharges : inCredit));
+    await record(ui, '2000');
+
+    await waitFor(() => expect(screen.getAllByText('Guest credit')).toHaveLength(2));
+    expect(screen.getAllByText('₱2,000.00').length).toBeGreaterThan(1);
+    expect(screen.queryByText('Amount due')).not.toBeInTheDocument();
+    expect(within(takePayment()).getByRole('status')).toHaveTextContent('It counts now.');
+    expect(screen.getByText(/no charges have been posted/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Issue receipt' })).toBeDisabled();
+  });
+
+  it('says a GCash payment is waiting for a manager when Amount due does not move', async () => {
+    const { ui } = await open((n) => reply(200, n === 1 ? charged : { ...charged, pendingPaymentsTotal: 2000 }));
+    await record(ui, '2000', 'GCASH');
+
+    expect(await screen.findByText(/₱2,000.00 more is recorded but not counted/)).toBeInTheDocument();
+    expect(within(takePayment()).getByRole('status')).toHaveTextContent('once a manager verifies it');
+  });
+
+  it('ignores an older answer that arrives after a newer one', async () => {
+    let answerLate: (r: Response) => void = () => {};
+    const { ui, drafts } = await open((n) => {
+      if (n === 1) return reply(200, charged);
+      if (n === 2) return new Promise<Response>((resolve) => (answerLate = resolve));
+      return reply(200, { ...charged, outstandingBalance: 3000, amountDue: 3000, totalAmountDue: 3000 });
+    });
+    await record(ui, '1000');
+    await waitFor(() => expect(drafts).toHaveLength(2));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Record payment' })).toBeEnabled());
+    await record(ui, '1000');
+    expect((await screen.findAllByText('₱3,000.00')).length).toBeGreaterThan(1);
+
+    answerLate(await reply(200, { ...charged, outstandingBalance: 4000, amountDue: 4000, totalAmountDue: 4000 }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText('₱4,000.00')).not.toBeInTheDocument();
+  });
+
+  it('re-totals when a discount is added, and drops it when starting another receipt', async () => {
+    const { ui, drafts } = await open(() => reply(200, charged));
+    await addDiscount(ui);
+    await waitFor(() => expect(drafts.at(-1)!.deductions).toMatchObject([{ amount: 300 }]));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Issue receipt' })).toBeEnabled());
+    await ui.click(screen.getByRole('button', { name: 'Issue receipt' }));
+    const before = drafts.length;
+    await ui.click(await screen.findByRole('button', { name: /another receipt/i }));
+    await waitFor(() => expect(drafts.length).toBeGreaterThan(before));
+    for (const draft of drafts.slice(before)) expect(draft.deductions ?? []).toEqual([]);
+  });
+
+  it('never shows an empty payment history because the list failed to load', async () => {
+    const { ui } = await open(() => reply(200, charged), failure);
+    await ui.click(screen.getByRole('button', { name: 'Payment history' }));
+    expect(await screen.findByText(/recent payments may be missing/)).toBeInTheDocument();
+    expect(screen.queryByText('No payments recorded yet.')).not.toBeInTheDocument();
+  });
+});

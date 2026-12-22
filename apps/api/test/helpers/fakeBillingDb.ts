@@ -38,9 +38,10 @@ export function createFakeBillingDb() {
     },
     roomNight: { ratePlan: (r) => table('ratePlan').find((p) => p.id === r.ratePlanId) ?? null },
     ratePlan: { rates: (r) => table('ratePlanRate').filter((x) => x.ratePlanId === r.id) },
+    payment: { settlements: (r) => table('folioSettlement').filter((x) => x.paymentId === r.id) },
     receiptLine: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
   };
-  const targets: Record<string, string> = { unit: 'unit', booking: 'booking', nights: 'roomNight', units: 'bookingUnit', unitType: 'unitType', ratePlan: 'ratePlan', overrides: 'folioChargeOverride', rates: 'ratePlanRate', receipt: 'receipt' };
+  const targets: Record<string, string> = { unit: 'unit', booking: 'booking', nights: 'roomNight', units: 'bookingUnit', unitType: 'unitType', ratePlan: 'ratePlan', overrides: 'folioChargeOverride', rates: 'ratePlanRate', receipt: 'receipt', settlements: 'folioSettlement' };
 
   function matches(model: string, row: Row, where: Where): boolean {
     return Object.entries(where ?? {}).every(([key, want]) => {
@@ -96,7 +97,7 @@ export function createFakeBillingDb() {
       findUniqueOrThrow: async (args: Row) => expand(model, one(args), args),
       create: async ({ data }: Row) => {
         if (model === 'roomNight' && table(model).some((r) => r.bookingUnitId === data.bookingUnitId && r.date === data.date)) throw knownError('P2002');
-        const defaults: Row = model === 'folioCharge' ? { status: 'POSTED', chargeType: 'OVERNIGHT', parentChargeId: null } : {};
+        const defaults: Row = model === 'payment' ? { status: 'PENDING', submittedAt: new Date() } : model === 'folioCharge' ? { status: 'POSTED', chargeType: 'OVERNIGHT', parentChargeId: null } : {};
         const { units, ...plain } = data;
         const row: Row = { id: `${model}_${nextId++}`, deletedAt: null, releasedAt: null, createdAt: new Date(Date.now() + nextId), ...defaults, ...plain };
         table(model).push(row);

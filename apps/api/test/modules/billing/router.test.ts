@@ -1004,12 +1004,10 @@ describe('Receipt preview', () => {
 
   // Client decision, 2026-11-04: nothing capped totalDeductions against
   // grandTotal — a mistyped downpayment could otherwise yield a receipt
-  // with a negative Total Amount Due. Rejected outright rather than
-  // silently persisted; a genuine refund-due case is a different
-  // document, out of scope here. Checked in preview (not just at the
-  // real issue call) so the cashier sees this before attempting to
-  // issue, not after.
-  it('422s when deductions exceed the grand total, naming the overage', async () => {
+  // with a negative Total Amount Due. Issuing refuses it.
+  // The preview only names it (decision 59): it also carries the
+  // account's balance, which must never be withheld.
+  it('answers with the reason it cannot be issued when deductions exceed the grand total, naming the overage', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     mockPrisma.booking.findFirst.mockResolvedValue(booking);
     mockPrisma.setting.findUnique.mockResolvedValue(resortIdentitySetting);
@@ -1025,9 +1023,10 @@ describe('Receipt preview', () => {
         deductions: [{ type: 'DISCOUNT_PROMO', label: 'Promo', amount: 1500 }],
       });
 
-    expect(res.status).toBe(422);
-    expect(res.body.error.code).toBe('DEDUCTIONS_EXCEED_GRAND_TOTAL');
-    expect(res.body.error.message).toContain('400.00');
+    expect(res.status).toBe(200);
+    expect(res.body.issueBlocker.code).toBe('DEDUCTIONS_EXCEED_GRAND_TOTAL');
+    expect(res.body.issueBlocker.message).toContain('400.00');
+    expect(res.body.outstandingBalance).toBe(1100);
   });
 });
 

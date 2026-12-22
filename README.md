@@ -9561,3 +9561,20 @@ refused, not charged at Standard.
   Plans screen, where their dates can now be edited.
 
 Existing bookings keep their current charges until someone changes them.
+
+### Amount due after a payment (spec.md §13 decision 59), 2026-12-22
+
+No database step. Deploy the API and web app together.
+
+- A guest who has paid more than they've been charged shows as "Guest
+  credit", with the amount, on the summary and the printed receipt.
+- If the totals can't be refreshed after a change, they are hidden and
+  the summary says so, with a "Refresh totals" button. The Take Payment
+  card confirms the payment was recorded.
+- GCash, bank and card payments still count only once a manager verifies
+  them. The summary now shows how much is waiting.
+- A receipt that can't be issued yet says why, next to the Issue button.
+
+Known problem: a payment recorded with the kind "Refund" raises the
+guest's credit instead of lowering it. Don't use it until this is
+decided.

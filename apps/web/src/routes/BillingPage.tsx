@@ -120,7 +120,14 @@ interface PreviewResponse {
   chargesTotal: number;
   paymentsTotal: number;
   discountsTotal: number;
+  // Typed discounts left out of the totals above because there are no
+  // charges yet for them to come off.
+  unappliedDiscounts: number;
+  // Recorded, but waiting for a manager to verify before it counts.
+  pendingPaymentsTotal: number;
   amountDue: number;
+  // Why this draft can't be issued as a receipt yet.
+  issueBlocker: { code: string; message: string } | null;
   // Spec.md §13 decision 25 (2026-11-14): display-only — what a receipt
   // would be numbered if issued right now, computed server-side from
   // booking.referenceNo (peekNextBillingNumber). No cashier input
@@ -409,6 +416,7 @@ export function BillingPage() {
   const [paymentForm, setPaymentForm] = useState(EMPTY_PAYMENT_FORM);
   const [postingPayment, setPostingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [recordedPayment, setRecordedPayment] = useState<{ amount: number; method: PaymentMethodKey } | null>(null);
   // Spec.md §13 decision 20: past receipts for this booking, and the
   // void action — same confirm-dialog-with-required-reason shape as
   // every other void/revert in this file.
@@ -521,6 +529,14 @@ export function BillingPage() {
   const [nightsOfStay, setNightsOfStay] = useState('');
 
   const [previewing, setPreviewing] = useState(false);
+  // Set when the last refresh failed: the figures in `preview` are from
+  // before whatever just happened, so no money amount from it is shown.
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const latestPreview = useRef(0);
+  // A list that failed to reload keeps what it had and says so. Emptying
+  // it would read as "that payment was never recorded".
+  const [paymentsStale, setPaymentsStale] = useState(false);
+  const [chargesStale, setChargesStale] = useState(false);
   const [issuing, setIssuing] = useState(false);
   const [issueError, setIssueError] = useState<string | null>(null);
   const [issuedReceipt, setIssuedReceipt] = useState<IssuedReceipt | null>(null);
@@ -577,31 +593,40 @@ export function BillingPage() {
   // very next preview call would still send the stale, pre-click value.
   function runPreview(overrides?: Partial<ReturnType<typeof draftBody>>) {
     if (!bookingId) return Promise.resolve();
+    // Only the newest request may set the figures: an older one answering
+    // late would put back totals from before the last action.
+    const request = ++latestPreview.current;
+    const isLatest = () => request === latestPreview.current;
     setPreviewing(true);
     setIssueError(null);
     return api
       .post<PreviewResponse>(`/bookings/${bookingId}/receipts/preview`, { ...draftBody(), ...overrides })
       .then((res) => {
+        if (!isLatest()) return;
         setPreview(res);
+        setSummaryError(null);
         if (!guestContactNo && res.guest.contactNo) setGuestContactNo(res.guest.contactNo);
         if (!guestEmail && res.guest.email) setGuestEmail(res.guest.email);
       })
       .catch((err) => {
-        if (err instanceof ApiRequestError && err.code === 'DEDUCTIONS_EXCEED_GRAND_TOTAL') {
-          setIssueError(err.message);
-          return;
-        }
-        setPreview('error');
+        if (!isLatest()) return;
+        setSummaryError(err instanceof ApiRequestError ? err.message : 'The server could not be reached.');
+        setPreview((current) => (current === 'loading' ? 'error' : current));
       })
-      .finally(() => setPreviewing(false));
+      .finally(() => {
+        if (isLatest()) setPreviewing(false);
+      });
   }
 
   function refetchFolio() {
     if (!bookingId) return;
     api
       .get<{ folioCharges: FolioChargeRow[] }>(`/bookings/${bookingId}/folio-charges`)
-      .then((res) => setFolioCharges(res.folioCharges))
-      .catch(() => setFolioCharges([]));
+      .then((res) => {
+        setFolioCharges(res.folioCharges);
+        setChargesStale(false);
+      })
+      .catch(() => setChargesStale(true));
     api
       .get<{ rooms: RoomNightsView[] }>(`/bookings/${bookingId}/room-nights`)
       .then((res) => setRoomNights(res.rooms))
@@ -619,8 +644,11 @@ export function BillingPage() {
     if (!bookingId) return;
     api
       .get<{ payments: PaymentRow[] }>(`/bookings/${bookingId}/payments`)
-      .then((res) => setPayments(res.payments))
-      .catch(() => setPayments([]));
+      .then((res) => {
+        setPayments(res.payments);
+        setPaymentsStale(false);
+      })
+      .catch(() => setPaymentsStale(true));
   }
 
   // Spec.md §13 decision 20: refetched alongside the folio — voiding a
@@ -837,6 +865,7 @@ export function BillingPage() {
     if (!(amount > 0)) return;
     setPostingPayment(true);
     setPaymentError(null);
+    setRecordedPayment(null);
     try {
       await api.post(`/bookings/${bookingId}/payments`, {
         amount,
@@ -844,6 +873,7 @@ export function BillingPage() {
         kind: paymentForm.kind,
         referenceNo: paymentForm.referenceNo.trim() || undefined,
       });
+      setRecordedPayment({ amount, method: paymentForm.method });
       setPaymentForm(EMPTY_PAYMENT_FORM);
       refetchPayments();
       void runPreview();
@@ -866,6 +896,7 @@ export function BillingPage() {
     setPaymentError(null);
     try {
       await api.delete(`/payments/${paymentId}`);
+      setRecordedPayment(null);
       refetchPayments();
       void runPreview();
     } catch (err) {
@@ -1025,15 +1056,22 @@ export function BillingPage() {
     }
   }
 
+  // Discounts are part of the draft the server totals, so every change
+  // re-totals. Passed explicitly: state isn't updated until next render.
+  function changeDeductions(next: typeof deductions) {
+    setDeductions(next);
+    void runPreview({ deductions: next });
+  }
+
   function commitDeduction() {
     const amount = Number(deductionForm.amount);
     if (!deductionForm.label.trim() || !(amount > 0)) return;
-    setDeductions((ds) => [...ds, { type: deductionForm.type, label: deductionForm.label.trim(), amount }]);
+    changeDeductions([...deductions, { type: deductionForm.type, label: deductionForm.label.trim(), amount }]);
     setDeductionForm(EMPTY_DEDUCTION_FORM);
   }
 
   function removeDeduction(index: number) {
-    setDeductions((ds) => ds.filter((_, i) => i !== index));
+    changeDeductions(deductions.filter((_, i) => i !== index));
   }
 
   function startEditDeduction(index: number) {
@@ -1053,9 +1091,7 @@ export function BillingPage() {
     if (editingDeductionIndex === null) return;
     const amount = Number(editDeductionAmount);
     if (!editDeductionLabel.trim() || !(amount > 0) || !editDeductionReason.trim()) return;
-    setDeductions((ds) =>
-      ds.map((d, i) => (i === editingDeductionIndex ? { ...d, label: editDeductionLabel.trim(), amount } : d)),
-    );
+    changeDeductions(deductions.map((d, i) => (i === editingDeductionIndex ? { ...d, label: editDeductionLabel.trim(), amount } : d)));
     setEditingDeductionIndex(null);
   }
 
@@ -1187,10 +1223,9 @@ export function BillingPage() {
   function startAnotherReceipt() {
     setIssuedReceipt(null);
     setViewedPastReceipt(false);
-    setDeductions([]);
     refetchFolio();
     refetchReceipts();
-    void runPreview();
+    changeDeductions([]);
   }
 
   // Spec.md §13 decision 25 (2026-11-14): "Current charges" never
@@ -1331,6 +1366,7 @@ export function BillingPage() {
   // activeUnits above rather than re-narrowing `preview` inline at each
   // JSX site.
   const previewData = preview !== 'loading' && preview !== 'error' ? preview : null;
+  const isCredit = previewData !== null && previewData.outstandingBalance < 0;
   // Spec.md §13 decision 25 (2026-11-14): "Current charges" — never a
   // receipted or voided row (see folioCharges's own state comment).
   const activeCharges = folioCharges.filter((c) => c.status !== 'VOIDED' && !c.hasBeenReceipted);
@@ -1391,7 +1427,14 @@ export function BillingPage() {
       )}
 
       {preview === 'loading' && <p className="text-sm text-ink-secondary">Loading…</p>}
-      {preview === 'error' && <p role="alert">Could not load this booking.</p>}
+      {preview === 'error' && (
+        <div role="alert" className="flex flex-col items-start gap-2">
+          <p>Could not load this booking. {summaryError}</p>
+          <Button type="button" variant="secondary" onClick={() => void runPreview()} disabled={previewing}>
+            Try again
+          </Button>
+        </div>
+      )}
 
       {/* Spec.md §13 decision 25 (2026-11-14): third redesign pass,
           replacing decision 23's "Charges list + bridge, left; Take
@@ -1572,15 +1615,37 @@ export function BillingPage() {
                     </button>
                   </div>
                 )}
-                <div>
-                  <p className={`${CAPTION} font-medium uppercase tracking-wide`}>Amount due</p>
+                {/* Money figures from before the last action must never
+                    pass for current: the cashier's next move would be to
+                    take the payment again. */}
+                {summaryError ? (
+                  <div role="alert" className="flex flex-col items-start gap-2 rounded-lg border-2 border-danger-600 bg-danger-50 p-3 text-sm text-ink">
+                    <p className="text-base font-semibold">Amount due is out of date</p>
+                    <p>
+                      The totals couldn't be refreshed after the last change, so they are hidden. Don't take a payment until they are back. {summaryError}
+                    </p>
+                    <Button type="button" variant="secondary" onClick={() => {
+                        void runPreview();
+                        refetchFolio();
+                        refetchPayments();
+                      }} disabled={previewing}>
+                      {previewing ? 'Refreshing…' : 'Refresh totals'}
+                    </Button>
+                  </div>
+                ) : (
+                <div aria-busy={previewing}>
+                  <p className={`${CAPTION} font-medium uppercase tracking-wide`}>
+                    {isCredit ? 'Guest credit' : 'Amount due'}
+                    {previewing && ' — updating…'}
+                  </p>
                   {/* Visual redesign round 2 (spec.md §13 decision 40):
-                      the one hero figure on this page — NUMERIC_HERO,
-                      not a hand-typed text-4xl, so a future page can't
-                      invent a third number size the way this one and
-                      Command Center's KPI tiles already had before
-                      this round. */}
-                  <p className={NUMERIC_HERO}>{formatPeso(preview.outstandingBalance)}</p>
+                      NUMERIC_HERO, the one hero figure on this page. */}
+                  <p className={NUMERIC_HERO}>{formatPeso(Math.abs(preview.outstandingBalance))}</p>
+                  {isCredit && (
+                    <p className="mt-0.5 text-sm text-ink-secondary">
+                      Paid ahead: the guest owes nothing yet, and this comes off the bill as charges are posted.
+                    </p>
+                  )}
                   {/* Spec.md §13 decision 52 (2026-12-21), client
                       testing: a label beside the figure itself, not
                       just the notice box below — the client's own
@@ -1601,6 +1666,7 @@ export function BillingPage() {
                     </p>
                   )}
                 </div>
+                )}
                 {/* Spec.md §13 decision 52 (2026-12-21), client testing:
                     the booking's own screenshot — Amount due ₱0.00 with
                     nothing posted — read as a settled bill, not as "not
@@ -1631,6 +1697,7 @@ export function BillingPage() {
                     totals below: this one covers every charge ever
                     posted (receipted or not); that one covers only
                     what the next receipt would bill. */}
+                {!summaryError && (
                 <div className="flex flex-col gap-1 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm">
                   <div className="flex justify-between">
                     <span>Charges</span>
@@ -1645,10 +1712,21 @@ export function BillingPage() {
                     <span className="font-mono tabular-nums">-{formatPeso(preview.discountsTotal)}</span>
                   </div>
                   <div className="flex justify-between border-t border-gray-300 pt-1 text-base font-semibold text-ink">
-                    <span>Amount due</span>
-                    <span className="font-mono tabular-nums">{formatPeso(preview.amountDue)}</span>
+                    <span>{preview.amountDue < 0 ? 'Guest credit' : 'Amount due'}</span>
+                    <span className="font-mono tabular-nums">{formatPeso(Math.abs(preview.amountDue))}</span>
                   </div>
+                  {preview.pendingPaymentsTotal > 0 && (
+                    <p className="text-xs font-medium text-warning-600">
+                      {formatPeso(preview.pendingPaymentsTotal)} more is recorded but not counted: it needs a manager to verify it.
+                    </p>
+                  )}
+                  {preview.unappliedDiscounts > 0 && (
+                    <p className="text-xs text-ink-secondary">
+                      Discounts of {formatPeso(preview.unappliedDiscounts)} aren't counted until this receipt has enough charges.
+                    </p>
+                  )}
                 </div>
+                )}
               </div>
             </Card>
 
@@ -1659,6 +1737,16 @@ export function BillingPage() {
               {paymentError && (
                 <p role="alert" className="text-sm font-medium text-danger-600">
                   {paymentError}
+                </p>
+              )}
+              {recordedPayment && (
+                <p role="status" className="text-sm font-medium text-ink">
+                  {formatPeso(recordedPayment.amount)} {PAYMENT_METHOD_LABELS[recordedPayment.method]} recorded.{' '}
+                  {summaryError
+                    ? "Don't take it again: only the totals failed to refresh."
+                    : recordedPayment.method === 'CASH'
+                      ? 'It counts now.'
+                      : 'The totals change once a manager verifies it.'}
                 </p>
               )}
               <form
@@ -2387,7 +2475,17 @@ export function BillingPage() {
                 title="Payment history"
                 description="Cash counts toward the balance immediately; GCash, bank transfer and card wait for a manager to verify them."
               >
-                <DataTable columns={paymentColumns} rows={payments} rowKey={(p) => p.id} emptyMessage="No payments recorded yet." />
+                {paymentsStale && (
+                  <div role="alert" className="flex flex-wrap items-center gap-3 text-sm font-medium text-danger-600">
+                    <span>This list couldn't be refreshed, so recent payments may be missing.</span>
+                    <Button type="button" variant="secondary" onClick={refetchPayments}>
+                      Reload payments
+                    </Button>
+                  </div>
+                )}
+                {(!paymentsStale || payments.length > 0) && (
+                  <DataTable columns={paymentColumns} rows={payments} rowKey={(p) => p.id} emptyMessage="No payments recorded yet." />
+                )}
               </Section>
             )}
 
@@ -2404,7 +2502,9 @@ export function BillingPage() {
             >
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm text-ink-secondary">
-                  {activeCharges.length === 0 ? 'Nothing to bill yet.' : `${activeCharges.length} charge(s) ready to receipt.`}
+                  {chargesStale
+                    ? "This list couldn't be refreshed, so recent charges may be missing."
+                    : activeCharges.length === 0 ? 'Nothing to bill yet.' : `${activeCharges.length} charge(s) ready to receipt.`}
                 </p>
                 {/* Spec.md §13 decision 25: display-only — computed
                     server-side from booking.referenceNo, never typed.
@@ -2474,7 +2574,7 @@ export function BillingPage() {
                   that would otherwise just show its effect as a fait
                   accompli — says how much, from which payment, and
                   when, and lets the cashier decide per receipt. */}
-              {preview.availableCredit.length > 0 && (
+              {!summaryError && preview.availableCredit.length > 0 && (
                 <div className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">
                   <p className="font-medium text-ink">Unapplied payment credit available</p>
                   <ul className="flex flex-col gap-1">
@@ -2507,6 +2607,15 @@ export function BillingPage() {
                   narrower number than the header box's whole-account
                   bridge above, clearly headed so the two are never
                   mistaken for each other. */}
+              {summaryError && (
+                <p className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm font-medium text-ink">
+                  The totals are out of date. Refresh them at the top of the page before issuing a receipt.
+                </p>
+              )}
+              {preview.issueBlocker && !summaryError && (
+                <p className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm font-medium text-ink">{preview.issueBlocker.message}</p>
+              )}
+              {!preview.issueBlocker && !summaryError && (
               <div className="flex flex-col gap-1 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm">
                 <p className="text-xs font-medium uppercase tracking-wide text-ink-secondary">Totals for this receipt</p>
                 <div className="flex justify-between">
@@ -2522,11 +2631,12 @@ export function BillingPage() {
                   <span>{formatPeso(preview.totalAmountDue)}</span>
                 </div>
               </div>
+              )}
               {/* Spec.md §13 decision 26: the client's own finding — a
                   receipt reading ₱0.00 due while the account still
                   reads a balance needs explaining, or a cashier prints
                   and lets the guest leave still owing money. */}
-              {preview.totalAmountDue === 0 && preview.outstandingBalance > 0 && (
+              {!summaryError && !preview.issueBlocker && preview.totalAmountDue === 0 && preview.outstandingBalance > 0 && (
                 <p className="text-sm font-medium text-amber-700">
                   This receipt is fully covered, but the account still has an outstanding balance of{' '}
                   {formatPeso(preview.outstandingBalance)} from other charges or receipts.
@@ -2553,7 +2663,7 @@ export function BillingPage() {
                 <Field label="Prepared by">
                   <input className={INPUT_CLASSES} value={preparedByName} onChange={(e) => setPreparedByName(e.target.value)} />
                 </Field>
-                <Button type="submit" disabled={issuing || !preparedByName.trim() || preview.lines.length === 0}>
+                <Button type="submit" disabled={issuing || !preparedByName.trim() || Boolean(preview.issueBlocker) || Boolean(summaryError) || previewing}>
                   {issuing ? 'Issuing…' : 'Issue receipt'}
                 </Button>
               </form>
@@ -2775,8 +2885,8 @@ function IssuedReceiptView({
             {/* Spec.md §13 decision 18: printed layout addition — the
                 client's own sample receipt has no such line. */}
             <div className="flex justify-between text-ink-secondary">
-              <span>Running Balance</span>
-              <span>{formatPeso(receipt.outstandingBalance)}</span>
+              <span>{receipt.outstandingBalance < 0 ? 'Guest Credit' : 'Running Balance'}</span>
+              <span>{formatPeso(Math.abs(receipt.outstandingBalance))}</span>
             </div>
           </div>
 
