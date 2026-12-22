@@ -17,7 +17,7 @@ const base = {
   resort: { name: 'Lucky', address: '', cellNo: '', contactNo: '', website: '', facebookUrl: '', logo: null },
   guest: { name: 'Ana Cruz', address: null, contactNo: null, email: null },
   lines: [] as object[], deductions: [], grandTotal: 0, totalDeductions: 0, totalAmountDue: 0,
-  chargesTotal: 0, paymentsTotal: 0, discountsTotal: 0, unappliedDiscounts: 0, pendingPaymentsTotal: 0,
+  chargesTotal: 0, paymentsTotal: 0, discountsTotal: 0, unappliedDiscounts: 0, pendingPaymentsTotal: 0, refundsTotal: 0, pendingRefundsTotal: 0,
   outstandingBalance: 0, amountDue: 0, issueBlocker: null as { code: string; message: string } | null,
   billingNumberPreview: '80512-01', availableCredit: [],
 };
@@ -30,7 +30,7 @@ const inCredit = { ...noCharges, paymentsTotal: 2000, outstandingBalance: -2000,
 const failure = () => reply(500, { error: { code: 'X', message: 'Server hiccup.' } });
 
 type Draft = { deductions?: { amount: number }[] };
-async function open(preview: (call: number, body: Draft) => Promise<Response>, payments: () => Promise<Response> = () => reply(200, { payments: [] })) {
+async function open(preview: (call: number, body: Draft) => Promise<Response>, payments: () => Promise<Response> = () => reply(200, { payments: [] }), postPayment: (body: Record<string, unknown>) => Promise<Response> = () => reply(201, { payment: {} })) {
   const drafts: Draft[] = [];
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -40,7 +40,7 @@ async function open(preview: (call: number, body: Draft) => Promise<Response>, p
       drafts.push(JSON.parse(init!.body as string) as Draft);
       return preview(drafts.length, drafts[drafts.length - 1]!);
     }
-    if (url.endsWith('/payments')) return isPost ? reply(201, { payment: {} }) : payments();
+    if (url.endsWith('/payments')) return isPost ? postPayment(JSON.parse(init!.body as string) as Record<string, unknown>) : payments();
     if (url.endsWith('/receipts')) {
       return isPost
         ? reply(201, { receipt: { ...charged, id: 'r1', billingNumberFull: '80512-01', status: 'ISSUED', issuedAt: '2026-12-22T01:00:00Z', preparedByName: 'Cashier' } })
@@ -151,5 +151,35 @@ describe('BillingPage — balance after an action', () => {
     await ui.click(screen.getByRole('button', { name: 'Payment history' }));
     expect(await screen.findByText(/recent payments may be missing/)).toBeInTheDocument();
     expect(screen.queryByText('No payments recorded yet.')).not.toBeInTheDocument();
+  });
+
+  it('confirms a refund bigger than the credit with the numbers, and shows it apart from payments', async () => {
+    const posted: Record<string, unknown>[] = [];
+    const { ui } = await open(
+      () => reply(200, posted.some((b) => b.confirmRefundOverCredit) ? { ...charged, paymentsTotal: 2000, refundsTotal: 800, outstandingBalance: 3800, amountDue: 3800 } : charged),
+      () => reply(200, { payments: [{ id: 'p1', amount: 800, method: 'CASH', kind: 'REFUND', status: 'PENDING', submittedAt: '2026-12-22T01:00:00Z', submittedBy: { fullName: 'C' } }] }),
+      (body) => {
+        posted.push(body);
+        return body.confirmRefundOverCredit
+          ? reply(201, { payment: {} })
+          : reply(409, { error: { code: 'REFUND_EXCEEDS_CREDIT', message: 'Would leave them owing ₱300.00.' } });
+      },
+    );
+    await ui.selectOptions(within(takePayment()).getByLabelText('Kind'), 'REFUND');
+    await ui.type(within(takePayment()).getByLabelText('Amount'), '80');
+    await ui.click(screen.getByRole('button', { name: 'Record refund' }));
+    expect(await within(takePayment()).findByRole('alert')).toHaveTextContent('owing ₱300.00');
+
+    // Changing the amount withdraws the confirmation it no longer matches.
+    await ui.type(within(takePayment()).getByLabelText('Amount'), '0');
+    expect(within(takePayment()).queryByRole('alert')).not.toBeInTheDocument();
+    await ui.click(screen.getByRole('button', { name: 'Record refund' }));
+    await ui.click(await screen.findByRole('button', { name: 'Refund anyway' }));
+
+    await waitFor(() => expect(posted.at(-1)).toMatchObject({ amount: 800, kind: 'REFUND', confirmRefundOverCredit: true }));
+    expect(await screen.findByText('Plus refunds given')).toBeInTheDocument();
+    expect(within(takePayment()).getByRole('status')).toHaveTextContent('₱800.00 Cash refund recorded.');
+    await ui.click(screen.getByRole('button', { name: 'Payment history' }));
+    expect((await screen.findAllByText('-₱800.00')).length).toBeGreaterThan(0);
   });
 });

@@ -9575,6 +9575,25 @@ No database step. Deploy the API and web app together.
   them. The summary now shows how much is waiting.
 - A receipt that can't be issued yet says why, next to the Issue button.
 
-Known problem: a payment recorded with the kind "Refund" raises the
-guest's credit instead of lowering it. Don't use it until this is
-decided.
+### Refunds lower the guest's credit (spec.md §13 decision 60), 2026-12-22
+
+No database step. Deploy the API and web app together.
+
+A payment recorded with the kind "Refund" was counted as money received.
+It now counts as money given back. Refunding more than the guest's credit
+asks for confirmation and shows what they would owe.
+
+**Before deploying, list the refunds already recorded.** Each one raises
+that booking's balance by twice its amount, because it was counted the
+wrong way round. (GCash, bank and card refunds only count once verified.)
+
+```sql
+SELECT b."referenceNo", b."guestName", p.amount, p.method, p.status, p."submittedAt",
+       EXISTS (SELECT 1 FROM "FolioSettlement" s WHERE s."paymentId" = p.id AND s."deletedAt" IS NULL) AS "onReceipt"
+FROM "Payment" p JOIN "Booking" b ON b.id = p."bookingId"
+WHERE p.kind = 'REFUND' AND p."deletedAt" IS NULL AND p.status <> 'REJECTED'
+ORDER BY p."submittedAt";
+```
+
+Where `onReceipt` is true, an issued receipt used that refund as a
+payment. Void and reissue that receipt.

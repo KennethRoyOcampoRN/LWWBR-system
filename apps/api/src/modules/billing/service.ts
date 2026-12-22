@@ -682,7 +682,8 @@ export async function listAllPayments(query: ListPaymentsQuery) {
 }
 
 export async function submitPayment(bookingId: string, input: SubmitPaymentInput, actor: BillingActor) {
-  await requireBooking(bookingId);
+  const booking = await requireBooking(bookingId);
+  if (input.kind === 'REFUND' && !input.confirmRefundOverCredit) await assertRefundWithinCredit(booking, input.amount);
   const payment = await prisma.payment.create({
     data: {
       bookingId,
@@ -696,6 +697,24 @@ export async function submitPayment(bookingId: string, input: SubmitPaymentInput
     },
   });
   return paymentToJson(payment);
+}
+
+// Refunding more than the guest has in credit leaves them owing, which is
+// sometimes meant (the charge is removed next) and sometimes a typing
+// slip, so it needs a confirmation with the numbers. Refunds still waiting
+// for a manager count here, or the same credit could be handed back twice.
+async function assertRefundWithinCredit(booking: { id: string; referenceNo: string }, amount: number) {
+  const { outstandingBalance, pendingRefundsTotal } = await computeFolioBalance(await gatherBookingIdsForBilling(booking));
+  const owingBefore = roundMoney(outstandingBalance + pendingRefundsTotal);
+  const owingAfter = roundMoney(owingBefore + amount);
+  if (owingAfter <= 0) return;
+  const pending = pendingRefundsTotal > 0 ? ` (after ${peso(pendingRefundsTotal)} of refunds awaiting verification)` : '';
+  const before = owingBefore < 0 ? `has ${peso(-owingBefore)} in credit` : owingBefore > 0 ? `already owes ${peso(owingBefore)}` : 'has no credit';
+  throw new ApiError(
+    409,
+    'REFUND_EXCEEDS_CREDIT',
+    `The guest ${before}${pending}. Refunding ${peso(amount)} would leave them owing ${peso(owingAfter)}.`,
+  );
 }
 
 // Bidirectional, same shape as remittances' own
@@ -875,6 +894,12 @@ function isPaymentEffective(payment: { method: string; status: string }): boolea
   return payment.method === 'CASH' || payment.status === 'VERIFIED';
 }
 
+// Payment.amount is always positive; kind says which way the money went.
+// Anything that sums payments has to ask this first.
+function isRefund(payment: { kind: string }): boolean {
+  return payment.kind === 'REFUND';
+}
+
 interface AvailablePayment {
   id: string;
   remaining: number;
@@ -884,20 +909,30 @@ interface AvailablePayment {
 
 // What's left of each effective payment that no earlier receipt's
 // FolioSettlement has already claimed — FIFO by submittedAt, so an
-// older payment is drawn down before a newer one.
+// older payment is drawn down before a newer one. Money already refunded
+// is taken off the newest payments first: a receipt can't be paid with
+// money the guest has been given back.
 async function listAvailableEffectivePayments(bookingIds: string[]): Promise<AvailablePayment[]> {
   const payments = await prisma.payment.findMany({
     where: { bookingId: { in: bookingIds }, deletedAt: null, status: { not: 'REJECTED' } },
     include: { settlements: { where: { deletedAt: null }, select: { amount: true } } },
     orderBy: { submittedAt: 'asc' },
   });
-  return payments
-    .filter((p) => isPaymentEffective(p))
+  const effective = payments.filter((p) => isPaymentEffective(p));
+  let refunded = sumMoney(effective.filter((p) => isRefund(p)).map((p) => Number(p.amount)));
+  const available = effective
+    .filter((p) => !isRefund(p))
     .map((p) => {
       const settled = sumMoney(p.settlements.map((s) => Number(s.amount)));
       return { id: p.id, remaining: roundMoney(Number(p.amount) - settled), submittedAt: p.submittedAt, method: p.method as PaymentMethodKey };
     })
     .filter((p) => p.remaining > 0);
+  for (const payment of [...available].reverse()) {
+    const taken = Math.min(payment.remaining, refunded);
+    payment.remaining = roundMoney(payment.remaining - taken);
+    refunded = roundMoney(refunded - taken);
+  }
+  return available.filter((p) => p.remaining > 0);
 }
 
 interface DownpaymentDraw {
@@ -1011,11 +1046,14 @@ function findIssueBlocker(lines: ComputedReceiptLine[], deductions: ComputedRece
 // bridge, the printed receipt — reads from here, never re-sums.
 interface FolioBalanceBreakdown {
   chargesTotal: number;
+  // Money in. Refunds are separate, never netted off here.
   paymentsTotal: number;
-  // Recorded but not counted yet: a non-cash payment waits for a manager
-  // to verify it (decision 18).
+  refundsTotal: number;
+  // Recorded but not counted yet: non-cash waits for a manager to verify
+  // it (decision 18), in either direction.
   pendingPaymentsTotal: number;
-  // Charges minus payments, never clamped. Negative means the guest has
+  pendingRefundsTotal: number;
+  // Charges minus payments plus refunds, never clamped. Negative means the guest has
   // paid ahead and the resort is holding their money.
   outstandingBalance: number;
 }
@@ -1024,7 +1062,7 @@ interface FolioBalanceBreakdown {
 // FolioSettlement has attributed any payment to any particular receipt
 // — every POSTED FolioCharge across the whole referenceNo group, minus
 // every effective Payment under the CASH-is-immediate/others-need-
-// VERIFIED split. Used both for the printed receipt's own
+// VERIFIED split, plus every effective refund. Used both for the printed receipt's own
 // outstandingBalance snapshot and for checkOutUnits's pre-mutation
 // balance warning (bookings/service.ts).
 async function computeFolioBalance(bookingIds: string[]): Promise<FolioBalanceBreakdown> {
@@ -1033,9 +1071,18 @@ async function computeFolioBalance(bookingIds: string[]): Promise<FolioBalanceBr
     prisma.payment.findMany({ where: { bookingId: { in: bookingIds }, deletedAt: null, status: { not: 'REJECTED' } } }),
   ]);
   const chargesTotal = sumMoney(charges.map((c) => roundMoney(c.qty * Number(c.unitPrice))));
-  const paymentsTotal = sumMoney(payments.filter((p) => isPaymentEffective(p)).map((p) => Number(p.amount)));
-  const pendingPaymentsTotal = sumMoney(payments.filter((p) => !isPaymentEffective(p)).map((p) => Number(p.amount)));
-  return { chargesTotal, paymentsTotal, pendingPaymentsTotal, outstandingBalance: roundMoney(chargesTotal - paymentsTotal) };
+  const total = (refund: boolean, effective: boolean) =>
+    sumMoney(payments.filter((p) => isRefund(p) === refund && isPaymentEffective(p) === effective).map((p) => Number(p.amount)));
+  const paymentsTotal = total(false, true);
+  const refundsTotal = total(true, true);
+  return {
+    chargesTotal,
+    paymentsTotal,
+    refundsTotal,
+    pendingPaymentsTotal: total(false, false),
+    pendingRefundsTotal: total(true, false),
+    outstandingBalance: roundMoney(chargesTotal - paymentsTotal + refundsTotal),
+  };
 }
 
 // Takes the Booking row itself, not just its id — every caller
@@ -1080,7 +1127,7 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
   const lines = await gatherReceiptLines(bookingIds);
   const { deductions, available } = await deriveReceiptDeductions(bookingIds, lines, input);
   const totals = computeReceiptTotals(lines, deductions);
-  const { chargesTotal, paymentsTotal, pendingPaymentsTotal, outstandingBalance } = await computeFolioBalance(bookingIds);
+  const { chargesTotal, paymentsTotal, refundsTotal, pendingPaymentsTotal, pendingRefundsTotal, outstandingBalance } = await computeFolioBalance(bookingIds);
   const issueBlocker = findIssueBlocker(lines, deductions, chargesTotal);
 
   // Spec.md §13 decision 23 (2026-11-14): the cashier screen's totals
@@ -1136,7 +1183,9 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
     paymentsTotal,
     discountsTotal,
     unappliedDiscounts: roundMoney(typedDiscounts - discountsTotal),
+    refundsTotal,
     pendingPaymentsTotal,
+    pendingRefundsTotal,
     amountDue,
     issueBlocker,
     billingNumberPreview,

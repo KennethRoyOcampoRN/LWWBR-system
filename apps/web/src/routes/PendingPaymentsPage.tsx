@@ -1,14 +1,11 @@
-import { PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, type PaymentMethodKey, type PaymentStatusKey } from '@lwwbr/shared';
+import { PAYMENT_KIND_LABELS, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, type PaymentKindKey, type PaymentMethodKey, type PaymentStatusKey } from '@lwwbr/shared';
 import { useEffect, useState } from 'react';
 import { Button } from '../components/Button.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
 import { PageHeader } from '../components/PageHeader.js';
+import { formatPeso } from '../components/RoomNights.js';
 import { api, ApiRequestError } from '../lib/api.js';
-
-function formatPeso(amount: number): string {
-  return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
 
 // Spec.md §13 decision 20 (2026-11-06): the surface payment:verify
 // actually needs. CASH is effective on record and never shows up
@@ -22,6 +19,7 @@ interface PendingPaymentRow {
   id: string;
   amount: number;
   method: PaymentMethodKey;
+  kind: PaymentKindKey;
   referenceNo: string | null;
   status: PaymentStatusKey;
   submittedAt: string;
@@ -81,7 +79,8 @@ export function PendingPaymentsPage() {
   const columns: DataTableColumn<PendingPaymentRow>[] = [
     { key: 'booking', header: 'Booking', render: (p) => (p.booking ? `${p.booking.guestName} (${p.booking.referenceNo})` : '—') },
     { key: 'method', header: 'Method', render: (p) => PAYMENT_METHOD_LABELS[p.method] },
-    { key: 'amount', header: 'Amount', render: (p) => formatPeso(p.amount) },
+    { key: 'amount', header: 'Amount', render: (p) => <span className="whitespace-nowrap">{formatPeso(p.kind === 'REFUND' ? -p.amount : p.amount)}</span> },
+    { key: 'kind', header: 'Kind', render: (p) => PAYMENT_KIND_LABELS[p.kind] },
     { key: 'referenceNo', header: 'Reference No.', render: (p) => p.referenceNo ?? '—' },
     { key: 'submittedAt', header: 'Submitted', render: (p) => new Date(p.submittedAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila' }) },
     { key: 'submittedBy', header: 'By', render: (p) => p.submittedBy.fullName },

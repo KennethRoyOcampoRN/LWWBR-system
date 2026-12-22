@@ -203,6 +203,8 @@ export const submitPaymentSchema = z.object({
   referenceNo: z.string().trim().max(100).optional(),
   proofFileId: z.string().min(1).optional(),
   kind: z.enum(PAYMENT_KIND_KEYS),
+  // Set only after the cashier has seen REFUND_EXCEEDS_CREDIT's numbers.
+  confirmRefundOverCredit: z.boolean().optional().default(false),
 });
 export type SubmitPaymentInput = z.infer<typeof submitPaymentSchema>;
 

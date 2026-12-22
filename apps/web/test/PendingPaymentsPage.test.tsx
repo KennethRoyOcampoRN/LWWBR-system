@@ -26,6 +26,7 @@ const pendingPayment = {
   id: 'payment_1',
   amount: 1000,
   method: 'GCASH',
+  kind: 'DOWNPAYMENT',
   referenceNo: 'GC-12345',
   status: 'PENDING',
   submittedAt: '2026-11-06T01:00:00.000Z',
@@ -128,5 +129,19 @@ describe('PendingPaymentsPage', () => {
     render(<App />);
 
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("You don't have permission"));
+  });
+
+  it('shows a refund as money going out, so it is not verified as a payment received', async () => {
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) =>
+      String(input).endsWith('/auth/me')
+        ? jsonResponse(200, { user: managerUser })
+        : String(input).includes('/payments?status=PENDING')
+          ? jsonResponse(200, { payments: [{ ...pendingPayment, kind: 'REFUND' }] })
+          : jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } }),
+    ));
+    window.history.pushState({}, '', '/payments');
+    render(<App />);
+    await waitFor(() => expect(screen.getAllByText('-₱1,000.00').length).toBeGreaterThan(0));
+    expect(screen.getAllByText('Refund').length).toBeGreaterThan(0);
   });
 });

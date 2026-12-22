@@ -125,6 +125,8 @@ interface PreviewResponse {
   unappliedDiscounts: number;
   // Recorded, but waiting for a manager to verify before it counts.
   pendingPaymentsTotal: number;
+  refundsTotal: number;
+  pendingRefundsTotal: number;
   amountDue: number;
   // Why this draft can't be issued as a receipt yet.
   issueBlocker: { code: string; message: string } | null;
@@ -416,7 +418,10 @@ export function BillingPage() {
   const [paymentForm, setPaymentForm] = useState(EMPTY_PAYMENT_FORM);
   const [postingPayment, setPostingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
-  const [recordedPayment, setRecordedPayment] = useState<{ amount: number; method: PaymentMethodKey } | null>(null);
+  const [recordedPayment, setRecordedPayment] = useState<{ amount: number; method: PaymentMethodKey; kind: PaymentKindKey } | null>(null);
+  // The server's numbers for a refund bigger than the guest's credit,
+  // waiting for the cashier to confirm.
+  const [refundWarning, setRefundWarning] = useState<string | null>(null);
   // Spec.md §13 decision 20: past receipts for this booking, and the
   // void action — same confirm-dialog-with-required-reason shape as
   // every other void/revert in this file.
@@ -859,26 +864,35 @@ export function BillingPage() {
   // the "effective on record" decision 18 itself describes — a non-
   // cash payment still shows up in the list below, just marked as
   // awaiting verification rather than moving anything yet.
-  async function handleSubmitPayment() {
+  function changePaymentForm(change: Partial<typeof EMPTY_PAYMENT_FORM>) {
+    setPaymentForm((f) => ({ ...f, ...change }));
+    // A confirmation only covers the refund it was shown for.
+    setRefundWarning(null);
+  }
+
+  async function handleSubmitPayment(confirmRefundOverCredit = false) {
     if (!bookingId) return;
     const amount = Number(paymentForm.amount);
     if (!(amount > 0)) return;
     setPostingPayment(true);
     setPaymentError(null);
     setRecordedPayment(null);
+    setRefundWarning(null);
     try {
       await api.post(`/bookings/${bookingId}/payments`, {
         amount,
         method: paymentForm.method,
         kind: paymentForm.kind,
         referenceNo: paymentForm.referenceNo.trim() || undefined,
+        confirmRefundOverCredit: confirmRefundOverCredit || undefined,
       });
-      setRecordedPayment({ amount, method: paymentForm.method });
+      setRecordedPayment({ amount, method: paymentForm.method, kind: paymentForm.kind });
       setPaymentForm(EMPTY_PAYMENT_FORM);
       refetchPayments();
       void runPreview();
     } catch (err) {
-      setPaymentError(err instanceof ApiRequestError ? err.message : 'Could not record this payment.');
+      if (err instanceof ApiRequestError && err.code === 'REFUND_EXCEEDS_CREDIT') setRefundWarning(err.message);
+      else setPaymentError(err instanceof ApiRequestError ? err.message : 'Could not record this payment.');
     } finally {
       setPostingPayment(false);
     }
@@ -1286,7 +1300,7 @@ export function BillingPage() {
   // gated the same way submitting one is (payment:submit).
   const paymentColumns: DataTableColumn<PaymentRow>[] = [
     { key: 'method', header: 'Method', render: (p) => PAYMENT_METHOD_LABELS[p.method] },
-    { key: 'amount', header: 'Amount', render: (p) => formatPeso(p.amount) },
+    { key: 'amount', header: 'Amount', render: (p) => <span className="whitespace-nowrap">{formatPeso(p.kind === 'REFUND' ? -p.amount : p.amount)}</span> },
     { key: 'kind', header: 'Kind', render: (p) => PAYMENT_KIND_LABELS[p.kind] },
     { key: 'submittedAt', header: 'When', render: (p) => new Date(p.submittedAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila' }) },
     { key: 'submittedBy', header: 'Recorded by', render: (p) => p.submittedBy.fullName },
@@ -1707,6 +1721,12 @@ export function BillingPage() {
                     <span>Less payments</span>
                     <span className="font-mono tabular-nums">-{formatPeso(preview.paymentsTotal)}</span>
                   </div>
+                  {preview.refundsTotal > 0 && (
+                    <div className="flex justify-between">
+                      <span>Plus refunds given</span>
+                      <span className="font-mono tabular-nums">{formatPeso(preview.refundsTotal)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span>Less discounts</span>
                     <span className="font-mono tabular-nums">-{formatPeso(preview.discountsTotal)}</span>
@@ -1718,6 +1738,11 @@ export function BillingPage() {
                   {preview.pendingPaymentsTotal > 0 && (
                     <p className="text-xs font-medium text-warning-600">
                       {formatPeso(preview.pendingPaymentsTotal)} more is recorded but not counted: it needs a manager to verify it.
+                    </p>
+                  )}
+                  {preview.pendingRefundsTotal > 0 && (
+                    <p className="text-xs font-medium text-warning-600">
+                      A refund of {formatPeso(preview.pendingRefundsTotal)} is recorded but not counted: it needs a manager to verify it.
                     </p>
                   )}
                   {preview.unappliedDiscounts > 0 && (
@@ -1741,9 +1766,9 @@ export function BillingPage() {
               )}
               {recordedPayment && (
                 <p role="status" className="text-sm font-medium text-ink">
-                  {formatPeso(recordedPayment.amount)} {PAYMENT_METHOD_LABELS[recordedPayment.method]} recorded.{' '}
+                  {formatPeso(recordedPayment.amount)} {PAYMENT_METHOD_LABELS[recordedPayment.method]} {recordedPayment.kind === 'REFUND' ? 'refund ' : ''}recorded.{' '}
                   {summaryError
-                    ? "Don't take it again: only the totals failed to refresh."
+                    ? `Don't ${recordedPayment.kind === 'REFUND' ? 'pay it out' : 'take it'} again: only the totals failed to refresh.`
                     : recordedPayment.method === 'CASH'
                       ? 'It counts now.'
                       : 'The totals change once a manager verifies it.'}
@@ -1763,14 +1788,14 @@ export function BillingPage() {
                     step="0.01"
                     className={INPUT_CLASSES}
                     value={paymentForm.amount}
-                    onChange={(e) => setPaymentForm((f) => ({ ...f, amount: e.target.value }))}
+                    onChange={(e) => changePaymentForm({ amount: e.target.value })}
                   />
                 </Field>
                 <Field label="Method">
                   <select
                     className={INPUT_CLASSES}
                     value={paymentForm.method}
-                    onChange={(e) => setPaymentForm((f) => ({ ...f, method: e.target.value as PaymentMethodKey }))}
+                    onChange={(e) => changePaymentForm({ method: e.target.value as PaymentMethodKey })}
                   >
                     {PAYMENT_METHOD_KEYS.map((key) => (
                       <option key={key} value={key}>
@@ -1783,7 +1808,7 @@ export function BillingPage() {
                   <select
                     className={INPUT_CLASSES}
                     value={paymentForm.kind}
-                    onChange={(e) => setPaymentForm((f) => ({ ...f, kind: e.target.value as PaymentKindKey }))}
+                    onChange={(e) => changePaymentForm({ kind: e.target.value as PaymentKindKey })}
                   >
                     {PAYMENT_KIND_KEYS.map((key) => (
                       <option key={key} value={key}>
@@ -1796,12 +1821,26 @@ export function BillingPage() {
                   <input
                     className={INPUT_CLASSES}
                     value={paymentForm.referenceNo}
-                    onChange={(e) => setPaymentForm((f) => ({ ...f, referenceNo: e.target.value }))}
+                    onChange={(e) => changePaymentForm({ referenceNo: e.target.value })}
                   />
                 </Field>
-                <Button type="submit" disabled={postingPayment}>
-                  {postingPayment ? 'Recording…' : 'Record payment'}
-                </Button>
+                {refundWarning ? (
+                  <div role="alert" className="flex flex-col gap-3 rounded-lg border-2 border-warning-600 bg-warning-50 p-3 text-sm text-ink">
+                    <p>{refundWarning}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="button" onClick={() => void handleSubmitPayment(true)} disabled={postingPayment}>
+                        Refund anyway
+                      </Button>
+                      <Button type="button" variant="secondary" onClick={() => setRefundWarning(null)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <Button type="submit" disabled={postingPayment}>
+                    {postingPayment ? 'Recording…' : paymentForm.kind === 'REFUND' ? 'Record refund' : 'Record payment'}
+                  </Button>
+                )}
               </form>
             </Section>
           </div>

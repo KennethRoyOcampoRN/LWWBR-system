@@ -73,3 +73,62 @@ describe('Account balance (decision 59)', () => {
     expect(db.rows('receipt')).toHaveLength(0);
   });
 });
+
+describe('Refunds (decision 60)', () => {
+  const refund = (amount: number, method = 'CASH', confirmRefundOverCredit = false) =>
+    call('/payments', { amount, method, kind: 'REFUND', confirmRefundOverCredit });
+  const preview = async (body: object = {}) => (await call('/receipts/preview', body)).body;
+
+  it('takes a refund off the credit instead of adding to it', async () => {
+    await pay(2500);
+    expect((await refund(1000)).status).toBe(201);
+    expect(await preview()).toMatchObject({ paymentsTotal: 2500, refundsTotal: 1000, outstandingBalance: -1500, amountDue: -1500 });
+    expect((await refund(1500)).status).toBe(201);
+    expect(await preview()).toMatchObject({ outstandingBalance: 0, availableCredit: [] });
+  });
+
+  it('never pays a receipt with a refund, or with money already refunded', async () => {
+    await pay(2000);
+    await pay(1000);
+    await refund(1500);
+    charge('c1', 5000);
+    const body = await preview();
+    expect(body.availableCredit.map((c: { amount: number }) => c.amount)).toEqual([1500]);
+    expect(body).toMatchObject({ outstandingBalance: 3500, totalAmountDue: 3500 });
+  });
+
+  it('waits for a manager on a non-cash refund, but holds that credit against a second one', async () => {
+    await pay(2000);
+    await refund(2000, 'GCASH');
+    expect(await preview()).toMatchObject({ refundsTotal: 0, pendingRefundsTotal: 2000, pendingPaymentsTotal: 0, outstandingBalance: -2000 });
+
+    const again = await refund(2000);
+    expect(again.status).toBe(409);
+    expect(again.body.error.message).toContain('awaiting verification');
+
+    db.rows('payment')[1]!.status = 'VERIFIED';
+    expect(await preview()).toMatchObject({ refundsTotal: 2000, pendingRefundsTotal: 0, outstandingBalance: 0 });
+  });
+
+  it('asks before refunding more than the credit, with the numbers, and records it only once confirmed', async () => {
+    await pay(2000);
+    charge('c1', 1500);
+    const res = await refund(800);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatchObject({
+      code: 'REFUND_EXCEEDS_CREDIT',
+      message: 'The guest has ₱500.00 in credit. Refunding ₱800.00 would leave them owing ₱300.00.',
+    });
+    expect(db.rows('payment')).toHaveLength(1);
+
+    expect((await refund(800, 'CASH', true)).status).toBe(201);
+    expect(await preview()).toMatchObject({ outstandingBalance: 300 });
+  });
+
+  it('ignores a rejected refund', async () => {
+    await pay(2000);
+    await refund(500, 'GCASH');
+    db.rows('payment')[1]!.status = 'REJECTED';
+    expect(await preview()).toMatchObject({ refundsTotal: 0, pendingRefundsTotal: 0, outstandingBalance: -2000 });
+  });
+});
