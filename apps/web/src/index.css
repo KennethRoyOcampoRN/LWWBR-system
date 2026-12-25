@@ -32,7 +32,8 @@
    page breaks can't be judged from the CSS. */
 @page {
   size: A4;
-  margin: 12mm 15mm;
+  /* Measured from the client's own printed receipt. */
+  margin: 19mm 23mm;
 }
 
 @media print {
