@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
@@ -31,8 +31,12 @@ const inCredit = { ...noCharges, paymentsTotal: 2000, outstandingBalance: -2000,
 const failure = () => reply(500, { error: { code: 'X', message: 'Server hiccup.' } });
 
 const issuedBodies: Record<string, unknown>[] = [];
+const contactSaves: Record<string, unknown>[] = [];
+let replyToContactSave = () => reply(200, {});
 let receiptExtras: object = {};
 beforeEach(() => {
+  contactSaves.length = 0;
+  replyToContactSave = () => reply(200, {});
   issuedBodies.length = 0;
   receiptExtras = {};
 });
@@ -54,6 +58,10 @@ async function open(preview: (call: number, body: Draft) => Promise<Response>, p
       return isPost
         ? reply(201, { receipt: { ...charged, nightsNotHeld: [], ...receiptExtras, id: 'r1', billingNumberFull: '80512-01', status: 'ISSUED', issuedAt: '2026-12-22T01:00:00Z', preparedByName: 'Cashier' } })
         : reply(200, { receipts: [] });
+    }
+    if (url.endsWith('/guest-contact')) {
+      contactSaves.push(JSON.parse(init!.body as string) as Record<string, unknown>);
+      return replyToContactSave();
     }
     if (url.endsWith('/bookings/b1')) return reply(200, { booking });
     if (url.endsWith('/folio-charges')) return reply(200, { folioCharges: [] });
@@ -292,7 +300,7 @@ describe('Receipt guest and stay details (decision 63)', () => {
     expect(screen.getByLabelText('No. of nights of stay')).toHaveValue(2);
     await ui.type(screen.getByLabelText('Address:'), 'Lian, Batangas');
     await issue(ui);
-    expect(issuedBodies[0]).toMatchObject({ guestAddress: 'Lian, Batangas', checkOutDate: '2027-01-01T00:00:00.000Z', nightsOfStay: 2 });
+    expect(issuedBodies[0]).toMatchObject({ guestContact: { address: 'Lian, Batangas' }, checkOutDate: '2027-01-01T00:00:00.000Z', nightsOfStay: 2 });
     expect(issuedBodies[0]).not.toHaveProperty('checkInDate');
   });
 
@@ -313,12 +321,74 @@ describe('Receipt guest and stay details (decision 63)', () => {
     await waitFor(() => expect(screen.getByLabelText('Contact No.:')).toHaveValue('0917'));
     await ui.type(screen.getByLabelText('Email:'), 'a@example.com');
     await issue(ui);
-    expect(issuedBodies[0]).toMatchObject({ guestContactNo: '0917', guestEmail: 'a@example.com', guestAddress: null });
+    expect(issuedBodies[0]).toMatchObject({ guestContact: { address: '', contactNo: '0917', email: 'a@example.com' } });
   });
 
   it('leaves an untouched stay for the server to fill in', async () => {
     const { ui } = await open(() => reply(200, withStay));
     await issue(ui);
     for (const key of ['checkInDate', 'checkOutDate', 'nightsOfStay']) expect(issuedBodies[0]).not.toHaveProperty(key);
+  });
+});
+
+describe("Saving the guest's contact details (decision 70)", () => {
+  const known = { ...charged, guest: { name: 'Ana Cruz', address: 'Lian', contactNo: '0917', email: null } };
+  const contactNo = () => screen.getByLabelText('Contact No.:');
+  const ready = () => waitFor(() => expect(contactNo()).toHaveValue('0917'));
+
+  it('saves once typing stops, sending only what changed', async () => {
+    const { ui } = await open(() => reply(200, known));
+    await ready();
+    await ui.type(contactNo(), '12345');
+    expect(contactSaves).toEqual([]);
+    await waitFor(() => expect(contactSaves).toEqual([{ contactNo: '091712345' }]), { timeout: 2000 });
+    expect(await screen.findByText('Details saved')).toBeInTheDocument();
+  });
+
+  it('saves on leaving the field, and never puts back a field the cashier cleared', async () => {
+    const { ui, drafts } = await open(() => reply(200, known));
+    await ready();
+    await ui.clear(contactNo());
+    await ui.tab();
+    await waitFor(() => expect(contactSaves).toEqual([{ contactNo: '' }]));
+    const before = drafts.length;
+    await ui.click(screen.getByRole('button', { name: 'Update preview' }));
+    await waitFor(() => expect(drafts.length).toBeGreaterThan(before));
+    expect(contactNo()).toHaveValue('');
+  });
+
+  it('saves what was typed when the page is left straight away', async () => {
+    const { ui } = await open(() => reply(200, known));
+    await ready();
+    await ui.type(contactNo(), '1');
+    cleanup();
+    await waitFor(() => expect(contactSaves).toEqual([{ contactNo: '09171' }]));
+  });
+
+  it('keeps what was typed when saving fails, says so, and can try again', async () => {
+    replyToContactSave = failure;
+    const { ui } = await open(() => reply(200, known));
+    await ready();
+    await ui.type(contactNo(), '1');
+    await ui.tab();
+    expect(await screen.findByText(/details couldn't be saved/)).toBeInTheDocument();
+    expect(contactNo()).toHaveValue('09171');
+    replyToContactSave = () => reply(200, {});
+    await ui.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Details saved')).toBeInTheDocument();
+  });
+
+  it('sends a later edit after the one in flight, never alongside it', async () => {
+    let answer: (r: Response) => void = () => {};
+    replyToContactSave = () => new Promise<Response>((resolve) => (answer = resolve));
+    const { ui } = await open(() => reply(200, known));
+    await ready();
+    await ui.type(contactNo(), '1');
+    await ui.tab();
+    await ui.type(contactNo(), '2');
+    await ui.tab();
+    expect(contactSaves).toHaveLength(1);
+    answer(await reply(200, {}));
+    await waitFor(() => expect(contactSaves).toEqual([{ contactNo: '09171' }, { contactNo: '091712' }]));
   });
 });

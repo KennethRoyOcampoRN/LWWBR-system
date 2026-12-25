@@ -7,6 +7,7 @@ import {
   RECEIPT_DEDUCTION_TYPE_KEYS,
 } from '@lwwbr/shared';
 import { z } from 'zod';
+import { guestContactSchema } from '../bookings/guestContact.js';
 
 // Build plan stage 3 (spec.md §13 decision 13, 2026-11-04): folio
 // line-item CRUD, payment submission/verification, and receipt
@@ -269,9 +270,8 @@ const receiptDeductionInputSchema = z
 // see this module's own README entry). `issueReceiptSchema` below
 // tightens this back to required for the real, money-moving call.
 export const receiptDraftSchema = z.object({
-  guestAddress: z.string().trim().max(500).nullable().optional(),
-  guestContactNo: z.string().trim().max(50).nullable().optional(),
-  guestEmail: z.string().trim().max(200).nullable().optional(),
+  // What is on the card now. Left out: what the booking knows.
+  guestContact: guestContactSchema.optional(),
   // Left out: the booking's own stay is used. null: printed blank.
   checkInDate: z.string().datetime().nullable().optional(),
   checkOutDate: z.string().datetime().nullable().optional(),

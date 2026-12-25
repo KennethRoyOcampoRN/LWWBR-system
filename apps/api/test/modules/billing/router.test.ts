@@ -119,6 +119,7 @@ beforeEach(() => {
   // — not drawn into any receipt by default, so a test not specifically
   // exercising the 409 can delete freely.
   mockPrisma.folioSettlement.findFirst.mockResolvedValue(null);
+  mockPrisma.receipt.findMany.mockResolvedValue([]);
   // Spec.md §13 decision 29: resolveRatePlanRate's two reads — an
   // active plan by default, with a rate for whatever unit type a test's
   // own bookingUnit fixture uses, so a ROOM-charge test not specifically

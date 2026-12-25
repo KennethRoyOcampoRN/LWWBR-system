@@ -10,6 +10,7 @@ import {
   RECEIPT_DEDUCTION_TYPE_LABELS,
   type BookingStatusKey,
   type ChargeTypeKey,
+  type GuestContact,
   type FolioChargeSourceKey,
   type PaymentKindKey,
   type PaymentMethodKey,
@@ -24,6 +25,7 @@ import { DataTable, type DataTableColumn } from '../components/DataTable.js';
 import { EmptyState } from '../components/EmptyState.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
 import { ChangeCheckoutDate, formatPeso, roomChargeStatus, RoomNights, type RoomNightsView } from '../components/RoomNights.js';
+import { GuestContactLines, useGuestContact } from '../components/GuestContact.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { PaymentKindPicker, PaymentKindTag } from '../components/PaymentKind.js';
 import { StatusBadge } from '../components/StatusBadge.js';
@@ -92,11 +94,8 @@ interface ResortHeader {
   logo: { url: string } | null;
 }
 
-interface GuestBlock {
+interface GuestBlock extends GuestContact {
   name: string;
-  address: string | null;
-  contactNo: string | null;
-  email: string | null;
 }
 
 interface PreviewResponse {
@@ -550,9 +549,7 @@ export function BillingPage() {
   // billingNumberPreview), never a cashier input. preparedByName still
   // is one, just pre-filled from the signed-in user rather than blank.
   const [preparedByName, setPreparedByName] = useState(user?.fullName ?? '');
-  const [guestAddress, setGuestAddress] = useState('');
-  const [guestContactNo, setGuestContactNo] = useState('');
-  const [guestEmail, setGuestEmail] = useState('');
+  const guestContact = useGuestContact(bookingId);
   // Only what the cashier typed over the booking's own stay. Anything not
   // typed keeps following the booking, so extending a stay can't leave an
   // old date on the receipt.
@@ -614,9 +611,7 @@ export function BillingPage() {
 
   function draftBody() {
     return {
-      guestAddress: guestAddress.trim() || null,
-      guestContactNo: guestContactNo.trim() || null,
-      guestEmail: guestEmail.trim() || null,
+      guestContact: guestContact.typed ?? undefined,
       // Left out unless typed; the server then uses the booking's stay.
       checkInDate: typedDate(stayEdit.checkIn),
       checkOutDate: typedDate(stayEdit.checkOut),
@@ -646,9 +641,7 @@ export function BillingPage() {
         if (!isLatest()) return;
         setPreview(res);
         setSummaryError(null);
-        if (!guestAddress && res.guest.address) setGuestAddress(res.guest.address);
-        if (!guestContactNo && res.guest.contactNo) setGuestContactNo(res.guest.contactNo);
-        if (!guestEmail && res.guest.email) setGuestEmail(res.guest.email);
+        guestContact.prefill(res.guest);
       })
       .catch((err) => {
         if (!isLatest()) return;
@@ -1535,24 +1528,16 @@ export function BillingPage() {
                     <p className="text-sm text-ink-secondary">
                       {activeUnits.length > 0 ? activeUnits.map((u) => u.unit.code).join(', ') : 'No rooms held'} · Booking{' '}
                       {booking.referenceNo}
+                      <span role="status" className="ml-2 text-xs text-ink-muted">
+                        {guestContact.saveState === 'saving' ? 'Saving details…' : guestContact.saveState === 'saved' ? 'Details saved' : ''}
+                      </span>
                     </p>
                   </div>
                   <StatusBadge variant={BOOKING_STATUS_BADGE_VARIANT[booking.status]}>
                     {BOOKING_STATUS_LABELS[booking.status]}
                   </StatusBadge>
                 </div>
-                {/* Who the guest is, typed at the counter and printed on
-                    the receipt in the same label-and-line shape (decision
-                    69). Two lines only: everything here pushes the amount
-                    down. Ruled lines, not boxes, so they stay quiet while
-                    empty. */}
-                <div className="-mt-2 flex flex-col gap-1 text-sm">
-                  <GuestLine label="Address" maxLength={500} value={guestAddress} onChange={setGuestAddress} />
-                  <div className="flex flex-wrap gap-x-4 gap-y-1">
-                    <GuestLine label="Contact No." maxLength={50} value={guestContactNo} onChange={setGuestContactNo} className="w-52" />
-                    <GuestLine label="Email" maxLength={200} value={guestEmail} onChange={setGuestEmail} className="min-w-48 flex-1" labelClassName="" />
-                  </div>
-                </div>
+                <GuestContactLines contact={guestContact} />
                 {/* Spec.md §13 decision 29 (2026-11-15): the client's own
                     words — "very noteworthy which is selected on the
                     top" — this is the single biggest determinant of
@@ -2894,34 +2879,6 @@ function clockTime(time: string): string {
 }
 
 const LINES_KEPT_WITH_TOTALS = 2;
-
-function GuestLine({
-  label,
-  value,
-  onChange,
-  maxLength,
-  className = '',
-  labelClassName = 'w-20',
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  maxLength: number;
-  className?: string;
-  labelClassName?: string;
-}) {
-  return (
-    <label className={`flex items-baseline gap-2 ${className}`}>
-      <span className={`shrink-0 text-ink-secondary ${labelClassName}`}>{label}:</span>
-      <input
-        className="min-w-0 flex-1 border-0 border-b border-gray-300 bg-transparent px-1 py-0.5 text-ink hover:border-gray-500 focus:border-brand-600 focus:outline-none focus:ring-1 focus:ring-brand-600"
-        maxLength={maxLength}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      />
-    </label>
-  );
-}
 
 function IssuedReceiptView({
   receipt,

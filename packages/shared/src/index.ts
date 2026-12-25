@@ -21,3 +21,4 @@ export * from './geo.js';
 export * from './restDay.js';
 export * from './timeLog.js';
 export * from './billing.js';
+export * from './guestContact.js';

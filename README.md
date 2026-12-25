@@ -9663,7 +9663,6 @@ In the browser's print window, leave Margins on "Default", Scale on
   held, and the receipt says which nights those were.
 - Payment kind is a row of buttons, with Refund set apart in red.
 - The guest's address, contact number and email are under their name.
-  They are saved when a receipt is issued, not before.
 
 **Check for receipts that already left a payment off.** Any row this
 returns is a receipt that asked the guest for too much. Void it and issue
@@ -9686,3 +9685,12 @@ ORDER BY r."issuedAt";
 
 To run the Postgres billing test, point `TEST_DATABASE_URL` at a throwaway
 database that has had `prisma db push`. Never use the live one.
+
+### Guest contact details are saved to the booking (spec.md §13 decision 70), 2026-12-26
+
+No database step for this one. Deploy the API and web app together.
+
+The address, contact number and email on the Bill guest card are saved to
+the booking as they are typed, and are there the next time it is opened.
+Receipts already issued never change. A booking with no details of its own
+shows the ones from its latest receipt.

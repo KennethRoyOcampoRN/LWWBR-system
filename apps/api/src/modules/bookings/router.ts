@@ -25,6 +25,7 @@ import {
   searchBookings,
   setBookingUnitPax,
 } from './service.js';
+import { guestContactSchema, saveGuestContact } from './guestContact.js';
 
 export const bookingsRouter = Router();
 
@@ -174,6 +175,17 @@ bookingsRouter.patch(
     const body = setBookingUnitPaxSchema.parse(req.body);
     const bookingUnit = await setBookingUnitPax(req.params.bookingId as string, req.params.bookingUnitId as string, body.pax);
     res.status(200).json({ bookingUnit });
+  }),
+);
+
+// The guest's address, contact number and email, saved as the cashier
+// types them (decision 70). Same gate as the page they are typed on.
+bookingsRouter.patch(
+  '/bookings/:bookingId/guest-contact',
+  requirePermission('receipt:issue'),
+  asyncHandler(async (req, res) => {
+    const body = guestContactSchema.parse(req.body);
+    res.status(200).json({ guestContact: await saveGuestContact(req.params.bookingId as string, body) });
   }),
 );
 

@@ -130,7 +130,8 @@ export function createFakeBillingDb() {
       update: async (args: Row) => {
         assertColumns(model, args.data);
         const row = one(args);
-        Object.assign(row, args.data);
+        // Prisma leaves a column alone when its value is undefined.
+        for (const [key, value] of Object.entries(args.data)) if (value !== undefined) row[key] = value;
         return expand(model, row, args);
       },
       updateMany: async (args: Row) => {

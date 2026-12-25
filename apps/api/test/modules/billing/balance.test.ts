@@ -11,7 +11,7 @@ const { signAccessToken } = await import('../../../src/modules/auth/tokens.js');
 beforeEach(() => {
   db.reset();
   db.insert('user', { id: 'user_1', employeeCode: 'L', fullName: 'C', email: null, department: 'FRONT_OFFICE', isActive: true, mustChangePassword: false, roles: [{ role: { key: 'CASHIER' } }] });
-  db.insert('booking', { id: 'b1', referenceNo: 'E1', guestName: 'G', status: 'CONFIRMED', arrivalDate: new Date() });
+  db.insert('booking', { id: 'b1', referenceNo: 'E1', guestName: 'G', guestAddress: null, guestPhone: null, guestEmail: null, status: 'CONFIRMED', arrivalDate: new Date() });
 });
 const call = (path: string, body: object) => request(createApp()).post(`/api/v1/bookings/b1${path}`).set('Cookie', [`lwwbr_access=${signAccessToken('user_1')}`]).send(body);
 
@@ -215,7 +215,7 @@ describe('The stay and guest details on a receipt (decision 63)', () => {
   it('is saved on the receipt without being typed, and does not move afterwards', async () => {
     room('r1', '2026-12-30', '2027-01-01');
     charge('c1', 1500);
-    const receipt = await issue({ guestAddress: 'Lian, Batangas' });
+    const receipt = await issue({ guestContact: { address: 'Lian, Batangas' } });
     db.rows('bookingUnit')[0]!.occupiedTo = new Date('2027-01-05T00:00:00+08:00');
 
     expect(db.rows('receipt')[0]).toMatchObject({
@@ -270,5 +270,60 @@ describe('Voiding a receipt (decision 66)', () => {
       (method, path, body) => request(createApp())[method](`/api/v1${path}`).set('Cookie', [`lwwbr_access=${signAccessToken('user_1')}`]).send(body),
       'b1',
     );
+  });
+});
+
+describe("The guest's contact details (decision 70)", () => {
+  const save = (body: object, user = 'user_1') =>
+    request(createApp()).patch('/api/v1/bookings/b1/guest-contact').set('Cookie', [`lwwbr_access=${signAccessToken(user)}`]).send(body);
+  const known = async () => (await call('/receipts/preview', {})).body.guest;
+  const issue = async (body: object = {}) => (await call('/receipts', { preparedByName: 'yssa', ...body })).body.receipt;
+
+  it('saves only what was typed, and shows it on the next visit', async () => {
+    expect((await save({ contactNo: ' 0917 ' })).body.guestContact).toEqual({ address: null, contactNo: '0917', email: null });
+    await save({ email: 'a@example.com' });
+    expect(db.rows('booking')[0]).toMatchObject({ guestPhone: '0917', guestEmail: 'a@example.com' });
+    expect(await known()).toMatchObject({ address: null, contactNo: '0917', email: 'a@example.com' });
+  });
+
+  it('never changes a receipt already issued', async () => {
+    await save({ contactNo: '0917' });
+    charge('c1', 1500);
+    await issue();
+    await save({ contactNo: '0999' });
+    expect(db.rows('receipt')[0]!.guestContactNo).toBe('0917');
+    expect((await known()).contactNo).toBe('0999');
+  });
+
+  it('falls back to an earlier receipt only for what the booking never had', async () => {
+    charge('c1', 1500);
+    await issue({ guestContact: { address: 'Lian', contactNo: '0917' } });
+    expect(await known()).toMatchObject({ address: 'Lian', contactNo: '0917' });
+
+    await save({ contactNo: '0999' });
+    expect(await known()).toMatchObject({ address: 'Lian', contactNo: '0999' });
+
+    // Cleared on purpose: the old receipt must not bring it back.
+    await save({ contactNo: '' });
+    expect(await known()).toMatchObject({ address: 'Lian', contactNo: null });
+    charge('c2', 500);
+    await issue();
+    expect(db.rows('receipt')[1]).toMatchObject({ guestAddress: 'Lian', guestContactNo: null });
+  });
+
+  it('prints a field the cashier blanked as blank, even before it is saved', async () => {
+    await save({ contactNo: '0917' });
+    charge('c1', 1500);
+    await issue({ guestContact: { address: '', contactNo: '', email: '' } });
+    expect(db.rows('receipt')[0]).toMatchObject({ guestAddress: null, guestContactNo: null, guestEmail: null });
+  });
+
+  it('refuses unknown fields, long values, a missing booking, and someone who cannot bill', async () => {
+    expect((await save({ guestPhone: '0917' })).status).toBe(422);
+    expect((await save({ contactNo: '9'.repeat(51) })).status).toBe(422);
+    db.insert('user', { id: 'user_2', employeeCode: 'H', fullName: 'H', email: null, department: 'HOUSEKEEPING', isActive: true, mustChangePassword: false, roles: [{ role: { key: 'HOUSEKEEPING_STAFF' } }] });
+    expect((await save({ contactNo: '0917' }, 'user_2')).status).toBe(403);
+    db.rows('booking')[0]!.deletedAt = new Date();
+    expect((await save({ contactNo: '0917' })).status).toBe(404);
   });
 });

@@ -11,6 +11,7 @@ import { ApiError } from '../../lib/apiError.js';
 import { roundMoney, sumMoney } from '../../lib/money.js';
 import { addDays, manilaDateKey, nightsOfStay, resolveManilaDate } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
+import { contactFromReceipt, contactToReceipt, knownGuestContact, withTypedContact } from '../bookings/guestContact.js';
 import { billingNumberScope, formatBillingNumber } from '../../lib/receiptNo.js';
 import { listUnsettledChargeToRoomOrders } from '../fnb/service.js';
 import {
@@ -1246,9 +1247,7 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
     },
     guest: {
       name: booking.guestName,
-      address: input.guestAddress ?? booking.guestAddress,
-      contactNo: input.guestContactNo ?? booking.guestPhone,
-      email: input.guestEmail ?? booking.guestEmail,
+      ...withTypedContact(await knownGuestContact(booking), input.guestContact),
     },
     stay: await deriveStay(booking, bookingIds),
     lines: totals.lines,
@@ -1342,9 +1341,7 @@ async function receiptToJson(receipt: RawReceiptWithChildren) {
     },
     guest: {
       name: guestName,
-      address: guestAddress,
-      contactNo: guestContactNo,
-      email: guestEmail,
+      ...contactFromReceipt({ guestAddress, guestContactNo, guestEmail }),
     },
     grandTotal: Number(grandTotal),
     totalAmountDue: Number(totalAmountDue),
@@ -1460,6 +1457,7 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
   const blocker = findIssueBlocker(lines, deductions, chargesTotal);
   if (blocker) throw new ApiError(422, blocker.code, blocker.message);
   const stay = await deriveStay(booking, bookingIds);
+  const guestContact = withTypedContact(await knownGuestContact(booking), input.guestContact);
   const typedDate = (typed: string | null | undefined, known: string | null) =>
     typed === undefined ? known && resolveManilaDate(known) : typed && new Date(typed);
   const totals = computeReceiptTotals(lines, deductions);
@@ -1515,9 +1513,7 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
             resortCheckOutTime: resortIdentity.checkOutTime ?? null,
             logoFileId: resortIdentity.logoFileId,
             guestName: booking.guestName,
-            guestAddress: input.guestAddress ?? booking.guestAddress ?? null,
-            guestContactNo: input.guestContactNo ?? booking.guestPhone ?? null,
-            guestEmail: input.guestEmail ?? booking.guestEmail ?? null,
+            ...contactToReceipt(guestContact),
             checkInDate: typedDate(input.checkInDate, stay.checkInDate),
             checkOutDate: typedDate(input.checkOutDate, stay.checkOutDate),
             nightsOfStay: input.nightsOfStay === undefined ? stay.nightsOfStay : input.nightsOfStay,
