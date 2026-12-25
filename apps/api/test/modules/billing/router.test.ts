@@ -6,7 +6,7 @@ const mockPrisma = {
   fileObject: { findFirst: vi.fn() },
   setting: { findUnique: vi.fn() },
   booking: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
-  bookingUnit: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+  bookingUnit: { findFirst: vi.fn(), findMany: vi.fn((): Promise<unknown[]> => Promise.resolve([])), update: vi.fn() },
   unit: { findMany: vi.fn() },
   folioCharge: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   folioChargeOverride: { create: vi.fn() },
@@ -58,6 +58,8 @@ const booking = {
   guestAddress: null,
   guestPhone: null,
   guestEmail: null,
+  arrivalDate: new Date('2026-11-04T00:00:00+08:00'),
+  departureDate: null,
   deletedAt: null,
 };
 

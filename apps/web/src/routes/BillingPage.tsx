@@ -99,6 +99,8 @@ interface GuestBlock {
 interface PreviewResponse {
   resort: ResortHeader;
   guest: GuestBlock;
+  // The booking's own stay, as Manila calendar dates.
+  stay: { checkInDate: string | null; checkOutDate: string | null; nightsOfStay: number | null };
   lines: ComputedLine[];
   deductions: ComputedDeduction[];
   grandTotal: number;
@@ -148,6 +150,10 @@ interface IssuedReceipt extends PreviewResponse {
   billingNumberFull: string;
   status: string;
   issuedAt: string;
+  // Fixed when the receipt was issued; null on older receipts.
+  checkInDate: string | null;
+  checkOutDate: string | null;
+  nightsOfStay: number | null;
   preparedByName: string;
 }
 
@@ -325,6 +331,16 @@ const CASHIER_DEDUCTION_TYPE_KEYS = RECEIPT_DEDUCTION_TYPE_KEYS.filter((k) => k 
 
 const EMPTY_CHARGE_FORM = { source: NON_ROOM_SOURCE_KEYS[0] as FolioChargeSourceKey, description: '', qty: '1', unitPrice: '' };
 const EMPTY_DEDUCTION_FORM = { type: CASHIER_DEDUCTION_TYPE_KEYS[0] as ReceiptDeductionTypeKey, label: '', amount: '' };
+// A date input's value; undefined when the cashier hasn't touched it.
+function typedDate(value: string | undefined): string | null | undefined {
+  return value === undefined ? undefined : value ? new Date(value).toISOString() : null;
+}
+
+function nightsBetween(from: string, to: string): string {
+  if (!from || !to || to < from) return '';
+  return String(Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000));
+}
+
 const EMPTY_PAYMENT_FORM = { amount: '', method: 'CASH' as PaymentMethodKey, kind: 'DOWNPAYMENT' as PaymentKindKey, referenceNo: '' };
 
 function RoomMoveSummary({ proposal: { from, to, isDayTour, oldTotal, newTotal, notes } }: { proposal: RoomMoveProposal }) {
@@ -529,11 +545,13 @@ export function BillingPage() {
   // billingNumberPreview), never a cashier input. preparedByName still
   // is one, just pre-filled from the signed-in user rather than blank.
   const [preparedByName, setPreparedByName] = useState(user?.fullName ?? '');
+  const [guestAddress, setGuestAddress] = useState('');
   const [guestContactNo, setGuestContactNo] = useState('');
   const [guestEmail, setGuestEmail] = useState('');
-  const [checkInDate, setCheckInDate] = useState('');
-  const [checkOutDate, setCheckOutDate] = useState('');
-  const [nightsOfStay, setNightsOfStay] = useState('');
+  // Only what the cashier typed over the booking's own stay. Anything not
+  // typed keeps following the booking, so extending a stay can't leave an
+  // old date on the receipt.
+  const [stayEdit, setStayEdit] = useState<{ checkIn?: string; checkOut?: string; nights?: string }>({});
 
   const [previewing, setPreviewing] = useState(false);
   // Set when the last refresh failed: the figures in `preview` are from
@@ -580,13 +598,24 @@ export function BillingPage() {
   const roomRefs = useRef<Record<string, HTMLLIElement | null>>({});
   const [highlightedRoomId, setHighlightedRoomId] = useState<string | null>(null);
 
+  const bookedStay = preview === 'loading' || preview === 'error' ? null : preview.stay;
+  const stay = { checkIn: stayEdit.checkIn ?? bookedStay?.checkInDate ?? '', checkOut: stayEdit.checkOut ?? bookedStay?.checkOutDate ?? '', nights: '' };
+  // Changing a date recounts the nights, until the nights are typed too.
+  stay.nights =
+    stayEdit.nights ??
+    (stayEdit.checkIn === undefined && stayEdit.checkOut === undefined
+      ? String(bookedStay?.nightsOfStay ?? '')
+      : nightsBetween(stay.checkIn, stay.checkOut));
+
   function draftBody() {
     return {
+      guestAddress: guestAddress.trim() || null,
       guestContactNo: guestContactNo.trim() || null,
       guestEmail: guestEmail.trim() || null,
-      checkInDate: checkInDate ? new Date(checkInDate).toISOString() : null,
-      checkOutDate: checkOutDate ? new Date(checkOutDate).toISOString() : null,
-      nightsOfStay: nightsOfStay ? Number(nightsOfStay) : null,
+      // Left out unless typed; the server then uses the booking's stay.
+      checkInDate: typedDate(stayEdit.checkIn),
+      checkOutDate: typedDate(stayEdit.checkOut),
+      nightsOfStay: Object.keys(stayEdit).length === 0 ? undefined : stay.nights === '' ? null : Number(stay.nights),
       preparedByName: preparedByName.trim(),
       deductions,
       applyAvailableCredit,
@@ -612,6 +641,7 @@ export function BillingPage() {
         if (!isLatest()) return;
         setPreview(res);
         setSummaryError(null);
+        if (!guestAddress && res.guest.address) setGuestAddress(res.guest.address);
         if (!guestContactNo && res.guest.contactNo) setGuestContactNo(res.guest.contactNo);
         if (!guestEmail && res.guest.email) setGuestEmail(res.guest.email);
       })
@@ -1241,6 +1271,7 @@ export function BillingPage() {
     setViewedPastReceipt(false);
     refetchFolio();
     refetchReceipts();
+    setStayEdit({});
     changeDeductions([]);
   }
 
@@ -2485,8 +2516,10 @@ export function BillingPage() {
             {rightPanel === 'guestDetails' && (
               <Section title="Guest details">
                 <p className="text-sm text-ink">{preview.guest.name}</p>
-                {preview.guest.address && <p className="text-sm text-ink-secondary">{preview.guest.address}</p>}
                 <div className="flex flex-col gap-3">
+                  <Field label="Address">
+                    <input className={INPUT_CLASSES} value={guestAddress} onChange={(e) => setGuestAddress(e.target.value)} />
+                  </Field>
                   <Field label="Contact No.">
                     <input className={INPUT_CLASSES} value={guestContactNo} onChange={(e) => setGuestContactNo(e.target.value)} />
                   </Field>
@@ -2494,18 +2527,18 @@ export function BillingPage() {
                     <input className={INPUT_CLASSES} value={guestEmail} onChange={(e) => setGuestEmail(e.target.value)} />
                   </Field>
                   <Field label="Check-in date">
-                    <input type="date" className={INPUT_CLASSES} value={checkInDate} onChange={(e) => setCheckInDate(e.target.value)} />
+                    <input type="date" className={INPUT_CLASSES} value={stay.checkIn} onChange={(e) => setStayEdit((s) => ({ ...s, checkIn: e.target.value }))} />
                   </Field>
                   <Field label="Check-out date">
-                    <input type="date" className={INPUT_CLASSES} value={checkOutDate} onChange={(e) => setCheckOutDate(e.target.value)} />
+                    <input type="date" className={INPUT_CLASSES} value={stay.checkOut} onChange={(e) => setStayEdit((s) => ({ ...s, checkOut: e.target.value }))} />
                   </Field>
                   <Field label="No. of nights of stay">
                     <input
                       type="number"
-                      min="1"
+                      min="0"
                       className={INPUT_CLASSES}
-                      value={nightsOfStay}
-                      onChange={(e) => setNightsOfStay(e.target.value)}
+                      value={stay.nights}
+                      onChange={(e) => setStayEdit((s) => ({ ...s, nights: e.target.value }))}
                     />
                   </Field>
                 </div>
@@ -2833,6 +2866,10 @@ export function BillingPage() {
 // receipt that was merely reopened via the Past Receipts table's own
 // "View" action (GET /receipts/:id) — same component, same printable
 // layout either way, just the header text.
+function manilaDate(iso: string | null): string | null {
+  return iso && new Date(iso).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila' });
+}
+
 function IssuedReceiptView({
   receipt,
   onStartAnother,
@@ -2879,13 +2916,25 @@ function IssuedReceiptView({
 
           <h1 className="text-center text-lg font-semibold text-ink">ACKNOWLEDGEMENT RECEIPT</h1>
 
-          <div className="grid grid-cols-1 gap-1 text-sm sm:grid-cols-2">
-            <p>Date: {new Date(receipt.issuedAt).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila' })}</p>
-            <p>Bill to: {receipt.guest.name}</p>
-            {receipt.guest.address && <p>Address: {receipt.guest.address}</p>}
-            {receipt.guest.contactNo && <p>Contact No.: {receipt.guest.contactNo}</p>}
-            {receipt.guest.email && <p>Email: {receipt.guest.email}</p>}
-          </div>
+          {/* The client's own paper format (decision 63). Every label always
+              prints: staff write in whatever is blank by hand. */}
+          <dl className="flex flex-col gap-1.5 text-sm">
+            {[
+              ['Date', manilaDate(receipt.issuedAt)],
+              ['Bill to', receipt.guest.name],
+              ['Address', receipt.guest.address],
+              ['Contact No.', receipt.guest.contactNo],
+              ['Email', receipt.guest.email],
+              ['Check-in Date', manilaDate(receipt.checkInDate)],
+              ['Check-out Date', manilaDate(receipt.checkOutDate)],
+              ['No. of Nights of Stay', receipt.nightsOfStay],
+            ].map(([label, value]) => (
+              <div key={label} className="flex">
+                <dt className="w-44 shrink-0">{label}:</dt>
+                <dd className="min-w-0 break-words">{value}</dd>
+              </div>
+            ))}
+          </dl>
 
           <table className="w-full text-left text-sm">
             <thead>

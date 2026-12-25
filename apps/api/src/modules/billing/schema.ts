@@ -269,11 +269,14 @@ const receiptDeductionInputSchema = z
 // see this module's own README entry). `issueReceiptSchema` below
 // tightens this back to required for the real, money-moving call.
 export const receiptDraftSchema = z.object({
+  guestAddress: z.string().trim().max(500).nullable().optional(),
   guestContactNo: z.string().trim().max(50).nullable().optional(),
   guestEmail: z.string().trim().max(200).nullable().optional(),
+  // Left out: the booking's own stay is used. null: printed blank.
   checkInDate: z.string().datetime().nullable().optional(),
   checkOutDate: z.string().datetime().nullable().optional(),
-  nightsOfStay: z.number().int().positive().nullable().optional(),
+  // 0 for a day tour.
+  nightsOfStay: z.number().int().nonnegative().nullable().optional(),
   preparedByName: z.string().trim().max(200).default(''),
   deductions: z.array(receiptDeductionInputSchema).default([]),
   // Spec.md §13 decision 26 (2026-11-15): whether this receipt draws

@@ -159,3 +159,61 @@ describe('Refunds (decision 60)', () => {
     expect(await preview()).toMatchObject({ refundsTotal: 0, pendingRefundsTotal: 0, outstandingBalance: -2000, availableCredit: [{ amount: 2000 }] });
   });
 });
+
+describe('The stay and guest details on a receipt (decision 63)', () => {
+  const room = (id: string, from: string, to: string | null, more: object = {}) =>
+    db.insert('bookingUnit', {
+      id, bookingId: 'b1', unitId: id, releasedAt: null,
+      occupiedFrom: new Date(`${from}T00:00:00+08:00`), occupiedTo: to && new Date(`${to}T00:00:00+08:00`), ...more,
+    });
+  const stay = async () => (await call('/receipts/preview', {})).body.stay;
+  const issue = async (body: object = {}) => (await call('/receipts', { preparedByName: 'yssa', ...body })).body.receipt;
+
+  it('covers every room, first check-in to last check-out, on Manila dates', async () => {
+    room('r1', '2026-12-30', '2027-01-02');
+    room('r2', '2026-12-29', '2026-12-31');
+    expect(await stay()).toEqual({ checkInDate: '2026-12-29', checkOutDate: '2027-01-02', nightsOfStay: 4 });
+  });
+
+  it('is zero nights for a day tour, and has no check-out while a room has none', async () => {
+    room('r1', '2026-12-30', '2026-12-30');
+    expect(await stay()).toEqual({ checkInDate: '2026-12-30', checkOutDate: '2026-12-30', nightsOfStay: 0 });
+    room('r2', '2026-12-30', null);
+    expect(await stay()).toEqual({ checkInDate: '2026-12-30', checkOutDate: null, nightsOfStay: null });
+  });
+
+  it('keeps charged nights after an early departure, and ignores a room given up before arrival', async () => {
+    room('r1', '2026-12-28', '2026-12-29', { releasedAt: new Date() });
+    for (const date of ['2026-12-28', '2026-12-29', '2026-12-30']) db.insert('roomNight', { id: date, bookingUnitId: 'r1', date, folioChargeId: 'c1' });
+    room('r2', '2026-12-27', '2026-12-20', { releasedAt: new Date() });
+    expect(await stay()).toEqual({ checkInDate: '2026-12-28', checkOutDate: '2026-12-31', nightsOfStay: 3 });
+  });
+
+  it('is saved on the receipt without being typed, and does not move afterwards', async () => {
+    room('r1', '2026-12-30', '2027-01-01');
+    charge('c1', 1500);
+    const receipt = await issue({ guestAddress: 'Lian, Batangas' });
+    db.rows('bookingUnit')[0]!.occupiedTo = new Date('2027-01-05T00:00:00+08:00');
+
+    expect(db.rows('receipt')[0]).toMatchObject({
+      guestAddress: 'Lian, Batangas',
+      checkInDate: new Date('2026-12-30T00:00:00+08:00'),
+      checkOutDate: new Date('2027-01-01T00:00:00+08:00'),
+      nightsOfStay: 2,
+    });
+    expect(receipt.guest.address).toBe('Lian, Batangas');
+  });
+
+  it("takes the cashier's own values, and leaves blank what they cleared", async () => {
+    room('r1', '2026-12-30', '2027-01-01');
+    charge('c1', 1500);
+    await issue({ checkInDate: '2026-12-31T00:00:00.000Z', checkOutDate: null, nightsOfStay: null });
+    expect(db.rows('receipt')[0]).toMatchObject({ checkInDate: new Date('2026-12-31T00:00:00Z'), checkOutDate: null, nightsOfStay: null });
+  });
+
+  it("uses the booking's address when none is typed", async () => {
+    db.rows('booking')[0]!.guestAddress = 'Nasugbu';
+    charge('c1', 1500);
+    expect((await issue()).guest.address).toBe('Nasugbu');
+  });
+});

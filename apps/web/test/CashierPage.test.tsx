@@ -77,6 +77,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
         return jsonResponse(200, {
           resort: { name: 'r', address: 'a', cellNo: null, contactNo: null, website: null, facebookUrl: null, logo: null },
           guest: { name: 'Jane Dela Cruz', address: null, contactNo: null, email: null },
+          stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null },
           lines: [],
           deductions: [],
           grandTotal: 0,
@@ -132,6 +133,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
         return jsonResponse(200, {
           resort: { name: 'r', address: 'a', cellNo: null, contactNo: null, website: null, facebookUrl: null, logo: null },
           guest: { name: 'Jane Dela Cruz', address: null, contactNo: null, email: null },
+          stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null },
           lines: [], deductions: [], grandTotal: 0, totalDeductions: 0, totalAmountDue: 0,
         });
       }
@@ -192,6 +194,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
         return jsonResponse(200, {
           resort: { name: 'r', address: 'a', cellNo: null, contactNo: null, website: null, facebookUrl: null, logo: null },
           guest: { name: 'Jane', address: null, contactNo: null, email: null },
+          stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null },
           lines: [], deductions: [], grandTotal: 0, totalDeductions: 0, totalAmountDue: 0, outstandingBalance: 0,
           chargesTotal: 0, paymentsTotal: 0, discountsTotal: 0, amountDue: 0, billingNumberPreview: 'x', availableCredit: [],
         });
@@ -273,5 +276,24 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
     expect(await screen.findByText(/No rooms are currently Ready/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Units' })).toHaveAttribute('href', '/units');
     expect(screen.queryByLabelText(/R02/)).not.toBeInTheDocument();
+  });
+
+  it('links to the receipt header settings only for someone allowed to change them', async () => {
+    for (const allowed of [true, false]) {
+      vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) =>
+        String(input).endsWith('/auth/me')
+          ? jsonResponse(200, { user: { ...cashierUser, permissions: { 'receipt:issue': 'ALL', ...(allowed && { 'resort:configure': 'ALL' }) } } })
+          : String(input).includes('/bookings')
+            ? jsonResponse(200, { bookings: [] })
+            : jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } }),
+      ));
+      window.history.pushState({}, '', '/cashier');
+      const view = render(<App />);
+      await screen.findByRole('heading', { name: 'Cashier' });
+      const link = screen.queryByRole('link', { name: 'Edit receipt header' });
+      if (allowed) expect(link).toHaveAttribute('href', '/resort-settings');
+      else expect(link).not.toBeInTheDocument();
+      view.unmount();
+    }
   });
 });

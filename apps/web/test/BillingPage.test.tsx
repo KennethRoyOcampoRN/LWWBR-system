@@ -68,6 +68,7 @@ const emptyPreview = {
     logo: null,
   },
   guest: { name: 'Roel Villagomez', address: null, contactNo: null, email: null },
+  stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null },
   lines: [] as { description: string; qty: number; unitPrice: number; amount: number }[],
   deductions: [] as { type: string; label: string; amount: number; sourcePaymentId?: string }[],
   grandTotal: 0,

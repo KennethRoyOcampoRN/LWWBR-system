@@ -1,6 +1,6 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
 
 // The Take Payment card and the account summary (spec.md §13 decision 59).
@@ -16,6 +16,7 @@ const booking = { id: 'b1', referenceNo: '80512', guestName: 'Ana Cruz', status:
 const base = {
   resort: { name: 'Lucky', address: '', cellNo: '', contactNo: '', website: '', facebookUrl: '', logo: null },
   guest: { name: 'Ana Cruz', address: null, contactNo: null, email: null },
+  stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null },
   lines: [] as object[], deductions: [], grandTotal: 0, totalDeductions: 0, totalAmountDue: 0,
   chargesTotal: 0, paymentsTotal: 0, discountsTotal: 0, unappliedDiscounts: 0, pendingPaymentsTotal: 0, refundsTotal: 0, pendingRefundsTotal: 0,
   outstandingBalance: 0, amountDue: 0, issueBlocker: null as { code: string; message: string } | null,
@@ -28,6 +29,13 @@ const charged = {
 };
 const inCredit = { ...noCharges, paymentsTotal: 2000, outstandingBalance: -2000, amountDue: -2000 };
 const failure = () => reply(500, { error: { code: 'X', message: 'Server hiccup.' } });
+
+const issuedBodies: Record<string, unknown>[] = [];
+let receiptExtras: object = {};
+beforeEach(() => {
+  issuedBodies.length = 0;
+  receiptExtras = {};
+});
 
 type Draft = { deductions?: { amount: number }[] };
 async function open(preview: (call: number, body: Draft) => Promise<Response>, payments: () => Promise<Response> = () => reply(200, { payments: [] }), postPayment: (body: Record<string, unknown>) => Promise<Response> = () => reply(201, { payment: {} })) {
@@ -42,8 +50,9 @@ async function open(preview: (call: number, body: Draft) => Promise<Response>, p
     }
     if (url.endsWith('/payments')) return isPost ? postPayment(JSON.parse(init!.body as string) as Record<string, unknown>) : payments();
     if (url.endsWith('/receipts')) {
+      if (isPost) issuedBodies.push(JSON.parse(init!.body as string) as Record<string, unknown>);
       return isPost
-        ? reply(201, { receipt: { ...charged, id: 'r1', billingNumberFull: '80512-01', status: 'ISSUED', issuedAt: '2026-12-22T01:00:00Z', preparedByName: 'Cashier' } })
+        ? reply(201, { receipt: { ...charged, ...receiptExtras, id: 'r1', billingNumberFull: '80512-01', status: 'ISSUED', issuedAt: '2026-12-22T01:00:00Z', preparedByName: 'Cashier' } })
         : reply(200, { receipts: [] });
     }
     if (url.endsWith('/bookings/b1')) return reply(200, { booking });
@@ -198,5 +207,54 @@ describe('BillingPage — balance after an action', () => {
     expect(within(takePayment()).getByRole('status')).toHaveTextContent("come off the guest's balance now");
     await ui.click(screen.getByRole('button', { name: 'Payment history' }));
     expect((await screen.findAllByText('Already counted — awaiting verification')).length).toBeGreaterThan(0);
+  });
+});
+
+describe('Receipt guest and stay details (decision 63)', () => {
+  const withStay = { ...charged, stay: { checkInDate: '2026-12-30', checkOutDate: '2027-01-02', nightsOfStay: 3 } };
+  const rows = () => [...document.querySelectorAll('dl > div')].map((r) => r.textContent);
+  const issue = async (ui: ReturnType<typeof userEvent.setup>) => {
+    await ui.click(screen.getByRole('button', { name: 'Issue receipt' }));
+    await screen.findByRole('heading', { name: 'Receipt issued' });
+  };
+
+  it('prints every label in the client\'s order, blank where nothing is known', async () => {
+    const { ui } = await open(() => reply(200, withStay));
+    await issue(ui);
+    expect(rows()).toEqual([
+      'Date:12/22/2026', 'Bill to:Ana Cruz', 'Address:', 'Contact No.:', 'Email:', 'Check-in Date:', 'Check-out Date:', 'No. of Nights of Stay:',
+    ]);
+  });
+
+  it('prints what the receipt saved, on Manila dates, even where the booking now differs', async () => {
+    receiptExtras = {
+      guest: { name: 'Ana Cruz', address: 'Lian, Batangas', contactNo: '0917', email: 'a@example.com' },
+      checkInDate: '2026-12-28T16:00:00.000Z', checkOutDate: '2026-12-29T16:00:00.000Z', nightsOfStay: 1,
+    };
+    const { ui } = await open(() => reply(200, withStay));
+    await issue(ui);
+    expect(rows().slice(2)).toEqual([
+      'Address:Lian, Batangas', 'Contact No.:0917', 'Email:a@example.com', 'Check-in Date:12/29/2026', 'Check-out Date:12/30/2026', 'No. of Nights of Stay:1',
+    ]);
+  });
+
+  it('shows the booked stay, sends only what was typed, and recounts nights when a date changes', async () => {
+    const { ui } = await open(() => reply(200, withStay));
+    await ui.click(screen.getByRole('button', { name: 'Guest details' }));
+    expect(screen.getByLabelText('Check-in date')).toHaveValue('2026-12-30');
+    expect(screen.getByLabelText('No. of nights of stay')).toHaveValue(3);
+
+    fireEvent.change(screen.getByLabelText('Check-out date'), { target: { value: '2027-01-01' } });
+    expect(screen.getByLabelText('No. of nights of stay')).toHaveValue(2);
+    await ui.type(screen.getByLabelText('Address'), 'Lian, Batangas');
+    await issue(ui);
+    expect(issuedBodies[0]).toMatchObject({ guestAddress: 'Lian, Batangas', checkOutDate: '2027-01-01T00:00:00.000Z', nightsOfStay: 2 });
+    expect(issuedBodies[0]).not.toHaveProperty('checkInDate');
+  });
+
+  it('leaves an untouched stay for the server to fill in', async () => {
+    const { ui } = await open(() => reply(200, withStay));
+    await issue(ui);
+    for (const key of ['checkInDate', 'checkOutDate', 'nightsOfStay']) expect(issuedBodies[0]).not.toHaveProperty(key);
   });
 });

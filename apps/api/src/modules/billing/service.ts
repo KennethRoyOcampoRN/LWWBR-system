@@ -9,7 +9,7 @@ import {
 import { getStorageAdapter } from '../../adapters/storage/index.js';
 import { ApiError } from '../../lib/apiError.js';
 import { roundMoney, sumMoney } from '../../lib/money.js';
-import { manilaDateKey } from '../../lib/manilaDate.js';
+import { addDays, daysBetween, manilaDateKey, resolveManilaDate } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
 import { billingNumberScope, formatBillingNumber } from '../../lib/receiptNo.js';
 import { listUnsettledChargeToRoomOrders } from '../fnb/service.js';
@@ -1134,6 +1134,43 @@ async function peekNextBillingNumber(referenceNo: string): Promise<string> {
   return formatBillingNumber(scope, (existing?.seq ?? 0) + 1);
 }
 
+interface ReceiptStay {
+  // Manila calendar dates, "YYYY-MM-DD".
+  checkInDate: string | null;
+  checkOutDate: string | null;
+  nightsOfStay: number | null;
+}
+
+// The stay a receipt states: first check-in to last check-out across the
+// rooms billed together. Nights already charged extend it, so a guest who
+// leaves early but pays for every night gets a receipt whose dates agree
+// with its lines.
+async function deriveStay(booking: { arrivalDate: Date; departureDate: Date | null }, bookingIds: string[]): Promise<ReceiptStay> {
+  const rooms = await prisma.bookingUnit.findMany({
+    where: { bookingId: { in: bookingIds }, deletedAt: null },
+    include: { nights: true },
+  });
+  const starts: string[] = [];
+  const ends: string[] = [];
+  let openEnded = false;
+  for (const room of rooms) {
+    const from = room.occupiedFrom ?? booking.arrivalDate;
+    // Given up before the stay began: nobody slept there.
+    if (room.releasedAt && room.occupiedTo && room.occupiedTo <= from) continue;
+    starts.push(manilaDateKey(from));
+    if (room.occupiedTo) ends.push(manilaDateKey(room.occupiedTo));
+    else if (!room.releasedAt) openEnded = true;
+    for (const night of room.nights) if (night.folioChargeId) ends.push(addDays(night.date, 1));
+  }
+  if (starts.length === 0) {
+    starts.push(manilaDateKey(booking.arrivalDate));
+    if (booking.departureDate) ends.push(manilaDateKey(booking.departureDate));
+  }
+  const checkInDate = starts.sort()[0]!;
+  const checkOutDate = openEnded ? null : (ends.sort().at(-1) ?? null);
+  return { checkInDate, checkOutDate, nightsOfStay: checkOutDate ? Math.max(0, daysBetween(checkInDate, checkOutDate)) : null };
+}
+
 export async function previewReceipt(bookingId: string, input: ReceiptDraftInput) {
   const booking = await requireBooking(bookingId);
   const resortIdentity = await getResortIdentityForSnapshot();
@@ -1183,10 +1220,11 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
     },
     guest: {
       name: booking.guestName,
-      address: booking.guestAddress,
+      address: input.guestAddress ?? booking.guestAddress,
       contactNo: input.guestContactNo ?? booking.guestPhone,
       email: input.guestEmail ?? booking.guestEmail,
     },
+    stay: await deriveStay(booking, bookingIds),
     lines: totals.lines,
     deductions: totals.deductions,
     grandTotal: totals.grandTotal,
@@ -1389,6 +1427,9 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
   const { chargesTotal, outstandingBalance } = await computeFolioBalance(bookingIds);
   const blocker = findIssueBlocker(lines, deductions, chargesTotal);
   if (blocker) throw new ApiError(422, blocker.code, blocker.message);
+  const stay = await deriveStay(booking, bookingIds);
+  const typedDate = (typed: string | null | undefined, known: string | null) =>
+    typed === undefined ? known && resolveManilaDate(known) : typed && new Date(typed);
   const totals = computeReceiptTotals(lines, deductions);
   // Spec.md §13 decision 25 (2026-11-14): clarifies, rather than
   // reverses, decision 16's "typed from the pre-printed receipt
@@ -1440,12 +1481,12 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
             resortFacebook: resortIdentity.facebookUrl,
             logoFileId: resortIdentity.logoFileId,
             guestName: booking.guestName,
-            guestAddress: booking.guestAddress,
+            guestAddress: input.guestAddress ?? booking.guestAddress ?? null,
             guestContactNo: input.guestContactNo ?? booking.guestPhone ?? null,
             guestEmail: input.guestEmail ?? booking.guestEmail ?? null,
-            checkInDate: input.checkInDate ? new Date(input.checkInDate) : null,
-            checkOutDate: input.checkOutDate ? new Date(input.checkOutDate) : null,
-            nightsOfStay: input.nightsOfStay ?? null,
+            checkInDate: typedDate(input.checkInDate, stay.checkInDate),
+            checkOutDate: typedDate(input.checkOutDate, stay.checkOutDate),
+            nightsOfStay: input.nightsOfStay === undefined ? stay.nightsOfStay : input.nightsOfStay,
             grandTotal: totals.grandTotal,
             totalAmountDue: totals.totalAmountDue,
             outstandingBalance,

@@ -9609,3 +9609,20 @@ payment. Void and reissue that receipt.
 Issuing a receipt that included a recorded payment or a discount failed
 with a server error. Fixed. Nothing was saved by the failed attempts, so
 there is nothing to clean up; issue those receipts now.
+
+### The receipt's guest and stay details (spec.md §13 decision 63), 2026-12-25
+
+No database step. Deploy the API and web app together.
+
+- The top of the printed receipt follows the client's own format, with
+  check-in date, check-out date and nights of stay. Labels print even
+  when blank, so staff can write on the paper copy.
+- The stay is filled in from the booking. Change it, or add the guest's
+  address, under Guest details on the billing page before issuing.
+- Receipts issued earlier keep what they were saved with, so their stay
+  rows may be blank.
+
+**Fill in the resort's name, address and contact details** if you haven't:
+Resort Settings in the menu, or "Edit receipt header" on the Cashier page.
+Only a System Admin or Resort Manager can open it. Until it is saved, the
+header prints blank. Receipts already issued keep their old header.

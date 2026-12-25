@@ -7,6 +7,7 @@ import { EmptyState } from '../components/EmptyState.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { StatusBadge } from '../components/StatusBadge.js';
+import { useAuth } from '../context/AuthContext.js';
 import { BOOKING_STATUS_BADGE_VARIANT, BOOKING_STATUS_LABELS } from '../lib/bookingStyle.js';
 import { api, ApiRequestError } from '../lib/api.js';
 
@@ -57,6 +58,7 @@ const MAX_ROOMS = 10;
 // a checked-in one, same approach as the unit card. `recent` stays its
 // own explicit scope (recently departed), not folded into this list.
 export function CashierPage() {
+  const { user } = useAuth();
   const [scope, setScope] = useState<'in_house' | 'recent'>('in_house');
   const [q, setQ] = useState('');
   const [bookings, setBookings] = useState<BookingRow[] | 'loading' | 'error'>('loading');
@@ -90,9 +92,16 @@ export function CashierPage() {
         title="Cashier"
         description="Find a booking to bill, or open a new pre-arrival bill before the guest checks in."
         actions={
-          <Button type="button" onClick={() => setShowNewForm((v) => !v)}>
-            {showNewForm ? 'Cancel' : 'New pre-arrival booking'}
-          </Button>
+          <>
+            {user?.permissions['resort:configure'] && (
+              <Link to="/resort-settings" className="text-sm font-medium text-brand-700 underline">
+                Edit receipt header
+              </Link>
+            )}
+            <Button type="button" onClick={() => setShowNewForm((v) => !v)}>
+              {showNewForm ? 'Cancel' : 'New pre-arrival booking'}
+            </Button>
+          </>
         }
       />
 

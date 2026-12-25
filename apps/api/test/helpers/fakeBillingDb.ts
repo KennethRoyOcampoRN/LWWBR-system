@@ -163,6 +163,7 @@ export function createFakeBillingDb() {
     client,
     rows: (name: string) => table(name),
     insert: (name: string, row: Row) => {
+      assertColumns(name, row);
       const full = { deletedAt: null, createdAt: new Date('2026-01-01T00:00:00Z'), ...row };
       table(name).push(full);
       return full;
