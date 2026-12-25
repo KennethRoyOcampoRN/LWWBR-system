@@ -31,7 +31,7 @@
    anyone prints. Check a change here by printing to PDF, short and long:
    page breaks can't be judged from the CSS. */
 @page {
-  size: A4;
+  size: letter;
   /* Measured from the client's own printed receipt. */
   margin: 19mm 23mm;
 }

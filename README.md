@@ -9638,14 +9638,15 @@ check-out dates on receipts issued from then on, except for day tours.
 Left empty, only the dates print. They are printed text: they don't
 affect prices, nights or room availability.
 
-### Running Balance first, and A4 printing (spec.md §13 decision 65), 2026-12-25
+### Running Balance first, and Letter printing (spec.md §13 decision 65), 2026-12-25
 
 No database step for this one. Web app only.
 
 - Running Balance (or Guest Credit) is the largest figure on the receipt,
   with Total Amount Due under it.
-- Receipts print on A4 with set margins. Long ones break between lines,
+- Receipts print on Letter paper with set margins. Long ones break between lines,
   repeat the column headings, and keep the totals with the last lines.
 
+Load Letter paper (8.5 x 11 in), and check that the printer is set to it.
 In the browser's print window, leave Margins on "Default", Scale on
 "Default" and turn "Headers and footers" off.
