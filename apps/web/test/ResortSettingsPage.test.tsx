@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
@@ -73,9 +73,12 @@ describe('ResortSettingsPage', () => {
     await user.type(screen.getByLabelText('Contact No.'), '043-726-7198');
     await user.type(screen.getByLabelText('Website'), 'www.luckywakuwakubeachresort.com');
     await user.type(screen.getByLabelText('Facebook'), 'Lucky Waku Waku Beach Resort');
+    fireEvent.change(screen.getByLabelText('Standard check-in time'), { target: { value: '14:00' } });
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(saveBody).toMatchObject({
+      checkInTime: '14:00',
+      checkOutTime: null,
       name: 'Lucky Waku Waku Beach Resort',
       address: '225 Caisip Blvd, Phase 3, San Diego, Lian, Batangas',
       cellNo: '09668294198',

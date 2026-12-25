@@ -153,6 +153,29 @@ describe('PATCH /api/v1/settings/resort-identity', () => {
     expect(res.body.resortIdentity.name).toBe('Lucky Waku Waku Beach Resort');
   });
 
+  it.each([
+    ['14:00', 200],
+    [null, 200],
+    ['2:00 PM', 422],
+    ['25:00', 422],
+  ])('a standard check-in time of %s answers %i', async (checkInTime, status) => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('SYSTEM_ADMIN'));
+    mockPrisma.setting.upsert.mockResolvedValue(resortIdentityRow);
+    mockPrisma.setting.findUnique.mockResolvedValue(resortIdentityRow);
+
+    const res = await request(createApp())
+      .patch('/api/v1/settings/resort-identity')
+      .set('Cookie', authCookie())
+      .send({ name: 'Resort', address: 'Batangas', checkInTime });
+
+    expect(res.status).toBe(status);
+    if (status === 200) {
+      expect(mockPrisma.setting.upsert).toHaveBeenLastCalledWith(
+        expect.objectContaining({ update: expect.objectContaining({ value: expect.objectContaining({ checkInTime, checkOutTime: null }) }) }),
+      );
+    }
+  });
+
   it('rejects a blank name or address', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('SYSTEM_ADMIN'));
 

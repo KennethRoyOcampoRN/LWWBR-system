@@ -238,6 +238,18 @@ describe('Receipt guest and stay details (decision 63)', () => {
     ]);
   });
 
+  it.each([
+    ['both times', '14:00', '12:00', '2027-01-01T16:00:00.000Z', '12/30/2026 02:00:00 PM', '1/2/2027 12:00:00 PM'],
+    ['midnight and one missing time', '00:05', null, '2027-01-01T16:00:00.000Z', '12/30/2026 12:05:00 AM', '1/2/2027'],
+    ['no time where the date is blank', '14:00', '12:00', null, '12/30/2026 02:00:00 PM', ''],
+    ['no times on a day tour', '14:00', '12:00', '2026-12-29T16:00:00.000Z', '12/30/2026', '12/30/2026'],
+  ])('prints the standard times beside the dates: %s', async (_name, checkInTime, checkOutTime, checkOutDate, printedIn, printedOut) => {
+    receiptExtras = { resort: { ...base.resort, checkInTime, checkOutTime }, checkInDate: '2026-12-29T16:00:00.000Z', checkOutDate, nightsOfStay: null };
+    const { ui } = await open(() => reply(200, withStay));
+    await issue(ui);
+    expect(rows().slice(5, 7)).toEqual([`Check-in Date:${printedIn}`, `Check-out Date:${printedOut}`]);
+  });
+
   it('shows the booked stay, sends only what was typed, and recounts nights when a date changes', async () => {
     const { ui } = await open(() => reply(200, withStay));
     await ui.click(screen.getByRole('button', { name: 'Guest details' }));

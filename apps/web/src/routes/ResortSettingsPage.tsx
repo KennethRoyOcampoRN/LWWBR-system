@@ -19,6 +19,8 @@ interface ResortIdentity {
   contactNo: string | null;
   website: string | null;
   facebookUrl: string | null;
+  checkInTime: string | null;
+  checkOutTime: string | null;
   logo: LogoFile | null;
 }
 
@@ -29,6 +31,8 @@ const EMPTY_FORM = {
   contactNo: '',
   website: '',
   facebookUrl: '',
+  checkInTime: '',
+  checkOutTime: '',
 };
 
 // Build plan stage 2 (spec.md §13 decision 13, 2026-11-04): the resort-
@@ -66,6 +70,8 @@ export function ResortSettingsPage() {
           contactNo: res.resortIdentity.contactNo ?? '',
           website: res.resortIdentity.website ?? '',
           facebookUrl: res.resortIdentity.facebookUrl ?? '',
+          checkInTime: res.resortIdentity.checkInTime ?? '',
+          checkOutTime: res.resortIdentity.checkOutTime ?? '',
         });
         setLogo(res.resortIdentity.logo);
       })
@@ -111,6 +117,8 @@ export function ResortSettingsPage() {
         contactNo: form.contactNo.trim() || null,
         website: form.website.trim() || null,
         facebookUrl: form.facebookUrl.trim() || null,
+        checkInTime: form.checkInTime || null,
+        checkOutTime: form.checkOutTime || null,
         logoFileId: logo?.id ?? null,
       });
       setIdentity(res.resortIdentity);
@@ -215,6 +223,22 @@ export function ResortSettingsPage() {
                 className={INPUT_CLASSES}
                 value={form.facebookUrl}
                 onChange={(e) => setForm((f) => ({ ...f, facebookUrl: e.target.value }))}
+              />
+            </Field>
+            <Field label="Standard check-in time" hint="Printed beside the check-in date. Doesn't affect prices or nights.">
+              <input
+                type="time"
+                className={INPUT_CLASSES}
+                value={form.checkInTime}
+                onChange={(e) => setForm((f) => ({ ...f, checkInTime: e.target.value }))}
+              />
+            </Field>
+            <Field label="Standard check-out time" hint="Printed beside the check-out date. Doesn't affect prices or nights.">
+              <input
+                type="time"
+                className={INPUT_CLASSES}
+                value={form.checkOutTime}
+                onChange={(e) => setForm((f) => ({ ...f, checkOutTime: e.target.value }))}
               />
             </Field>
           </div>

@@ -86,6 +86,10 @@ interface ResortHeader {
   contactNo: string | null;
   website: string | null;
   facebookUrl: string | null;
+  // The resort's standard times, "HH:mm". Printed text, not when this
+  // guest arrived or left (decision 64).
+  checkInTime: string | null;
+  checkOutTime: string | null;
   logo: { url: string } | null;
 }
 
@@ -2870,6 +2874,13 @@ function manilaDate(iso: string | null): string | null {
   return iso && new Date(iso).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila' });
 }
 
+// "14:00" as "02:00:00 PM", the client's format. Text only: no date or
+// timezone is involved.
+function clockTime(time: string): string {
+  const [hour, minute] = time.split(':') as [string, string];
+  return `${String(Number(hour) % 12 || 12).padStart(2, '0')}:${minute}:00 ${Number(hour) < 12 ? 'AM' : 'PM'}`;
+}
+
 function IssuedReceiptView({
   receipt,
   onStartAnother,
@@ -2879,6 +2890,11 @@ function IssuedReceiptView({
   onStartAnother: () => void;
   viewedPast?: boolean;
 }) {
+  // The standard times describe an overnight stay. On a day tour they
+  // would print a check-out two hours before the check-in.
+  const isDayTour = receipt.checkInDate !== null && manilaDate(receipt.checkInDate) === manilaDate(receipt.checkOutDate);
+  const stayDate = (iso: string | null, time: string | null) =>
+    [manilaDate(iso), iso && time && !isDayTour && clockTime(time)].filter(Boolean).join(' ');
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
@@ -2925,8 +2941,8 @@ function IssuedReceiptView({
               ['Address', receipt.guest.address],
               ['Contact No.', receipt.guest.contactNo],
               ['Email', receipt.guest.email],
-              ['Check-in Date', manilaDate(receipt.checkInDate)],
-              ['Check-out Date', manilaDate(receipt.checkOutDate)],
+              ['Check-in Date', stayDate(receipt.checkInDate, receipt.resort.checkInTime)],
+              ['Check-out Date', stayDate(receipt.checkOutDate, receipt.resort.checkOutTime)],
               ['No. of Nights of Stay', receipt.nightsOfStay],
             ].map(([label, value]) => (
               <div key={label} className="flex">

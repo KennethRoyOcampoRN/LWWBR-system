@@ -216,4 +216,26 @@ describe('The stay and guest details on a receipt (decision 63)', () => {
     charge('c1', 1500);
     expect((await issue()).guest.address).toBe('Nasugbu');
   });
+
+  it("saves the resort's standard times on the receipt, where a later change can't reach them", async () => {
+    const identity = { name: 'R', address: 'A', cellNo: null, contactNo: null, website: null, facebookUrl: null, logoFileId: null };
+    const setting = db.insert('setting', { key: 'resort.identity', value: { ...identity, checkInTime: '14:00', checkOutTime: '12:00' } }) as { value?: object };
+    room('r1', '2026-12-30', '2027-01-01');
+    charge('c1', 1500);
+    const before = await stay();
+    const receipt = await issue();
+    expect(receipt.resort).toMatchObject({ checkInTime: '14:00', checkOutTime: '12:00' });
+
+    setting.value = { ...identity, checkInTime: '23:00', checkOutTime: '01:00' };
+    expect(db.rows('receipt')[0]).toMatchObject({ resortCheckInTime: '14:00', resortCheckOutTime: '12:00' });
+    // The times never reach the stay: same dates, same nights.
+    expect(await stay()).toEqual(before);
+    expect(db.rows('receipt')[0]!.checkInDate).toEqual(new Date('2026-12-30T00:00:00+08:00'));
+  });
+
+  it('issues without times when the setting was saved before they existed', async () => {
+    db.insert('setting', { key: 'resort.identity', value: { name: 'R', address: 'A' } });
+    charge('c1', 1500);
+    expect((await issue()).resort).toMatchObject({ checkInTime: null, checkOutTime: null });
+  });
 });

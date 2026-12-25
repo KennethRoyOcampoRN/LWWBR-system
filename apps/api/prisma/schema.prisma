@@ -1050,6 +1050,11 @@ model Receipt {
   resortWebsite   String?
   resortFacebook  String?
   logoFileId      String?
+  // Resort policy, "HH:mm", printed beside the stay's dates and nothing
+  // else (decision 64). NOT when anyone arrived or left: never read these
+  // for pricing, nights or occupancy.
+  resortCheckInTime  String?
+  resortCheckOutTime String?
 
   // Guest block. bookingId above is the live link; these are still a
   // snapshot (not read from Booking at render time) since a guest's

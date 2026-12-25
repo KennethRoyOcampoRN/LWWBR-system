@@ -9626,3 +9626,14 @@ No database step. Deploy the API and web app together.
 Resort Settings in the menu, or "Edit receipt header" on the Cashier page.
 Only a System Admin or Resort Manager can open it. Until it is saved, the
 header prints blank. Receipts already issued keep their old header.
+
+### Standard check-in and check-out times on the receipt (spec.md §13 decision 64), 2026-12-25
+
+**Before starting this version, run `npx prisma db push` in `apps/api`**
+(two new optional columns on `Receipt`), and deploy the API and web app
+together.
+
+Set the times in Resort Settings. They print beside the check-in and
+check-out dates on receipts issued from then on, except for day tours.
+Left empty, only the dates print. They are printed text: they don't
+affect prices, nights or room availability.

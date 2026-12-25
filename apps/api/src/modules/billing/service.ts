@@ -1216,6 +1216,8 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
       contactNo: resortIdentity.contactNo,
       website: resortIdentity.website,
       facebookUrl: resortIdentity.facebookUrl,
+      checkInTime: resortIdentity.checkInTime ?? null,
+      checkOutTime: resortIdentity.checkOutTime ?? null,
       logo: await logoSnapshotToJson(resortIdentity.logoFileId),
     },
     guest: {
@@ -1256,6 +1258,8 @@ type RawReceiptWithChildren = {
   resortContactNo: string | null;
   resortWebsite: string | null;
   resortFacebook: string | null;
+  resortCheckInTime: string | null;
+  resortCheckOutTime: string | null;
   guestName: string;
   guestAddress: string | null;
   guestContactNo: string | null;
@@ -1291,6 +1295,8 @@ async function receiptToJson(receipt: RawReceiptWithChildren) {
     resortContactNo,
     resortWebsite,
     resortFacebook,
+    resortCheckInTime,
+    resortCheckOutTime,
     guestName,
     guestAddress,
     guestContactNo,
@@ -1306,6 +1312,8 @@ async function receiptToJson(receipt: RawReceiptWithChildren) {
       contactNo: resortContactNo,
       website: resortWebsite,
       facebookUrl: resortFacebook,
+      checkInTime: resortCheckInTime,
+      checkOutTime: resortCheckOutTime,
       logo: await logoSnapshotToJson(logoFileId),
     },
     guest: {
@@ -1479,6 +1487,8 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
             resortContactNo: resortIdentity.contactNo,
             resortWebsite: resortIdentity.website,
             resortFacebook: resortIdentity.facebookUrl,
+            resortCheckInTime: resortIdentity.checkInTime ?? null,
+            resortCheckOutTime: resortIdentity.checkOutTime ?? null,
             logoFileId: resortIdentity.logoFileId,
             guestName: booking.guestName,
             guestAddress: input.guestAddress ?? booking.guestAddress ?? null,

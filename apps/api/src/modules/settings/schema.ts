@@ -9,6 +9,8 @@ import { z } from 'zod';
 // of this same text form in the UI (uploaded via the existing generic
 // POST /files, then PATCHed in here as the resulting file id) but
 // validated and stored the same way as every other field.
+const timeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a 24-hour time such as 14:00.');
+
 export const resortIdentityInputSchema = z.object({
   name: z.string().trim().min(1).max(200),
   address: z.string().trim().min(1).max(500),
@@ -16,6 +18,8 @@ export const resortIdentityInputSchema = z.object({
   contactNo: z.string().trim().max(50).nullable().optional(),
   website: z.string().trim().max(200).nullable().optional(),
   facebookUrl: z.string().trim().max(200).nullable().optional(),
+  checkInTime: timeOfDay.nullable().optional(),
+  checkOutTime: timeOfDay.nullable().optional(),
   logoFileId: z.string().nullable().optional(),
 });
 export type ResortIdentityInput = z.infer<typeof resortIdentityInputSchema>;

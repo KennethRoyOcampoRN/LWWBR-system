@@ -17,6 +17,10 @@ interface ResortIdentityValue {
   contactNo: string | null;
   website: string | null;
   facebookUrl: string | null;
+  // Printed text only (decision 64). Optional because a setting saved
+  // before they existed doesn't have them.
+  checkInTime?: string | null;
+  checkOutTime?: string | null;
   logoFileId: string | null;
 }
 
@@ -27,6 +31,8 @@ const DEFAULT_RESORT_IDENTITY: ResortIdentityValue = {
   contactNo: null,
   website: null,
   facebookUrl: null,
+  checkInTime: null,
+  checkOutTime: null,
   logoFileId: null,
 };
 
@@ -83,6 +89,8 @@ export async function updateResortIdentity(input: ResortIdentityInput, actorId: 
     contactNo: input.contactNo ?? null,
     website: input.website ?? null,
     facebookUrl: input.facebookUrl ?? null,
+    checkInTime: input.checkInTime ?? null,
+    checkOutTime: input.checkOutTime ?? null,
     logoFileId: input.logoFileId ?? null,
   };
 
