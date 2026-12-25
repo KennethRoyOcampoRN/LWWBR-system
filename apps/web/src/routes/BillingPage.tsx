@@ -2881,6 +2881,8 @@ function clockTime(time: string): string {
   return `${String(Number(hour) % 12 || 12).padStart(2, '0')}:${minute}:00 ${Number(hour) < 12 ? 'AM' : 'PM'}`;
 }
 
+const LINES_KEPT_WITH_TOTALS = 2;
+
 function IssuedReceiptView({
   receipt,
   onStartAnother,
@@ -2893,10 +2895,18 @@ function IssuedReceiptView({
   // The standard times describe an overnight stay. On a day tour they
   // would print a check-out two hours before the check-in.
   const isDayTour = receipt.checkInDate !== null && manilaDate(receipt.checkInDate) === manilaDate(receipt.checkOutDate);
+  const lineRow = (line: ComputedLine, i: number) => (
+    <tr key={i} className="border-b border-gray-100">
+      <td className="py-1 pr-2">{line.description}</td>
+      <td className="py-1 pr-2">{line.unitPrice.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</td>
+      <td className="py-1 pr-2">{line.qty}</td>
+      <td className="py-1">{formatPeso(line.amount)}</td>
+    </tr>
+  );
   const stayDate = (iso: string | null, time: string | null) =>
     [manilaDate(iso), iso && time && !isDayTour && clockTime(time)].filter(Boolean).join(' ');
   return (
-    <div className="flex flex-col gap-6">
+    <div className="receipt-page flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
         <PageHeader title={viewedPast ? 'Receipt' : 'Receipt issued'} description={receipt.billingNumberFull} />
         <div className="flex gap-3">
@@ -2909,9 +2919,9 @@ function IssuedReceiptView({
         </div>
       </div>
 
-      <Card className="mx-auto w-full max-w-2xl print:shadow-none">
-        <div className="flex flex-col gap-4">
-          <div className="flex items-start justify-between gap-4">
+      <Card className="mx-auto w-full max-w-2xl print:max-w-none print:rounded-none print:border-0 print:p-0">
+        <div className="receipt-body flex flex-col gap-4">
+          <div className="receipt-header flex items-start justify-between gap-4">
             <div className="flex items-center gap-3">
               {receipt.resort.logo && <img src={receipt.resort.logo.url} alt="" className="h-16 w-16 object-contain" />}
               <div className="text-sm">
@@ -2961,19 +2971,15 @@ function IssuedReceiptView({
                 <th className="py-1 font-medium">Total</th>
               </tr>
             </thead>
-            <tbody>
-              {receipt.lines.map((line, i) => (
-                <tr key={i} className="border-b border-gray-100">
-                  <td className="py-1 pr-2">{line.description}</td>
-                  <td className="py-1 pr-2">{line.unitPrice.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</td>
-                  <td className="py-1 pr-2">{line.qty}</td>
-                  <td className="py-1">{formatPeso(line.amount)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          <div className="ml-auto flex w-full max-w-xs flex-col gap-1 text-sm sm:w-64">
+            <tbody>{receipt.lines.slice(0, -LINES_KEPT_WITH_TOTALS).map(lineRow)}</tbody>
+            {/* One group that a page break can't divide, so the totals never
+                print on a page without lines above them. */}
+            <tbody className="receipt-closing">
+              {receipt.lines.slice(-LINES_KEPT_WITH_TOTALS).map(lineRow)}
+              <tr>
+                <td colSpan={4} className="pt-4">
+          <div className="flex flex-col gap-4">
+          <div className="ml-auto flex w-full max-w-sm flex-col gap-1 text-sm">
             <div className="flex justify-between">
               <span>Grand Total</span>
               <span>{formatPeso(receipt.grandTotal)}</span>
@@ -2989,19 +2995,26 @@ function IssuedReceiptView({
                 ))}
               </>
             )}
-            <div className="flex justify-between border-t border-gray-300 pt-1 text-base font-semibold text-ink">
+            {/* The largest figure on the receipt (decision 65): what is still
+                to be handed over, by the guest or, in credit, by the resort.
+                Total Amount Due is what this receipt bills, whether or not
+                it has since been paid. */}
+            <div className="flex items-baseline justify-between gap-4 border-t border-gray-300 pt-1 font-bold text-ink">
+              <span className="text-lg">{receipt.outstandingBalance < 0 ? 'Guest Credit' : 'Running Balance'}</span>
+              <span className="text-2xl">{formatPeso(Math.abs(receipt.outstandingBalance))}</span>
+            </div>
+            <div className="flex justify-between text-ink">
               <span>TOTAL AMOUNT DUE</span>
               <span>{formatPeso(receipt.totalAmountDue)}</span>
-            </div>
-            {/* Spec.md §13 decision 18: printed layout addition — the
-                client's own sample receipt has no such line. */}
-            <div className="flex justify-between text-ink-secondary">
-              <span>{receipt.outstandingBalance < 0 ? 'Guest Credit' : 'Running Balance'}</span>
-              <span>{formatPeso(Math.abs(receipt.outstandingBalance))}</span>
             </div>
           </div>
 
           <p className="text-sm text-ink-secondary">Prepared by: {receipt.preparedByName}</p>
+          </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </Card>
     </div>

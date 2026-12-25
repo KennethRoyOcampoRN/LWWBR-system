@@ -26,3 +26,34 @@
     font-family: 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
   }
 }
+
+/* Printing (spec.md §13 decision 65). The issued receipt is the only page
+   anyone prints. Check a change here by printing to PDF, short and long:
+   page breaks can't be judged from the CSS. */
+@page {
+  size: A4;
+  margin: 12mm 15mm;
+}
+
+@media print {
+  body {
+    background: white;
+  }
+  /* Browsers only break pages reliably between plain blocks, not inside
+     flex columns, so the receipt's columns become blocks on paper. */
+  .receipt-page,
+  .receipt-body {
+    display: block;
+  }
+  .receipt-body > * + * {
+    margin-top: 1rem;
+  }
+  .receipt-body tr,
+  .receipt-header,
+  .receipt-closing {
+    break-inside: avoid;
+  }
+  .receipt-body thead {
+    display: table-header-group;
+  }
+}

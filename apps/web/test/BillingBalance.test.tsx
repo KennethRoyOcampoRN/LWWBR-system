@@ -250,6 +250,21 @@ describe('Receipt guest and stay details (decision 63)', () => {
     expect(rows().slice(5, 7)).toEqual([`Check-in Date:${printedIn}`, `Check-out Date:${printedOut}`]);
   });
 
+  it.each([
+    [5000, 'Running Balance', '₱5,000.00'],
+    [-700, 'Guest Credit', '₱700.00'],
+  ])('makes a balance of %i the largest figure, with Total Amount Due under it', async (outstandingBalance, label, figure) => {
+    receiptExtras = { outstandingBalance, totalAmountDue: 10000 };
+    const { ui } = await open(() => reply(200, withStay));
+    await issue(ui);
+    const balance = screen.getByText(label);
+    const due = screen.getByText('TOTAL AMOUNT DUE');
+    expect(balance.compareDocumentPosition(due) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(balance.parentElement!).getByText(figure)).toHaveClass('text-2xl');
+    expect(balance.parentElement).toHaveClass('font-bold');
+    expect(due.parentElement).not.toHaveClass('font-bold');
+  });
+
   it('shows the booked stay, sends only what was typed, and recounts nights when a date changes', async () => {
     const { ui } = await open(() => reply(200, withStay));
     await ui.click(screen.getByRole('button', { name: 'Guest details' }));

@@ -123,7 +123,7 @@ export function AppShell() {
     // from the shell entirely. `app-gradient` the token is kept, for a
     // genuinely empty state to use deliberately (nothing does yet), not
     // as standing wallpaper behind every screen regardless of content.
-    <div className="flex min-h-screen flex-col bg-gray-50 print:bg-none md:flex-row">
+    <div className="flex min-h-screen flex-col bg-gray-50 md:flex-row print:block print:min-h-0 print:bg-white">
       {/* Real bug found live-testing, 2026-08-31 (mobile pass, spec §11
           M6): on an actual phone viewport this used to render every nav
           item as one horizontal row of text links with no wrap control —
