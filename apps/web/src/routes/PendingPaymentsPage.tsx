@@ -1,9 +1,10 @@
-import { PAYMENT_KIND_LABELS, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, type PaymentKindKey, type PaymentMethodKey, type PaymentStatusKey } from '@lwwbr/shared';
+import { PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, type PaymentKindKey, type PaymentMethodKey, type PaymentStatusKey } from '@lwwbr/shared';
 import { useEffect, useState } from 'react';
 import { Button } from '../components/Button.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
 import { PageHeader } from '../components/PageHeader.js';
+import { PaymentKindTag } from '../components/PaymentKind.js';
 import { formatPeso } from '../components/RoomNights.js';
 import { api, ApiRequestError } from '../lib/api.js';
 
@@ -80,7 +81,7 @@ export function PendingPaymentsPage() {
     { key: 'booking', header: 'Booking', render: (p) => (p.booking ? `${p.booking.guestName} (${p.booking.referenceNo})` : '—') },
     { key: 'method', header: 'Method', render: (p) => PAYMENT_METHOD_LABELS[p.method] },
     { key: 'amount', header: 'Amount', render: (p) => <span className="whitespace-nowrap">{formatPeso(p.kind === 'REFUND' ? -p.amount : p.amount)}</span> },
-    { key: 'kind', header: 'Kind', render: (p) => PAYMENT_KIND_LABELS[p.kind] },
+    { key: 'kind', header: 'Kind', render: (p) => <PaymentKindTag kind={p.kind} /> },
     { key: 'referenceNo', header: 'Reference No.', render: (p) => p.referenceNo ?? '—' },
     { key: 'submittedAt', header: 'Submitted', render: (p) => new Date(p.submittedAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila' }) },
     { key: 'submittedBy', header: 'By', render: (p) => p.submittedBy.fullName },

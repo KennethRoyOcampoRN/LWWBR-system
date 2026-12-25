@@ -68,7 +68,7 @@ const emptyPreview = {
     logo: null,
   },
   guest: { name: 'Roel Villagomez', address: null, contactNo: null, email: null },
-  stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null },
+  stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null, nightsNotHeld: [] },
   lines: [] as { description: string; qty: number; unitPrice: number; amount: number }[],
   deductions: [] as { type: string; label: string; amount: number; sourcePaymentId?: string }[],
   grandTotal: 0,
@@ -102,6 +102,7 @@ const previewWithRoomCharge = {
 
 const issuedReceipt = {
   id: 'receipt_1',
+  nightsNotHeld: [],
   billingNumberFull: '83887-11042026-01',
   status: 'ISSUED',
   issuedAt: '2026-11-04T06:00:00.000Z',

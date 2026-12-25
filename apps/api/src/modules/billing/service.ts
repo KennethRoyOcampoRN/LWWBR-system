@@ -9,7 +9,7 @@ import {
 import { getStorageAdapter } from '../../adapters/storage/index.js';
 import { ApiError } from '../../lib/apiError.js';
 import { roundMoney, sumMoney } from '../../lib/money.js';
-import { addDays, daysBetween, manilaDateKey, resolveManilaDate } from '../../lib/manilaDate.js';
+import { addDays, manilaDateKey, nightsOfStay, resolveManilaDate } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
 import { billingNumberScope, formatBillingNumber } from '../../lib/receiptNo.js';
 import { listUnsettledChargeToRoomOrders } from '../fnb/service.js';
@@ -745,6 +745,12 @@ export async function changePaymentStatus(id: string, input: ChangePaymentStatus
   return paymentToJson(payment);
 }
 
+// A payment is used up only by a receipt that still stands. Voiding is how
+// a mistaken receipt is corrected, so it gives back everything the receipt
+// took: its payments here, its charges by the same filter on ReceiptLine
+// (decision 66). Checked when read, so voiding has nothing to clean up.
+const STANDING_SETTLEMENT = { deletedAt: null, receipt: { status: { not: 'VOIDED' } } } satisfies Prisma.FolioSettlementWhereInput;
+
 // Spec.md §13 decision 25 (2026-11-14): cashier-level payment deletion
 // — the same "delete is for errors, don't make it hard to delete
 // errors" trade-off decision 21 made for a folio charge, applied to
@@ -754,20 +760,20 @@ export async function changePaymentStatus(id: string, input: ChangePaymentStatus
 // totals already depend on it. Never referenced yet: delete outright,
 // no reason required — a slip corrected seconds later shouldn't need
 // one. Already drawn on: 409, pointing at the real fix (void the
-// receipt that drew on it, which — decision 18's incremental model —
-// releases the draw automatically) rather than silently invalidating
+// receipt that drew on it, which releases the payment) rather than
+// silently invalidating
 // an already-issued document's own persisted totals.
 export async function deletePayment(id: string, _actor: BillingActor) {
   const existing = await prisma.payment.findFirst({ where: { id, deletedAt: null } });
   if (!existing) {
     throw new ApiError(404, 'NOT_FOUND', 'Payment not found');
   }
-  const settlement = await prisma.folioSettlement.findFirst({ where: { paymentId: id, deletedAt: null } });
+  const settlement = await prisma.folioSettlement.findFirst({ where: { paymentId: id, ...STANDING_SETTLEMENT } });
   if (settlement) {
     throw new ApiError(
       409,
       'ALREADY_SETTLED',
-      'This payment has already been drawn into an issued receipt — void that receipt instead of deleting the payment.',
+      'This payment is on an issued receipt. Void that receipt first, then delete the payment.',
     );
   }
   await prisma.payment.update({ where: { id }, data: { deletedAt: new Date() } });
@@ -925,7 +931,7 @@ interface AvailablePayment {
 async function listAvailableEffectivePayments(bookingIds: string[]): Promise<AvailablePayment[]> {
   const payments = await prisma.payment.findMany({
     where: { bookingId: { in: bookingIds }, deletedAt: null, status: { not: 'REJECTED' } },
-    include: { settlements: { where: { deletedAt: null }, select: { amount: true } } },
+    include: { settlements: { where: STANDING_SETTLEMENT, select: { amount: true } } },
     orderBy: { submittedAt: 'asc' },
   });
   const effective = payments.filter((p) => isPaymentEffective(p));
@@ -1139,12 +1145,18 @@ interface ReceiptStay {
   checkInDate: string | null;
   checkOutDate: string | null;
   nightsOfStay: number | null;
+  // Nights between the two dates when no room was held.
+  nightsNotHeld: string[];
 }
 
 // The stay a receipt states: first check-in to last check-out across the
 // rooms billed together. Nights already charged extend it, so a guest who
 // leaves early but pays for every night gets a receipt whose dates agree
 // with its lines.
+//
+// The nights describe the stay; the lines bill the rooms. They are not
+// meant to add up: two rooms for the same night is one night (decision 67).
+// So this counts the nights on which at least one room was held.
 async function deriveStay(booking: { arrivalDate: Date; departureDate: Date | null }, bookingIds: string[]): Promise<ReceiptStay> {
   const rooms = await prisma.bookingUnit.findMany({
     where: { bookingId: { in: bookingIds }, deletedAt: null },
@@ -1152,23 +1164,35 @@ async function deriveStay(booking: { arrivalDate: Date; departureDate: Date | nu
   });
   const starts: string[] = [];
   const ends: string[] = [];
+  const held = new Set<string>();
   let openEnded = false;
   for (const room of rooms) {
     const from = room.occupiedFrom ?? booking.arrivalDate;
     // Given up before the stay began: nobody slept there.
     if (room.releasedAt && room.occupiedTo && room.occupiedTo <= from) continue;
     starts.push(manilaDateKey(from));
-    if (room.occupiedTo) ends.push(manilaDateKey(room.occupiedTo));
-    else if (!room.releasedAt) openEnded = true;
-    for (const night of room.nights) if (night.folioChargeId) ends.push(addDays(night.date, 1));
+    if (room.occupiedTo) {
+      const to = manilaDateKey(room.occupiedTo);
+      ends.push(to);
+      for (const night of nightsOfStay(manilaDateKey(from), to)) held.add(night);
+    } else if (!room.releasedAt) openEnded = true;
+    for (const night of room.nights) {
+      if (!night.folioChargeId) continue;
+      ends.push(addDays(night.date, 1));
+      held.add(night.date);
+    }
   }
-  if (starts.length === 0) {
+  const hasRooms = starts.length > 0;
+  if (!hasRooms) {
     starts.push(manilaDateKey(booking.arrivalDate));
     if (booking.departureDate) ends.push(manilaDateKey(booking.departureDate));
   }
   const checkInDate = starts.sort()[0]!;
   const checkOutDate = openEnded ? null : (ends.sort().at(-1) ?? null);
-  return { checkInDate, checkOutDate, nightsOfStay: checkOutDate ? Math.max(0, daysBetween(checkInDate, checkOutDate)) : null };
+  if (!checkOutDate) return { checkInDate, checkOutDate, nightsOfStay: null, nightsNotHeld: [] };
+  const span = nightsOfStay(checkInDate, checkOutDate);
+  const nightsNotHeld = hasRooms ? span.filter((night) => !held.has(night)) : [];
+  return { checkInDate, checkOutDate, nightsOfStay: span.length - nightsNotHeld.length, nightsNotHeld };
 }
 
 export async function previewReceipt(bookingId: string, input: ReceiptDraftInput) {
@@ -1497,6 +1521,8 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
             checkInDate: typedDate(input.checkInDate, stay.checkInDate),
             checkOutDate: typedDate(input.checkOutDate, stay.checkOutDate),
             nightsOfStay: input.nightsOfStay === undefined ? stay.nightsOfStay : input.nightsOfStay,
+            // Only true of the booking's own stay, not one a cashier typed.
+            nightsNotHeld: [input.checkInDate, input.checkOutDate, input.nightsOfStay].every((typed) => typed === undefined) ? stay.nightsNotHeld : [],
             grandTotal: totals.grandTotal,
             totalAmountDue: totals.totalAmountDue,
             outstandingBalance,

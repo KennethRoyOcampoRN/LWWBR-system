@@ -77,7 +77,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
         return jsonResponse(200, {
           resort: { name: 'r', address: 'a', cellNo: null, contactNo: null, website: null, facebookUrl: null, logo: null },
           guest: { name: 'Jane Dela Cruz', address: null, contactNo: null, email: null },
-          stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null },
+          stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null, nightsNotHeld: [] },
           lines: [],
           deductions: [],
           grandTotal: 0,
@@ -133,7 +133,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
         return jsonResponse(200, {
           resort: { name: 'r', address: 'a', cellNo: null, contactNo: null, website: null, facebookUrl: null, logo: null },
           guest: { name: 'Jane Dela Cruz', address: null, contactNo: null, email: null },
-          stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null },
+          stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null, nightsNotHeld: [] },
           lines: [], deductions: [], grandTotal: 0, totalDeductions: 0, totalAmountDue: 0,
         });
       }
@@ -194,7 +194,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
         return jsonResponse(200, {
           resort: { name: 'r', address: 'a', cellNo: null, contactNo: null, website: null, facebookUrl: null, logo: null },
           guest: { name: 'Jane', address: null, contactNo: null, email: null },
-          stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null },
+          stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null, nightsNotHeld: [] },
           lines: [], deductions: [], grandTotal: 0, totalDeductions: 0, totalAmountDue: 0, outstandingBalance: 0,
           chargesTotal: 0, paymentsTotal: 0, discountsTotal: 0, amountDue: 0, billingNumberPreview: 'x', availableCredit: [],
         });

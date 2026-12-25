@@ -1067,6 +1067,10 @@ model Receipt {
   checkInDate    DateTime?
   checkOutDate   DateTime?
   nightsOfStay   Int?
+  // Nights inside the stay when no room was held, as "YYYY-MM-DD", printed
+  // beside nightsOfStay so the dates and the count don't look at odds
+  // (decision 67). Empty for an ordinary stay.
+  nightsNotHeld  String[]  @default([])
 
   // Totals. grandTotal is the sum of this receipt's own ReceiptLine
   // amounts; totalAmountDue is grandTotal minus the sum of this

@@ -4,8 +4,6 @@ import {
   FOLIO_CHARGE_SOURCE_KEYS,
   FOLIO_CHARGE_SOURCE_LABELS,
   isBookableUnitKind,
-  PAYMENT_KIND_KEYS,
-  PAYMENT_KIND_LABELS,
   PAYMENT_METHOD_KEYS,
   PAYMENT_METHOD_LABELS,
   RECEIPT_DEDUCTION_TYPE_KEYS,
@@ -27,6 +25,7 @@ import { EmptyState } from '../components/EmptyState.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
 import { ChangeCheckoutDate, formatPeso, roomChargeStatus, RoomNights, type RoomNightsView } from '../components/RoomNights.js';
 import { PageHeader } from '../components/PageHeader.js';
+import { PaymentKindPicker, PaymentKindTag } from '../components/PaymentKind.js';
 import { StatusBadge } from '../components/StatusBadge.js';
 import { CAPTION, NUMERIC_HERO } from '../components/typography.js';
 import { useAuth } from '../context/AuthContext.js';
@@ -104,7 +103,7 @@ interface PreviewResponse {
   resort: ResortHeader;
   guest: GuestBlock;
   // The booking's own stay, as Manila calendar dates.
-  stay: { checkInDate: string | null; checkOutDate: string | null; nightsOfStay: number | null };
+  stay: { checkInDate: string | null; checkOutDate: string | null; nightsOfStay: number | null; nightsNotHeld: string[] };
   lines: ComputedLine[];
   deductions: ComputedDeduction[];
   grandTotal: number;
@@ -158,6 +157,8 @@ interface IssuedReceipt extends PreviewResponse {
   checkInDate: string | null;
   checkOutDate: string | null;
   nightsOfStay: number | null;
+  // Nights inside the stay when no room was held.
+  nightsNotHeld: string[];
   preparedByName: string;
 }
 
@@ -319,7 +320,7 @@ interface ReadyUnit {
 // on screen, never behind a click). Still one key, not five booleans,
 // for the same reason as before: opening one replaces the slot below
 // the button bar rather than stacking.
-type RightPanelKey = 'addCharge' | 'addDiscount' | 'manageRooms' | 'guestDetails' | 'paymentHistory';
+type RightPanelKey = 'addCharge' | 'addDiscount' | 'manageRooms' | 'stayDates' | 'paymentHistory';
 
 // Non-ROOM sources only — a ROOM charge is always posted per-room, from
 // the Rooms section's own "Post room charge" action, never from this
@@ -1338,7 +1339,7 @@ export function BillingPage() {
   const paymentColumns: DataTableColumn<PaymentRow>[] = [
     { key: 'method', header: 'Method', render: (p) => PAYMENT_METHOD_LABELS[p.method] },
     { key: 'amount', header: 'Amount', render: (p) => <span className="whitespace-nowrap">{formatPeso(p.kind === 'REFUND' ? -p.amount : p.amount)}</span> },
-    { key: 'kind', header: 'Kind', render: (p) => PAYMENT_KIND_LABELS[p.kind] },
+    { key: 'kind', header: 'Kind', render: (p) => <PaymentKindTag kind={p.kind} /> },
     { key: 'submittedAt', header: 'When', render: (p) => new Date(p.submittedAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila' }) },
     { key: 'submittedBy', header: 'Recorded by', render: (p) => p.submittedBy.fullName },
     {
@@ -1510,7 +1511,7 @@ export function BillingPage() {
           exists) with its own totals bridge beneath it, beside Take
           Payment, unconditional, never a toggle. (2) the button bar,
           full width, holding what's left: Add charge/Add discount/
-          Manage rooms/Guest details/Payment history — Print Receipt
+          Manage rooms/Stay dates/Payment history — Print Receipt
           and Past Receipts aren't here, because issuing now lives
           directly in "Current charges" below (it *is* the next
           receipt) and past receipts are never behind a click.
@@ -1539,6 +1540,18 @@ export function BillingPage() {
                   <StatusBadge variant={BOOKING_STATUS_BADGE_VARIANT[booking.status]}>
                     {BOOKING_STATUS_LABELS[booking.status]}
                   </StatusBadge>
+                </div>
+                {/* Who the guest is, typed at the counter and printed on
+                    the receipt in the same label-and-line shape (decision
+                    69). Two lines only: everything here pushes the amount
+                    down. Ruled lines, not boxes, so they stay quiet while
+                    empty. */}
+                <div className="-mt-2 flex flex-col gap-1 text-sm">
+                  <GuestLine label="Address" maxLength={500} value={guestAddress} onChange={setGuestAddress} />
+                  <div className="flex flex-wrap gap-x-4 gap-y-1">
+                    <GuestLine label="Contact No." maxLength={50} value={guestContactNo} onChange={setGuestContactNo} className="w-52" />
+                    <GuestLine label="Email" maxLength={200} value={guestEmail} onChange={setGuestEmail} className="min-w-48 flex-1" labelClassName="" />
+                  </div>
                 </div>
                 {/* Spec.md §13 decision 29 (2026-11-15): the client's own
                     words — "very noteworthy which is selected on the
@@ -1846,19 +1859,7 @@ export function BillingPage() {
                     ))}
                   </select>
                 </Field>
-                <Field label="Kind">
-                  <select
-                    className={INPUT_CLASSES}
-                    value={paymentForm.kind}
-                    onChange={(e) => changePaymentForm({ kind: e.target.value as PaymentKindKey })}
-                  >
-                    {PAYMENT_KIND_KEYS.map((key) => (
-                      <option key={key} value={key}>
-                        {PAYMENT_KIND_LABELS[key]}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
+                <PaymentKindPicker value={paymentForm.kind} onChange={(kind) => changePaymentForm({ kind })} />
                 <Field label="Reference No. (optional)">
                   <input
                     className={INPUT_CLASSES}
@@ -1879,7 +1880,7 @@ export function BillingPage() {
                     </div>
                   </div>
                 ) : (
-                  <Button type="submit" disabled={postingPayment}>
+                  <Button type="submit" variant={paymentForm.kind === 'REFUND' ? 'danger' : 'primary'} disabled={postingPayment}>
                     {postingPayment ? 'Recording…' : paymentForm.kind === 'REFUND' ? 'Record refund' : 'Record payment'}
                   </Button>
                 )}
@@ -1920,9 +1921,9 @@ export function BillingPage() {
             <Button
               type="button"
               variant="secondary"
-              onClick={() => setRightPanel((v) => (v === 'guestDetails' ? null : 'guestDetails'))}
+              onClick={() => setRightPanel((v) => (v === 'stayDates' ? null : 'stayDates'))}
             >
-              Guest details
+              Stay dates
             </Button>
             <Button
               type="button"
@@ -2514,29 +2515,22 @@ export function BillingPage() {
               </Section>
             )}
 
-            {/* Spec.md §13 decision 22: guest contact/stay details — not
-                part of the routine flow, so folded behind "Guest
-                details" rather than always rendered. */}
-            {rightPanel === 'guestDetails' && (
-              <Section title="Guest details">
-                <p className="text-sm text-ink">{preview.guest.name}</p>
+            {/* The guest's contact details are in the card at the top
+                (decision 69). What's left here is filled in from the
+                booking and rarely needs touching. */}
+            {rightPanel === 'stayDates' && (
+              <Section title="Stay dates" description="Printed on the receipt. Filled in from the booking, so change them only if the receipt should say something else.">
                 <div className="flex flex-col gap-3">
-                  <Field label="Address">
-                    <input className={INPUT_CLASSES} value={guestAddress} onChange={(e) => setGuestAddress(e.target.value)} />
-                  </Field>
-                  <Field label="Contact No.">
-                    <input className={INPUT_CLASSES} value={guestContactNo} onChange={(e) => setGuestContactNo(e.target.value)} />
-                  </Field>
-                  <Field label="Email">
-                    <input className={INPUT_CLASSES} value={guestEmail} onChange={(e) => setGuestEmail(e.target.value)} />
-                  </Field>
                   <Field label="Check-in date">
                     <input type="date" className={INPUT_CLASSES} value={stay.checkIn} onChange={(e) => setStayEdit((s) => ({ ...s, checkIn: e.target.value }))} />
                   </Field>
                   <Field label="Check-out date">
                     <input type="date" className={INPUT_CLASSES} value={stay.checkOut} onChange={(e) => setStayEdit((s) => ({ ...s, checkOut: e.target.value }))} />
                   </Field>
-                  <Field label="No. of nights of stay">
+                  <Field
+                    label="No. of nights of stay"
+                    hint={Object.keys(stayEdit).length === 0 && bookedStay && bookedStay.nightsNotHeld.length > 0 ? `Prints with: ${noRoomNote(bookedStay.nightsNotHeld)}` : undefined}
+                  >
                     <input
                       type="number"
                       min="0"
@@ -2870,6 +2864,24 @@ export function BillingPage() {
 // receipt that was merely reopened via the Past Receipts table's own
 // "View" action (GET /receipts/:id) — same component, same printable
 // layout either way, just the header text.
+// Why the nights are fewer than the days between the two dates, such as
+// "no room held on the nights of Dec 29–30".
+function noRoomNote(nights: string[]): string {
+  const day = (key: string) => new Date(`${key}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const runs: string[][] = [];
+  for (const night of nights) {
+    const run = runs.at(-1);
+    if (run && Date.parse(night) - Date.parse(run.at(-1)!) === 86_400_000) run.push(night);
+    else runs.push([night]);
+  }
+  const text = runs.map((run) => {
+    const [first, last] = [day(run[0]!), day(run.at(-1)!)];
+    if (first === last) return first;
+    return first.slice(0, 3) === last.slice(0, 3) ? `${first}–${last.slice(4)}` : `${first}–${last}`;
+  });
+  return `no room held on the night${nights.length === 1 ? '' : 's'} of ${text.join(', ')}`;
+}
+
 function manilaDate(iso: string | null): string | null {
   return iso && new Date(iso).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila' });
 }
@@ -2882,6 +2894,34 @@ function clockTime(time: string): string {
 }
 
 const LINES_KEPT_WITH_TOTALS = 2;
+
+function GuestLine({
+  label,
+  value,
+  onChange,
+  maxLength,
+  className = '',
+  labelClassName = 'w-20',
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  maxLength: number;
+  className?: string;
+  labelClassName?: string;
+}) {
+  return (
+    <label className={`flex items-baseline gap-2 ${className}`}>
+      <span className={`shrink-0 text-ink-secondary ${labelClassName}`}>{label}:</span>
+      <input
+        className="min-w-0 flex-1 border-0 border-b border-gray-300 bg-transparent px-1 py-0.5 text-ink hover:border-gray-500 focus:border-brand-600 focus:outline-none focus:ring-1 focus:ring-brand-600"
+        maxLength={maxLength}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </label>
+  );
+}
 
 function IssuedReceiptView({
   receipt,
@@ -2953,7 +2993,7 @@ function IssuedReceiptView({
               ['Email', receipt.guest.email],
               ['Check-in Date', stayDate(receipt.checkInDate, receipt.resort.checkInTime)],
               ['Check-out Date', stayDate(receipt.checkOutDate, receipt.resort.checkOutTime)],
-              ['No. of Nights of Stay', receipt.nightsOfStay],
+              ['No. of Nights of Stay', [receipt.nightsOfStay, receipt.nightsNotHeld.length > 0 && `(${noRoomNote(receipt.nightsNotHeld)})`].filter((part) => part !== null && part !== false).join(' ')],
             ].map(([label, value]) => (
               <div key={label} className="flex">
                 <dt className="w-44 shrink-0">{label}:</dt>

@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakeBillingDb } from '../../helpers/fakeBillingDb.js';
+import { checkVoidReleasesPayment } from '../../helpers/voidedReceiptScenario.js';
 
 const db = createFakeBillingDb();
 vi.mock('../../../src/lib/prisma.js', () => ({ prisma: db.client }));
@@ -169,24 +170,46 @@ describe('The stay and guest details on a receipt (decision 63)', () => {
   const stay = async () => (await call('/receipts/preview', {})).body.stay;
   const issue = async (body: object = {}) => (await call('/receipts', { preparedByName: 'yssa', ...body })).body.receipt;
 
+  const issueAgainTyped = async () => {
+    charge('c2', 500);
+    await issue({ nightsOfStay: 5 });
+  };
+
   it('covers every room, first check-in to last check-out, on Manila dates', async () => {
     room('r1', '2026-12-30', '2027-01-02');
     room('r2', '2026-12-29', '2026-12-31');
-    expect(await stay()).toEqual({ checkInDate: '2026-12-29', checkOutDate: '2027-01-02', nightsOfStay: 4 });
+    expect(await stay()).toEqual({ checkInDate: '2026-12-29', checkOutDate: '2027-01-02', nightsOfStay: 4, nightsNotHeld: [] });
+  });
+
+  // The nights describe the stay; the lines bill the rooms (decision 67).
+  it.each([
+    ['two rooms, same dates', [['2026-12-29', '2027-01-01'], ['2026-12-29', '2027-01-01']], 3, []],
+    ['overlapping rooms', [['2026-12-29', '2026-12-31'], ['2026-12-30', '2027-01-02']], 4, []],
+    ['a room that joins late', [['2026-12-29', '2027-01-02'], ['2026-12-31', '2027-01-02']], 4, []],
+    ['back to back', [['2026-12-29', '2026-12-31'], ['2026-12-31', '2027-01-02']], 4, []],
+    ['a gap', [['2026-12-28', '2026-12-29'], ['2026-12-31', '2027-01-02']], 3, ['2026-12-29', '2026-12-30']],
+  ])('counts nights when a room was held: %s', async (_name, rooms, nightsOfStay, nightsNotHeld) => {
+    rooms.forEach(([from, to], i) => room(`r${i}`, from!, to!));
+    expect(await stay()).toMatchObject({ nightsOfStay, nightsNotHeld });
+    charge('c1', 1500);
+    await issue();
+    expect(db.rows('receipt')[0]).toMatchObject({ nightsOfStay, nightsNotHeld });
+    await issueAgainTyped();
+    expect(db.rows('receipt')[1]).toMatchObject({ nightsOfStay: 5, nightsNotHeld: [] });
   });
 
   it('is zero nights for a day tour, and has no check-out while a room has none', async () => {
     room('r1', '2026-12-30', '2026-12-30');
-    expect(await stay()).toEqual({ checkInDate: '2026-12-30', checkOutDate: '2026-12-30', nightsOfStay: 0 });
+    expect(await stay()).toEqual({ checkInDate: '2026-12-30', checkOutDate: '2026-12-30', nightsOfStay: 0, nightsNotHeld: [] });
     room('r2', '2026-12-30', null);
-    expect(await stay()).toEqual({ checkInDate: '2026-12-30', checkOutDate: null, nightsOfStay: null });
+    expect(await stay()).toEqual({ checkInDate: '2026-12-30', checkOutDate: null, nightsOfStay: null, nightsNotHeld: [] });
   });
 
   it('keeps charged nights after an early departure, and ignores a room given up before arrival', async () => {
     room('r1', '2026-12-28', '2026-12-29', { releasedAt: new Date() });
     for (const date of ['2026-12-28', '2026-12-29', '2026-12-30']) db.insert('roomNight', { id: date, bookingUnitId: 'r1', date, folioChargeId: 'c1' });
     room('r2', '2026-12-27', '2026-12-20', { releasedAt: new Date() });
-    expect(await stay()).toEqual({ checkInDate: '2026-12-28', checkOutDate: '2026-12-31', nightsOfStay: 3 });
+    expect(await stay()).toEqual({ checkInDate: '2026-12-28', checkOutDate: '2026-12-31', nightsOfStay: 3, nightsNotHeld: [] });
   });
 
   it('is saved on the receipt without being typed, and does not move afterwards', async () => {
@@ -237,5 +260,15 @@ describe('The stay and guest details on a receipt (decision 63)', () => {
     db.insert('setting', { key: 'resort.identity', value: { name: 'R', address: 'A' } });
     charge('c1', 1500);
     expect((await issue()).resort).toMatchObject({ checkInTime: null, checkOutTime: null });
+  });
+});
+
+describe('Voiding a receipt (decision 66)', () => {
+  it('gives the payment back: to the next receipt, and to be deleted', async () => {
+    charge('c1', 26000);
+    await checkVoidReleasesPayment(
+      (method, path, body) => request(createApp())[method](`/api/v1${path}`).set('Cookie', [`lwwbr_access=${signAccessToken('user_1')}`]).send(body),
+      'b1',
+    );
   });
 });

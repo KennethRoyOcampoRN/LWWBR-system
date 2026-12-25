@@ -47,6 +47,7 @@ export function createFakeBillingDb() {
     roomNight: { ratePlan: (r) => table('ratePlan').find((p) => p.id === r.ratePlanId) ?? null },
     ratePlan: { rates: (r) => table('ratePlanRate').filter((x) => x.ratePlanId === r.id) },
     payment: { settlements: (r) => table('folioSettlement').filter((x) => x.paymentId === r.id) },
+    folioSettlement: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
     receipt: {
       lines: (r) => table('receiptLine').filter((x) => x.receiptId === r.id),
       deductions: (r) => table('receiptDeduction').filter((x) => x.receiptId === r.id),
@@ -130,7 +131,7 @@ export function createFakeBillingDb() {
         assertColumns(model, args.data);
         const row = one(args);
         Object.assign(row, args.data);
-        return { ...row };
+        return expand(model, row, args);
       },
       updateMany: async (args: Row) => {
         assertColumns(model, args.data);

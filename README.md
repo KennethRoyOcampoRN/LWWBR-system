@@ -9650,3 +9650,39 @@ No database step for this one. Web app only.
 Load Letter paper (8.5 x 11 in), and check that the printer is set to it.
 In the browser's print window, leave Margins on "Default", Scale on
 "Default" and turn "Headers and footers" off.
+
+### Voided receipts give their payments back, and cashier screen changes (spec.md §13 decisions 66–69), 2026-12-25
+
+**Before starting this version, run `npx prisma db push` in `apps/api`**
+(one new column on `Receipt`), and deploy the API and web app together.
+
+- **Payments on a voided receipt can be used again**, or deleted. Until
+  now they were stuck, and the next receipt demanded the full amount.
+  Stuck payments come back by themselves.
+- Nights of stay no longer counts nights between rooms when no room was
+  held, and the receipt says which nights those were.
+- Payment kind is a row of buttons, with Refund set apart in red.
+- The guest's address, contact number and email are under their name.
+  They are saved when a receipt is issued, not before.
+
+**Check for receipts that already left a payment off.** Any row this
+returns is a receipt that asked the guest for too much. Void it and issue
+it again.
+
+```sql
+SELECT DISTINCT r."billingNumberFull" AS receipt, r."guestName", r."issuedAt",
+       r."totalAmountDue", r."outstandingBalance",
+       v."billingNumberFull" AS "voidedReceipt", p.amount AS "paymentLeftOff"
+FROM "Receipt" v
+JOIN "FolioSettlement" s ON s."receiptId" = v.id
+JOIN "Payment" p ON p.id = s."paymentId" AND p."deletedAt" IS NULL AND p.status <> 'REJECTED'
+JOIN "Receipt" r ON r."bookingId" = v."bookingId" AND r.status <> 'VOIDED' AND r."issuedAt" > v."voidedAt"
+WHERE v.status = 'VOIDED'
+  AND NOT EXISTS (
+    SELECT 1 FROM "FolioSettlement" s2 JOIN "Receipt" r2 ON r2.id = s2."receiptId"
+    WHERE s2."paymentId" = p.id AND r2.status <> 'VOIDED')
+ORDER BY r."issuedAt";
+```
+
+To run the Postgres billing test, point `TEST_DATABASE_URL` at a throwaway
+database that has had `prisma db push`. Never use the live one.
