@@ -24,6 +24,7 @@ import { describeRoomMove, inRoomTransaction, planRoomMove, requireNightsPriceab
 import type { RoomChargeNotice } from '../billing/roomPricing.js';
 import { getFolioOutstandingBalance, postFolioCharge } from '../billing/service.js';
 import { requirePlanCoversRooms } from '../rateplans/service.js';
+import { newBookingContact } from './guestContact.js';
 import type {
   AddUnitToBookingInput,
   CheckInBookingInput,
@@ -475,6 +476,7 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
     data: {
       referenceNo: input.externalBookingId,
       guestName: input.guestName,
+      ...newBookingContact(input.guestContact),
       source: 'OTHER',
       type: 'OVERNIGHT',
       status: 'CONFIRMED',

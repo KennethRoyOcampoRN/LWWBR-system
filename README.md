@@ -9694,3 +9694,11 @@ The address, contact number and email on the Bill guest card are saved to
 the booking as they are typed, and are there the next time it is opened.
 Receipts already issued never change. A booking with no details of its own
 shows the ones from its latest receipt.
+
+### Contact details on the pre-arrival form (spec.md §13 decision 71), 2026-12-26
+
+No database step for this one. Deploy the API and web app together.
+
+"New pre-arrival booking" has optional fields for the guest's contact
+number, email and address. They appear on the Bill guest card and the
+receipt. Walk-up check-in is unchanged.

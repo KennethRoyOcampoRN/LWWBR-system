@@ -1,4 +1,13 @@
-import { CHARGE_TYPE_KEYS, CHARGE_TYPE_LABELS, isBookableUnitKind, type BookingStatusKey, type ChargeTypeKey } from '@lwwbr/shared';
+import {
+  CHARGE_TYPE_KEYS,
+  CHARGE_TYPE_LABELS,
+  GUEST_CONTACT_LABELS,
+  GUEST_CONTACT_MAX_LENGTH,
+  isBookableUnitKind,
+  type BookingStatusKey,
+  type ChargeTypeKey,
+  type GuestContactField,
+} from '@lwwbr/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '../components/Button.js';
@@ -45,6 +54,11 @@ const EMPTY_PRE_ARRIVAL_FORM = {
   checkInDate: '',
   checkOutDate: '',
   notes: '',
+  // Optional here: the billing card asks again, and fills in from these
+  // (decision 71).
+  contactNo: '',
+  email: '',
+  address: '',
 };
 
 // Same limit createPreArrivalBookingSchema enforces.
@@ -263,6 +277,7 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
         checkOutDate: form.checkOutDate,
         units: rooms.map((r) => ({ unitId: r.unitId, pax: r.pax ? Number(r.pax) : undefined })),
         notes: form.notes.trim() || undefined,
+        guestContact: { contactNo: form.contactNo, email: form.email, address: form.address },
         ratePlanId: ratePlanId || undefined,
         chargeType,
       });
@@ -279,6 +294,17 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
       setSubmitting(false);
     }
   }
+
+  const contactField = (field: GuestContactField) => (
+    <Field label={`${GUEST_CONTACT_LABELS[field]} (optional)`}>
+      <input
+        className={INPUT_CLASSES}
+        maxLength={GUEST_CONTACT_MAX_LENGTH[field]}
+        value={form[field]}
+        onChange={(e) => setForm((f) => ({ ...f, [field]: e.target.value }))}
+      />
+    </Field>
+  );
 
   return (
     <Card>
@@ -306,6 +332,9 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
               onChange={(e) => setForm((f) => ({ ...f, externalBookingId: e.target.value }))}
             />
           </Field>
+          {contactField('contactNo')}
+          {contactField('email')}
+          <div className="sm:col-span-2">{contactField('address')}</div>
           <Field label="Check-in date">
             <input
               required

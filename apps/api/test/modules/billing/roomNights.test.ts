@@ -857,6 +857,13 @@ describe('creating a group booking', () => {
     expect(total()).toBe(1500 + 2000 + 1100 + 1600);
   });
 
+  it('keeps the contact details given, and leaves a blank one as never entered', async () => {
+    const booking = (await book({ guestContact: { contactNo: ' 0917 ', email: '', address: '' } })).body.booking;
+    expect(db.rows('booking').find((b) => b.id === booking.id)).toMatchObject({ guestPhone: '0917', guestEmail: null, guestAddress: null });
+    expect((await call('post', `/bookings/${booking.id}/receipts/preview`, {})).body.guest).toMatchObject({ contactNo: '0917', email: null, address: null });
+    expect((await book({ guestContact: { contactNo: '9'.repeat(51) } })).status).toBe(422);
+  });
+
   it('charges day tours whole, and reports a room left out by a plan mismatch', async () => {
     db.insert('booking', { id: 'other', referenceNo: 'E', status: 'CONFIRMED', arrivalDate: manila('2026-12-24'), ratePlanId: 'weekend' });
     db.insert('folioCharge', { id: 'c0', bookingId: 'other', source: 'ROOM', sourceId: 'x', ratePlanId: 'weekend', status: 'POSTED', chargeType: 'DAY_TOUR', parentChargeId: null, postedAt: new Date(), amount: 0 });

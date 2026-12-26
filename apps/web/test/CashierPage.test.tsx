@@ -67,7 +67,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
       if (url.endsWith('/units') && (!init || init.method === undefined)) return jsonResponse(200, { units: [readyUnit] });
       if (url.endsWith('/bookings/pre-arrival') && init?.method === 'POST') {
         const body = JSON.parse(init.body as string);
-        expect(body).toMatchObject({ guestName: 'Jane Dela Cruz', externalBookingId: 'EXT-200', units: [{ unitId: 'unit_1' }] });
+        expect(body).toMatchObject({ guestName: 'Jane Dela Cruz', externalBookingId: 'EXT-200', units: [{ unitId: 'unit_1' }], guestContact: { contactNo: '0917', email: '', address: '' } });
         return jsonResponse(201, { booking: { id: 'booking_1', status: 'CONFIRMED' } });
       }
       if (url.endsWith('/bookings/booking_1') && !init?.method) return jsonResponse(200, { booking: { id: 'booking_1', referenceNo: 'EXT-200', guestName: 'Jane Dela Cruz', status: 'CONFIRMED', units: [] } });
@@ -96,6 +96,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
     await user.click(screen.getByRole('button', { name: 'New pre-arrival booking' }));
 
     await user.type(screen.getByLabelText('Guest name'), 'Jane Dela Cruz');
+    await user.type(screen.getByLabelText('Contact No. (optional)'), '0917');
     await user.type(screen.getByLabelText('Booking ID (from the external booking website)'), 'EXT-200');
     await user.type(screen.getByLabelText('Check-in date'), '2026-11-10');
     await user.type(screen.getByLabelText('Check-out date'), '2026-11-12');

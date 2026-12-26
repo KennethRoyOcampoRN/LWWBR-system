@@ -39,6 +39,13 @@ export async function knownGuestContact(booking: BookingColumns & { id: string }
   return { address: contact.address || null, contactNo: contact.contactNo || null, email: contact.email || null };
 }
 
+// For a new booking, where a blank field was never entered.
+export const newBookingContact = (typed: GuestContactInput = {}): BookingColumns => ({
+  guestAddress: typed.address || null,
+  guestPhone: typed.contactNo || null,
+  guestEmail: typed.email || null,
+});
+
 export function withTypedContact(known: GuestContact, typed: GuestContactInput = {}): GuestContact {
   const pick = (field: GuestContactField) => (typed[field] === undefined ? known[field] : typed[field] || null);
   return { address: pick('address'), contactNo: pick('contactNo'), email: pick('email') };

@@ -1,5 +1,6 @@
 import { CHARGE_TYPE_KEYS } from '@lwwbr/shared';
 import { z } from 'zod';
+import { guestContactSchema } from './guestContact.js';
 
 // Redesign, 2026-08-24 (client decision, live-testing feedback): "this
 // app's job is monitoring the resort's current, live state, not
@@ -151,6 +152,7 @@ export const createPreArrivalBookingSchema = z.object({
   checkOutDate: z.string().date(),
   units: z.array(z.object({ unitId: z.string().min(1), pax: z.number().int().positive().optional() })).min(1).max(10),
   notes: z.string().trim().max(2000).optional(),
+  guestContact: guestContactSchema.optional(),
   // Spec.md §13 decision 53 (2026-12-21): the stored plan, chosen on
   // this same form (CashierPage.tsx's own picker, defaulted to the
   // suggestion). chargeType defaults to OVERNIGHT, or DAY_TOUR when the
