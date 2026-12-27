@@ -631,13 +631,13 @@ export async function changeExclusiveCheckout(bookingId: string, checkOut: strin
       'STAY_CHANGE',
       `Exclusive stay: ${countOf(charged.length, 'night')} → ${countOf(desired.length, 'night')}, ${peso(oldAmount)} → ${peso(newAmount)}. ${notes.map((n) => `${n} `).join('')}Confirm to change the checkout date.`,
       {
-        unitCode: 'Exclusive use', oldNights: charged.length, newNights: desired.length, oldAmount, newAmount, added: exclusiveLines(added),
+        unitCode: 'Exclusive stay', oldNights: charged.length, newNights: desired.length, oldAmount, newAmount, added: exclusiveLines(added),
         notes: [...notes, ...notices, ...droppedPrices],
       },
     );
   }
   const outcome = {
-    unitCode: 'Exclusive use', oldCheckOut: folio.end, newCheckOut: checkOut, isCharged: charged.length > 0,
+    unitCode: 'Exclusive stay', oldCheckOut: folio.end, newCheckOut: checkOut, isCharged: charged.length > 0,
     billing: changesBill ? { oldNights: charged.length, newNights: desired.length, oldAmount, newAmount } : null,
   };
   if (folio.end === checkOut && !changesBill) return { notices: notices.map(asNotice), outcome };

@@ -211,7 +211,7 @@ export async function listRatePlanOptionsForBooking(bookingId: string) {
   const isDayTour = booking.departureDate !== null && manilaDateKey(booking.departureDate) === day;
   const bookingIds = await gatherBookingIdsForBilling(booking);
   const [activePlans, suggestion] = await Promise.all([
-    listActiveRatePlans(),
+    listActiveRatePlans(true),
     suggestFallbackPlan({ bookingIds, dayTourDate: isDayTour ? day : null }),
   ]);
   const rooms = liveUnits.map((u) => ({

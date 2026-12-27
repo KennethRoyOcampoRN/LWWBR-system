@@ -40,9 +40,11 @@ const RATE_PLAN_INCLUDE = {
 // and soft-deleted plans included). A cashier chooses from active plans
 // only; an inactive or deleted one is never offered, only ever reached
 // historically via a FolioCharge.ratePlanId that already points at one.
-export async function listActiveRatePlans() {
+// Exclusive plans are left out unless asked for: a walk-up check-in can't use
+// one (decision 78).
+export async function listActiveRatePlans(includeExclusive = false) {
   return prisma.ratePlan.findMany({
-    where: { deletedAt: null, isActive: true, kind: 'ROOM' },
+    where: { deletedAt: null, isActive: true, ...(includeExclusive ? {} : { kind: 'ROOM' as const }) },
     select: { id: true, name: true, kind: true },
     orderBy: { name: 'asc' },
   });
@@ -404,13 +406,14 @@ export async function listRatePlanOptionsForNewBooking(
   unitIds: string[],
   checkInDate: string,
   chargeType: ChargeTypeKey,
+  includeExclusive = false,
 ) {
   const units = await prisma.unit.findMany({
     where: { id: { in: unitIds }, deletedAt: null },
     include: { unitType: true },
   });
   const [activePlans, suggestion] = await Promise.all([
-    listActiveRatePlans(),
+    listActiveRatePlans(includeExclusive),
     suggestFallbackPlan({ bookingIds: [], dayTourDate: chargeType === 'DAY_TOUR' ? checkInDate : null }),
   ]);
   const rooms = units.map((u) => ({

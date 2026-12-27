@@ -15,6 +15,7 @@ import {
   type PaymentKindKey,
   type PaymentMethodKey,
   type PaymentStatusKey,
+  type RatePlanKindKey,
   type ReceiptDeductionTypeKey,
 } from '@lwwbr/shared';
 import { useEffect, useRef, useState } from 'react';
@@ -24,6 +25,8 @@ import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
 import { EmptyState } from '../components/EmptyState.js';
+import { ExclusivePrompt, exclusiveQuestion, NO_ANSWER, type ExclusiveAnswer, type ExclusiveQuestion } from '../components/ExclusivePrompt.js';
+import { ExclusiveRooms, type ExclusiveView } from '../components/ExclusiveRooms.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
 import { ChangeCheckoutDate, checkOutText, formatPeso, roomChargeStatus, RoomNights, type RoomNightsView } from '../components/RoomNights.js';
 import { GuestContactLines, useGuestContact } from '../components/GuestContact.js';
@@ -186,6 +189,7 @@ interface BookingUnitRow {
 interface RatePlanOption {
   id: string;
   name: string;
+  kind?: RatePlanKindKey;
   uncoveredUnits: { unitCode: string; unitTypeName: string }[];
 }
 
@@ -503,6 +507,9 @@ export function BillingPage() {
   // switchRatePlan below.
   const [switchingPlan, setSwitchingPlan] = useState(false);
   const [planSwitchError, setPlanSwitchError] = useState<string | null>(null);
+  // Switching to an exclusive plan asks for guests and names anyone else in
+  // the resort first.
+  const [planSwitchQuestion, setPlanSwitchQuestion] = useState<{ ratePlanId: string; allNights: boolean; question: ExclusiveQuestion } | null>(null);
   const [planSwitchSummary, setPlanSwitchSummary] = useState<{
     ratePlanName: string;
     oldTotal: number;
@@ -542,6 +549,8 @@ export function BillingPage() {
   >({});
   // Null until loaded, so a room is never called uncharged on a guess.
   const [roomNights, setRoomNights] = useState<RoomNightsView[] | null>(null);
+  // Set while the booking has the whole resort (decision 80).
+  const [exclusive, setExclusive] = useState<ExclusiveView | null>(null);
   const [changingCheckoutFor, setChangingCheckoutFor] = useState<string | null>(null);
   const nightsOf = (bookingUnitId: string) => roomNights?.find((r) => r.bookingUnitId === bookingUnitId);
   // Spec.md §13 decision 38: per room, "Overnight" (default) or "Day
@@ -675,9 +684,10 @@ export function BillingPage() {
       })
       .catch(() => setChargesStale(true));
     api
-      .get<{ rooms: RoomNightsView[] }>(`/bookings/${bookingId}/room-nights`)
+      .get<{ rooms: RoomNightsView[]; exclusive?: ExclusiveView | null }>(`/bookings/${bookingId}/room-nights`)
       .then((res) => {
         setRoomNights(res.rooms);
+        setExclusive(res.exclusive ?? null);
         setRoomNightsError(null);
       })
       .catch((err) => setRoomNightsError(err instanceof ApiRequestError ? err.message : "Could not load the rooms' nights."));
@@ -773,7 +783,7 @@ export function BillingPage() {
   // what makes selectedRatePlanId (derived above) and the pricing
   // preview below pick up the switch — no separate setState for the
   // plan itself anywhere in this file.
-  async function switchRatePlan(newRatePlanId: string, allNights = false) {
+  async function switchRatePlan(newRatePlanId: string, allNights = false, answer: ExclusiveAnswer = NO_ANSWER) {
     if (!bookingId) return;
     setSwitchingPlan(true);
     setResult(null);
@@ -790,7 +800,13 @@ export function BillingPage() {
         planNights: number;
         totalNights: number;
         notices: RoomChargeNotice[];
-      }>(`/bookings/${bookingId}/rate-plan`, { ratePlanId: newRatePlanId, chargeTypes: roomChargeTypes, allNights });
+      }>(`/bookings/${bookingId}/rate-plan`, {
+        ratePlanId: newRatePlanId,
+        chargeTypes: roomChargeTypes,
+        allNights,
+        ...(answer === NO_ANSWER ? {} : { exclusiveGuests: answer.guests, bracket: answer.bracket, confirm: answer.confirm }),
+      });
+      setPlanSwitchQuestion(null);
       setPlanSwitchSummary({
         ratePlanName: result.ratePlanName,
         oldTotal: result.oldTotal,
@@ -804,6 +820,9 @@ export function BillingPage() {
       refetchFolio();
       void runPreview();
     } catch (err) {
+      const question = exclusiveQuestion(err, answer);
+      setPlanSwitchQuestion(question && { ratePlanId: newRatePlanId, allNights, question });
+      if (question) return;
       setPlanSwitchError(err instanceof ApiRequestError ? err.message : 'Could not switch the rate plan.');
     } finally {
       setSwitchingPlan(false);
@@ -816,6 +835,8 @@ export function BillingPage() {
   // via the same pricing function a real charge uses.
   useEffect(() => {
     if (!bookingId || booking === 'loading' || booking === 'error' || !selectedRatePlanId || !roomNights) return;
+    // Rooms in an exclusive booking have no price of their own.
+    if (exclusive || ratePlanOptions.find((p) => p.id === selectedRatePlanId)?.kind === 'EXCLUSIVE') return;
     const activeUnitsForPricing = booking.units.filter((u) => !u.releasedAt);
     for (const bu of activeUnitsForPricing) {
       if (roomChargeStatus(roomNights.find((r) => r.bookingUnitId === bu.id)) !== 'none') continue;
@@ -842,7 +863,7 @@ export function BillingPage() {
           })),
         );
     }
-  }, [bookingId, booking, selectedRatePlanId, roomNights, roomCheckOutDates, roomChargeTypes]);
+  }, [bookingId, booking, selectedRatePlanId, roomNights, roomCheckOutDates, roomChargeTypes, exclusive, ratePlanOptions]);
 
   // Spec.md §13 decision 38: PATCH .../units/:bookingUnitId/pax — the
   // guest-count correction, called on blur rather than on every
@@ -1046,6 +1067,22 @@ export function BillingPage() {
       void runPreview();
     } catch (err) {
       refuse(atRoom(bookingUnitId), err, "Could not take this room's charges off.");
+    }
+  }
+
+  // Every room at once, or none if one is receipted: what a switch to an
+  // exclusive rate needs first.
+  async function revertAllRooms() {
+    if (!window.confirm("Take every room's charges off the folio?")) return;
+    setResult(null);
+    setPlanSwitchError(null);
+    try {
+      const res = await api.delete<{ unitCodes?: string[]; amount?: number }>(`/bookings/${bookingId}/room-charges`);
+      say('allRooms', `Room charges are off the folio${res.unitCodes ? ` for ${res.unitCodes.join(', ')} (${formatPeso(res.amount ?? 0)})` : ''}.`);
+      refetchFolio();
+      void runPreview();
+    } catch (err) {
+      refuse('allRooms', err, 'Could not take the room charges off.');
     }
   }
 
@@ -1337,7 +1374,7 @@ export function BillingPage() {
         <Button type="button" variant="secondary" onClick={() => startOverride(l)}>
           Override amount
         </Button>
-        {l.source === 'ROOM' && isManuallyPriced(l) && (
+        {(l.source === 'ROOM' || l.source === 'EXCLUSIVE') && isManuallyPriced(l) && (
           <Button type="button" variant="secondary" onClick={() => void handleUsePlanPrice(l.id)}>
             Use plan price
           </Button>
@@ -1453,7 +1490,11 @@ export function BillingPage() {
   });
   // Overnight nights the booking's own plan doesn't price, because a dated
   // plan or a cashier's pick does.
-  const allNights = (roomNights ?? []).flatMap((r) => r.nights);
+  const allNights = exclusive ? exclusive.nights : (roomNights ?? []).flatMap((r) => r.nights);
+  const missingExclusiveNights = exclusive ? exclusive.totalNights - exclusive.chargedNights : 0;
+  const roomPlans = ratePlanOptions.filter((p) => p.kind !== 'EXCLUSIVE');
+  const exclusivePlans = ratePlanOptions.filter((p) => p.kind === 'EXCLUSIVE');
+  const chargedRooms = activeUnits.filter((bu) => (nightsOf(bu.id)?.chargedAmount ?? 0) > 0);
   const nightsOnOtherPlans = allNights.filter((n) => n.ratePlanId !== selectedRatePlanId).length;
   const firstUnchargedRoom = unchargedRooms[0];
   // Follows how this booking's rooms are already charged until the
@@ -1576,7 +1617,8 @@ export function BillingPage() {
                   <div>
                     <p className="text-lg font-semibold text-ink">{booking.guestName}</p>
                     <p className="text-sm text-ink-secondary">
-                      {activeUnits.length > 0 ? activeUnits.map((u) => u.unit.code).join(', ') : 'No rooms held'} · Booking{' '}
+                      {exclusive && `Whole resort, ${exclusive.guests} guests · `}
+                      {activeUnits.length > 0 ? activeUnits.map((u) => u.unit.code).join(', ') : exclusive ? 'No rooms assigned yet' : 'No rooms held'} · Booking{' '}
                       {booking.referenceNo}
                       <span role="status" className="ml-2 text-xs text-ink-muted">
                         {guestContact.saveState === 'saving' ? 'Saving details…' : guestContact.saveState === 'saved' ? 'Details saved' : ''}
@@ -1617,6 +1659,7 @@ export function BillingPage() {
                       {ratePlanOptions.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
+                          {p.kind === 'EXCLUSIVE' ? ' — exclusive, whole resort' : ''}
                           {p.uncoveredUnits.length > 0
                             ? ` — no rate for ${p.uncoveredUnits.map((u) => u.unitCode).join(', ')}`
                             : ''}
@@ -1657,6 +1700,16 @@ export function BillingPage() {
                   <p role="alert" className="text-sm font-medium text-danger-600">
                     {planSwitchError}
                   </p>
+                )}
+                {planSwitchQuestion && (
+                  <ExclusivePrompt
+                    key={JSON.stringify(planSwitchQuestion.question)}
+                    question={planSwitchQuestion.question}
+                    busy={switchingPlan}
+                    confirmLabel="Switch to exclusive"
+                    onAnswer={(answer) => void switchRatePlan(planSwitchQuestion.ratePlanId, planSwitchQuestion.allNights, answer)}
+                    onCancel={() => setPlanSwitchQuestion(null)}
+                  />
                 )}
                 {/* Spec.md §13 decision 53: "show the cashier what
                     changed — old total, new total" — the client's own
@@ -1780,6 +1833,23 @@ export function BillingPage() {
                     nothing here blocks anything. A button, not just
                     text, so the cashier never has to work out which of
                     the five buttons below leads to the missing step. */}
+                {exclusive && missingExclusiveNights > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setRightPanel('manageRooms')}
+                    className="flex flex-col items-start gap-0.5 rounded-lg border border-warning-300 bg-warning-50 p-3 text-left text-sm text-warning-700 hover:bg-warning-100"
+                  >
+                    <span className="font-semibold">
+                      Not final — {missingExclusiveNights} of {exclusive.totalNights} exclusive nights not charged
+                    </span>
+                    <span className="text-xs underline">Go to Manage rooms</span>
+                  </button>
+                )}
+                {exclusive?.warnings.filter((w) => !roomChargeNotices.some((n) => n.message === w)).map((warning) => (
+                  <p key={warning} className="text-xs font-medium text-warning-600">
+                    {warning}
+                  </p>
+                ))}
                 {firstUnchargedRoom && (
                   <button
                     type="button"
@@ -2191,7 +2261,28 @@ export function BillingPage() {
                 the Rooms section used to render unconditionally — moving
                 a room, assigning another, and charging/reverting a
                 room's own stay. */}
-            {rightPanel === 'manageRooms' && (
+            {rightPanel === 'manageRooms' && exclusive && bookingId && (
+              <Section title="Manage rooms" description="This booking has the whole resort at one price per night.">
+                <ExclusiveRooms
+                  bookingId={bookingId}
+                  view={exclusive}
+                  rooms={activeUnits.map((bu) => ({ unitId: bu.unitId, code: bu.unit.code, name: bu.unit.name }))}
+                  readyUnits={readyUnits}
+                  ratePlans={exclusivePlans}
+                  say={say}
+                  refuse={refuse}
+                  incomplete={incomplete}
+                  resultAt={resultAt}
+                  onChanged={() => {
+                    refetchBooking();
+                    refetchFolio();
+                    refetchReadyUnits();
+                    void runPreview();
+                  }}
+                />
+              </Section>
+            )}
+            {rightPanel === 'manageRooms' && !exclusive && (
               <Section title="Manage rooms" description="Move a room, assign another, or charge that room's own stay to the folio.">
                 {activeUnits.length === 0 && <EmptyState message="No rooms currently held by this booking." />}
                 <ul className="flex flex-col gap-2">
@@ -2399,8 +2490,7 @@ export function BillingPage() {
                         {resultAt(`room:${bu.unitId}`)}
                         {changingCheckoutFor === bu.id && bookingId && checkOutKey && (
                           <ChangeCheckoutDate
-                            bookingId={bookingId}
-                            bookingUnitId={bu.id}
+                            url={`/bookings/${bookingId}/units/${bu.id}`}
                             currentCheckOut={checkOutKey}
                             onClose={() => setChangingCheckoutFor(null)}
                             onChanged={(notices) => {
@@ -2414,9 +2504,9 @@ export function BillingPage() {
                         )}
                         {view && bookingId && chargeType === 'OVERNIGHT' && (
                           <RoomNights
-                            bookingId={bookingId}
+                            url={`/bookings/${bookingId}/units/${bu.id}`}
                             view={view}
-                            ratePlans={ratePlanOptions}
+                            ratePlans={roomPlans}
                             onChanged={(message) => {
                               say(`room:${bu.unitId}`, `${bu.unit.code}, ${message}`);
                               refetchFolio();
@@ -2502,6 +2592,12 @@ export function BillingPage() {
                     </div>
                   </div>
                 )}
+                {chargedRooms.length > 1 && (
+                  <Button type="button" variant="secondary" onClick={() => void revertAllRooms()}>
+                    Take all room charges off
+                  </Button>
+                )}
+                {resultAt('allRooms')}
                 {roomNightsError && (
                   <p role="alert" className="text-sm font-medium text-danger-600">
                     {roomNightsError}

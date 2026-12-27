@@ -1256,6 +1256,40 @@ describe('App', () => {
       await waitFor(() => expect(checkoutBody).toEqual({ unitIds: ['unit_1'], confirmOutstandingBalance: false }));
     });
 
+    // Decision 80: the guests who leave with the room change the bill.
+    it('asks how many guests are left when a room leaves an exclusive booking', async () => {
+      const user = userEvent.setup();
+      const bodies: unknown[] = [];
+      vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/auth/me')) return jsonResponse(200, { user: { ...currentUser, roles: ['ADMIN_STAFF'], permissions: { 'unit:read': 'ALL', 'booking:checkout': 'ALL' } } });
+        if (url.endsWith('/units')) return jsonResponse(200, { units: [{ ...readyUnit, status: 'OCCUPIED' }] });
+        if (url.endsWith('/unit-types')) return jsonResponse(200, { unitTypes: [{ id: 'type_1', name: 'Standard' }] });
+        if (url.endsWith('/timeline')) return jsonResponse(200, { events: [] });
+        if (url.endsWith('/units/unit_1/bookings')) return jsonResponse(200, { bookings: [occupiedBooking] });
+        if (url.includes('/bookings/group?')) return jsonResponse(200, { units: [{ unitId: 'unit_1', code: 'R01', name: 'Room 1', bookingId: 'booking_1', guestName: 'Arrival Guest' }] });
+        if (url.endsWith('/bookings/checkout')) {
+          bodies.push(JSON.parse(init!.body as string));
+          return bodies.length === 1
+            ? jsonResponse(409, { error: { code: 'EXCLUSIVE_CHANGE', message: 'The rooms sleep 18 → 8.', details: { guests: 22, needsPrice: false, canKeep: true, before: [], after: [], notes: [], conflicts: [] } } })
+            : jsonResponse(200, { roomChargeNotices: [{ unitCode: 'Exclusive use', message: 'Dec 23 is on an issued receipt.' }] });
+        }
+        return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+      }));
+      render(<App />);
+      await user.click(await screen.findByRole('link', { name: 'Units' }));
+      await user.click(await screen.findByText('R01'));
+      await user.click(await screen.findByRole('button', { name: 'Check out' }));
+      await user.click(await screen.findByRole('button', { name: /Check out 1 room/ }));
+      const guests = await screen.findByLabelText('Guests in total, children included');
+      expect(guests).toHaveValue(22);
+      await user.clear(guests);
+      await user.type(guests, '12');
+      await user.click(screen.getByRole('button', { name: 'Work it out' }));
+      expect(await screen.findByText('Dec 23 is on an issued receipt.')).toHaveAttribute('role', 'status');
+      expect(bodies[1]).toEqual({ unitIds: ['unit_1'], confirmOutstandingBalance: false, exclusive: { guests: 12, bracket: { kind: 'AUTO' }, confirm: false } });
+    });
+
     // Real gap found live-testing, 2026-08-24: a booking created and
     // checked in through the old, now-removed "New booking" flow may
     // never have completed its own transition to CHECKED_IN before that

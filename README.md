@@ -9756,3 +9756,25 @@ cd apps/api && npx prisma db push
 "Charges" choice: per room, or exclusive (whole resort). An exclusive plan
 has one price a night and steps for extra guests. It never affects ordinary
 room bookings.
+
+**Step 2, booking and charging (78).** Cashier → New pre-arrival booking: pick
+an exclusive plan, enter the total guests, and leave rooms for arrival if
+they aren't known. If another booking holds a room on any of those nights,
+the cashier sees which rooms, who and when, and must confirm. Two exclusive
+bookings can't share a night, and exclusive day tours are refused.
+
+**Step 3, changes during the stay (79).** Assigning, moving or checking out
+rooms changes how many guests are extra. The cashier is asked for the guest
+count and shown the old and new totals first. Past nights and nights on a
+receipt never change.
+
+**Step 4, the screens (80).** All of it is in Billing → Manage rooms, and in
+Units → Check out when some rooms leave early. To turn a booking billed per
+room into an exclusive one: Manage rooms → Take all room charges off, then
+change its rate plan.
+
+Before the first booking, add an exclusive plan and check each room type's
+capacity in Setup: Rooms. Extra guests are counted against it.
+
+Not covered: making an ordinary booking on nights already sold exclusively
+gives no warning at that moment.

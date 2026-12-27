@@ -230,6 +230,50 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
     expect(await screen.findByText(/Not charged yet — reason\./)).toBeInTheDocument();
   });
 
+  // Decision 80.
+  it('books the whole resort: one guest count, no rooms needed, and other guests are named before it goes through', async () => {
+    const user = userEvent.setup();
+    const posted: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+      if (url.includes('/bookings/search')) return jsonResponse(200, { bookings: [] });
+      if (url.endsWith('/units')) return jsonResponse(200, { units: [readyUnit] });
+      if (url.includes('/rate-plans/for-new-booking')) {
+        expect(url).toContain('includeExclusive=true');
+        return jsonResponse(200, { ratePlans: [{ id: 'x1', name: 'Weekdays', kind: 'EXCLUSIVE', uncoveredUnits: [] }], suggestedRatePlanId: null });
+      }
+      if (url.endsWith('/bookings/pre-arrival')) {
+        posted.push(JSON.parse(init!.body as string));
+        return posted.length === 1
+          ? jsonResponse(409, { error: { code: 'EXCLUSIVE_CONFIRM', message: 'Not empty for the whole stay: R09.', details: { conflicts: [{}], needsPrice: false, guests: 22 } } })
+          : jsonResponse(201, { booking: { id: 'booking_1' }, roomChargeNotices: [] });
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    }));
+    window.history.pushState({}, '', '/cashier');
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'New pre-arrival booking' }));
+    await user.type(screen.getByLabelText('Guest name'), 'Jane');
+    await user.type(screen.getByLabelText('Booking ID (from the external booking website)'), 'EXT-200');
+    await user.type(screen.getByLabelText('Check-in date'), '2026-11-10');
+    await user.type(screen.getByLabelText('Check-out date'), '2026-11-12');
+    await user.click(await screen.findByLabelText('R01 — Room 1'));
+    await user.type(screen.getByLabelText('Guests in R01'), '4');
+    await user.selectOptions(screen.getByLabelText('Rate plan'), await screen.findByRole('option', { name: 'Weekdays — exclusive, whole resort' }));
+    expect(screen.queryByLabelText('Guests in R01')).toBeNull();
+    await user.click(screen.getByLabelText('R01 — Room 1'));
+
+    await user.click(screen.getByRole('button', { name: 'Create booking' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter how many guests are coming in total, children included.');
+    await user.type(screen.getByLabelText('Guests in total, children included'), '22');
+    await user.click(screen.getByRole('button', { name: 'Create booking' }));
+    expect(await screen.findByText('Not empty for the whole stay: R09.')).toHaveAttribute('role', 'alert');
+    expect(posted[0]).toMatchObject({ ratePlanId: 'x1', exclusiveGuests: 22, units: [], confirm: false });
+    await user.click(screen.getByRole('button', { name: 'Book the whole resort anyway' }));
+    await waitFor(() => expect(posted[1]).toMatchObject({ exclusiveGuests: 22, confirm: true }));
+  });
+
   // Spec.md §13 decision 53: a default, not an inference — shown and
   // changeable, never read by priceRoomCharge itself (decision 38).
   it('defaults the charge type to DAY_TOUR once check-in and check-out are typed equal', async () => {

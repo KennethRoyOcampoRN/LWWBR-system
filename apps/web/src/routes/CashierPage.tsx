@@ -7,12 +7,14 @@ import {
   type BookingStatusKey,
   type ChargeTypeKey,
   type GuestContactField,
+  type RatePlanKindKey,
 } from '@lwwbr/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { EmptyState } from '../components/EmptyState.js';
+import { ExclusivePrompt, exclusiveQuestion, NO_ANSWER, type ExclusiveAnswer, type ExclusiveQuestion } from '../components/ExclusivePrompt.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { StatusBadge } from '../components/StatusBadge.js';
@@ -26,6 +28,7 @@ import { api, ApiRequestError } from '../lib/api.js';
 interface RatePlanOption {
   id: string;
   name: string;
+  kind?: RatePlanKindKey;
   uncoveredUnits: { unitCode: string; unitTypeName: string }[];
 }
 
@@ -213,6 +216,12 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
   // by the ref below so the default never overwrites their own choice).
   const [chargeType, setChargeType] = useState<ChargeTypeKey>('OVERNIGHT');
   const chargeTypeTouched = useRef(false);
+  // An exclusive plan takes the whole resort: one guest count, and rooms can
+  // wait until arrival (decision 80).
+  const isExclusive = ratePlanOptions.find((p) => p.id === ratePlanId)?.kind === 'EXCLUSIVE';
+  const [exclusiveGuests, setExclusiveGuests] = useState('');
+  const [question, setQuestion] = useState<ExclusiveQuestion | null>(null);
+  const maxRooms = isExclusive ? readyUnits.length : MAX_ROOMS;
 
   useEffect(() => {
     api
@@ -229,7 +238,7 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
 
   const roomIds = rooms.map((r) => r.unitId).join(',');
   useEffect(() => {
-    if (!roomIds || !form.checkInDate) {
+    if (!form.checkInDate) {
       setRatePlanOptions([]);
       setPickedRatePlanId(null);
       setSuggestedRatePlanId(null);
@@ -238,8 +247,8 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
     // Ticking several rooms fires several requests; only the last one's
     // answer describes the rooms now selected.
     let stale = false;
-    const params = new URLSearchParams({ checkInDate: form.checkInDate, chargeType });
-    for (const unitId of roomIds.split(',')) params.append('unitIds', unitId);
+    const params = new URLSearchParams({ checkInDate: form.checkInDate, chargeType, includeExclusive: 'true' });
+    for (const unitId of roomIds.split(',').filter(Boolean)) params.append('unitIds', unitId);
     api
       .get<{ ratePlans: RatePlanOption[]; suggestedRatePlanId: string | null }>(`/rate-plans/for-new-booking?${params}`)
       .then((res) => {
@@ -261,11 +270,22 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
     setRooms((prev) => (prev.some((r) => r.unitId === unitId) ? prev.filter((r) => r.unitId !== unitId) : [...prev, { unitId, pax: '' }]));
   }
 
-  async function handleSubmit(e: FormEvent) {
+  // A question was about the booking as it was typed then.
+  useEffect(() => setQuestion(null), [form.checkInDate, form.checkOutDate, form.externalBookingId, roomIds, ratePlanId, chargeType, exclusiveGuests]);
+
+  function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    void submit(NO_ANSWER);
+  }
+
+  async function submit(answer: ExclusiveAnswer) {
     setError(null);
-    if (rooms.length === 0) {
-      setError('Select at least one room.');
+    if (!isExclusive && rooms.length === 0) {
+      setError('Select at least one room. Only an exclusive rate plan can be booked without one.');
+      return;
+    }
+    if (isExclusive && !(Number.isInteger(Number(exclusiveGuests)) && Number(exclusiveGuests) > 0)) {
+      setError('Enter how many guests are coming in total, children included.');
       return;
     }
     setSubmitting(true);
@@ -275,7 +295,8 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
         externalBookingId: form.externalBookingId.trim(),
         checkInDate: form.checkInDate,
         checkOutDate: form.checkOutDate,
-        units: rooms.map((r) => ({ unitId: r.unitId, pax: r.pax ? Number(r.pax) : undefined })),
+        units: rooms.map((r) => ({ unitId: r.unitId, pax: !isExclusive && r.pax ? Number(r.pax) : undefined })),
+        ...(isExclusive ? { exclusiveGuests: Number(exclusiveGuests), bracket: answer.bracket, confirm: answer.confirm } : {}),
         notes: form.notes.trim() || undefined,
         guestContact: { contactNo: form.contactNo, email: form.email, address: form.address },
         ratePlanId: ratePlanId || undefined,
@@ -289,7 +310,9 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
       onCreated();
       navigate(`/billing/${res.booking.id}`, { state: { roomChargeNotices: res.roomChargeNotices } });
     } catch (err) {
-      setError(err instanceof ApiRequestError ? err.message : 'Could not create the booking.');
+      const asked = exclusiveQuestion(err, answer);
+      setQuestion(asked);
+      if (!asked) setError(err instanceof ApiRequestError ? err.message : 'Could not create the booking.');
     } finally {
       setSubmitting(false);
     }
@@ -357,6 +380,20 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
             <legend className="mb-1 font-medium text-ink">
               Rooms (Ready only){rooms.length > 0 ? ` — ${rooms.length} selected` : ''}
             </legend>
+            {isExclusive && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
+                <span>Rooms can wait until arrival. Extra guests are charged once rooms are assigned.</span>
+                {readyUnits.length > 0 && (
+                  <button
+                    type="button"
+                    className="font-medium text-brand-700 underline"
+                    onClick={() => setRooms(rooms.length === readyUnits.length ? [] : readyUnits.map((u) => ({ unitId: u.id, pax: '' })))}
+                  >
+                    {rooms.length === readyUnits.length ? 'Clear selection' : `Select all ${readyUnits.length} Ready rooms`}
+                  </button>
+                )}
+              </div>
+            )}
             {readyUnits.length === 0 ? (
               <p className="text-xs text-ink-secondary">
                 No rooms are currently Ready. A room must be marked Ready before a guest can be
@@ -372,12 +409,12 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
                         <input
                           type="checkbox"
                           checked={Boolean(room)}
-                          disabled={!room && rooms.length >= MAX_ROOMS}
+                          disabled={!room && rooms.length >= maxRooms}
                           onChange={() => toggleRoom(u.id)}
                         />
                         {u.code} — {u.name}
                       </label>
-                      {room && (
+                      {room && !isExclusive && (
                         <input
                           type="number"
                           min={1}
@@ -396,14 +433,14 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
                 })}
               </ul>
             )}
-            {rooms.length >= MAX_ROOMS && (
+            {!isExclusive && rooms.length >= MAX_ROOMS && (
               <p className="text-xs text-ink-secondary">Up to {MAX_ROOMS} rooms at once. Add more from the billing page.</p>
             )}
           </fieldset>
           <Field
             label="Rate plan"
             hint={
-              suggestedPlan
+              suggestedPlan && !isExclusive
                 ? ratePlanId === suggestedPlan.id
                   ? chargeType === 'DAY_TOUR'
                     ? 'Suggested for this date — change it if needed.'
@@ -417,11 +454,17 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
               {ratePlanOptions.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
+                  {p.kind === 'EXCLUSIVE' ? ' — exclusive, whole resort' : ''}
                   {p.uncoveredUnits.length > 0 ? ` — no rate for ${p.uncoveredUnits.map((u) => u.unitCode).join(', ')}` : ''}
                 </option>
               ))}
             </select>
           </Field>
+          {isExclusive && (
+            <Field label="Guests in total, children included">
+              <input type="number" min={1} step={1} className={INPUT_CLASSES} value={exclusiveGuests} onChange={(e) => setExclusiveGuests(e.target.value)} />
+            </Field>
+          )}
           <Field label="Overnight / Day tour">
             <select
               className={INPUT_CLASSES}
@@ -442,9 +485,21 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
             <input className={INPUT_CLASSES} value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />
           </Field>
         </div>
-        <Button type="submit" disabled={submitting}>
-          {submitting ? 'Creating…' : 'Create booking'}
-        </Button>
+        {question ? (
+          <ExclusivePrompt
+            key={JSON.stringify(question)}
+            question={question}
+            busy={submitting}
+            confirmLabel="Book the whole resort anyway"
+            asksGuests={false}
+            onAnswer={(answer) => void submit(answer)}
+            onCancel={() => setQuestion(null)}
+          />
+        ) : (
+          <Button type="submit" disabled={submitting}>
+            {submitting ? 'Creating…' : 'Create booking'}
+          </Button>
+        )}
       </form>
     </Card>
   );

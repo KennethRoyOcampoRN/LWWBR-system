@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkDiscountReachesBalance } from '../../helpers/discountScenario.js';
 import { checkPaymentVerification } from '../../helpers/paymentVerificationScenario.js';
 import { checkVoidReleasesPayment, type Call } from '../../helpers/voidedReceiptScenario.js';
@@ -59,5 +59,41 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
   });
   it('a discount reduces what the guest owes', async () => {
     await checkDiscountReachesBalance(as(cashierId), await bookingCharged(20000));
+  });
+
+  // Decisions 77 to 80. The fake database can't show a broken relation, a
+  // missing column or a unique index.
+  it('an exclusive booking is sold ahead, given rooms on arrival, receipted and changed', async () => {
+    const { manilaDateKey, addDays } = await import('../../../src/lib/manilaDate.js');
+    const call = as(cashierId);
+    const today = manilaDateKey(new Date());
+    const type = await prisma.unitType.create({ data: { name: `Family ${randomUUID().slice(0, 6)}`, defaultCapacity: 6 } });
+    const room = () => prisma.unit.create({ data: { code: randomUUID().slice(0, 6), name: 'Room', type: 'ROOM', status: 'READY', capacity: 6, unitTypeId: type.id } });
+    const [a, b] = [await room(), await room()];
+    const plan = await prisma.ratePlan.create({
+      data: { name: 'Whole resort', kind: 'EXCLUSIVE', exclusiveRate: 80000, createdById: managerId, brackets: { create: [{ fromGuests: 1, toGuests: 10, price: 5000 }, { fromGuests: 11, toGuests: null, price: 9000 }] } },
+    });
+    const made = await call('post', '/bookings/pre-arrival', {
+      guestName: 'Group', externalBookingId: randomUUID().slice(0, 8), checkInDate: today, checkOutDate: addDays(today, 3), units: [], ratePlanId: plan.id, exclusiveGuests: 20,
+    });
+    expect(made.status).toBe(201);
+    const url = `/bookings/${made.body.booking.id}`;
+    const lines = async () => (await call('get', `${url}/folio-charges`)).body.folioCharges.map((c: { description: string; qty: number; amount: number }) => [c.description, c.qty, c.amount]).sort();
+    const nightly = ['Exclusive use — Whole resort', 3, 240000];
+    expect(await lines()).toEqual([nightly]);
+
+    // Receipted before anyone knows which rooms: the extra guests still go on.
+    expect((await call('post', `${url}/receipts`, { preparedByName: 'T', deductions: [] })).status).toBe(201);
+    expect((await call('post', `${url}/exclusive/rooms`, { unitIds: [a.id, b.id], guests: 20 })).status).toBe(409);
+    expect((await call('post', `${url}/exclusive/rooms`, { unitIds: [a.id, b.id], guests: 20, confirm: true })).status).toBe(200);
+    expect(await lines()).toEqual([nightly, ['Extra guests, 1–10', 3, 15000]]);
+    expect((await call('post', `${url}/resolve`, { toStatus: 'CHECKED_IN' })).status).toBe(200);
+
+    // The nights' price is receipted, so later changes leave them alone.
+    const left = await as(managerId)('post', '/bookings/checkout', { unitIds: [b.id], exclusive: { guests: 12 } });
+    expect(left.status).toBe(200);
+    expect(await lines()).toEqual([nightly, ['Extra guests, 1–10', 3, 15000]]);
+    const receipt = await call('post', `${url}/receipts`, { preparedByName: 'T', deductions: [] });
+    expect(receipt.body.receipt ?? receipt.body).toMatchObject({ grandTotal: 15000 });
   });
 });

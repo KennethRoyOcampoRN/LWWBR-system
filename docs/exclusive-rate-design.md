@@ -1,6 +1,6 @@
 # Exclusive rate: design
 
-Status: **approved 2026-12-27, with the changes in section 9.** Where the two
+Status: **approved and built 2026-12-27, with the changes in section 9.** Where the two
 disagree, section 9 is right. Built in the four steps of section 7.
 
 A guest takes the whole resort at one price per night. Rooms are recorded

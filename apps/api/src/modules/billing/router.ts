@@ -82,7 +82,7 @@ billingRouter.get(
   requirePermission('booking:checkin'),
   asyncHandler(async (req, res) => {
     const query = ratePlanOptionsForNewBookingQuerySchema.parse(req.query);
-    const result = await listRatePlanOptionsForNewBooking(query.unitIds, query.checkInDate, query.chargeType);
+    const result = await listRatePlanOptionsForNewBooking(query.unitIds, query.checkInDate, query.chargeType, query.includeExclusive);
     res.status(200).json(result);
   }),
 );
@@ -147,7 +147,11 @@ billingRouter.get(
   '/bookings/:bookingId/room-nights',
   requirePermission('folio:read'),
   asyncHandler(async (req, res) => {
-    res.status(200).json({ rooms: await listRoomNights(req.params.bookingId as string) });
+    const bookingId = req.params.bookingId as string;
+    // Together, so the page never sees rooms without knowing they are
+    // included in an exclusive rate.
+    const [rooms, exclusive] = await Promise.all([listRoomNights(bookingId), getExclusiveView(bookingId)]);
+    res.status(200).json({ rooms, exclusive });
   }),
 );
 
@@ -356,16 +360,7 @@ billingRouter.post(
   }),
 );
 
-// Exclusive bookings (spec.md §13 decision 78). Null for a booking billed
-// per room.
-billingRouter.get(
-  '/bookings/:bookingId/exclusive',
-  requirePermission('folio:read'),
-  asyncHandler(async (req, res) => {
-    res.status(200).json({ exclusive: await getExclusiveView(req.params.bookingId as string) });
-  }),
-);
-
+// Exclusive bookings (spec.md §13 decision 78).
 billingRouter.post(
   '/bookings/:bookingId/exclusive/charges',
   requirePermission('folio:charge'),

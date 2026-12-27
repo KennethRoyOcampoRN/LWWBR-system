@@ -95,7 +95,11 @@ export async function planExclusiveChange(folio: ExclusiveFolio, rooms: HeldRoom
     const newCapacity = first ? capacityOn(rooms, first.date) : null;
     const parts = [
       ...(conflicts.length > 0 ? [describeConflicts(conflicts)] : []),
-      ...(capacityChanged ? [`The rooms sleep ${oldCapacity ?? 'nobody yet'} → ${newCapacity ?? 'nobody'}, with ${countOf(guests, 'guest')}.`] : []),
+      ...(capacityChanged ? [
+            oldCapacity === null
+              ? `These rooms sleep ${newCapacity}, with ${countOf(guests, 'guest')}.`
+              : `The rooms sleep ${oldCapacity} → ${newCapacity ?? 0}, with ${countOf(guests, 'guest')}.`,
+          ] : []),
       ...(needsPrice ? [gaps[0]!] : [`Total for the stay: ${peso(oldAmount)} → ${peso(newAmount)}.`]),
       ...(needsPrice ? [] : ['Check the guest count and confirm.']),
     ];

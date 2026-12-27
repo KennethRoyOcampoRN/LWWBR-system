@@ -15,6 +15,8 @@ export interface RoomNight {
   extraPersonRate: number | null;
   status: 'charged' | 'receipted' | 'uncharged';
   tiedWith: string[];
+  // Shown after the plan, such as an exclusive stay's extra-guest step.
+  note?: string;
 }
 
 export interface RoomNightsView {
@@ -28,13 +30,15 @@ export interface RoomNightsView {
   chargedAmount: number;
   // Set when something needs a person first, such as an old double charge.
   problem?: string | null;
+  // Included in the booking's exclusive rate, so never charged by itself.
+  isExclusive?: boolean;
 }
 
 // The one answer to "is this room charged?", shared by the summary notice,
 // the price preview and Manage rooms.
 export function roomChargeStatus(view: RoomNightsView | undefined): 'none' | 'partial' | 'full' {
   if (!view) return 'none';
-  if (view.isDayTour) return 'full';
+  if (view.isDayTour || view.isExclusive) return 'full';
   if (view.chargedNights === 0) return 'none';
   return view.totalNights !== null && view.chargedNights < view.totalNights ? 'partial' : 'full';
 }
@@ -52,13 +56,14 @@ export function formatNight(date: string): string {
 const STATUS_LABELS: Record<RoomNight['status'], string> = { charged: 'Charged', receipted: 'Receipted', uncharged: 'Not charged' };
 
 export function RoomNights({
-  bookingId,
+  url,
   view,
   ratePlans,
   onChanged,
 }: {
-  bookingId: string;
-  view: RoomNightsView;
+  // Whose nights: one room, or a whole exclusive booking.
+  url: string;
+  view: Pick<RoomNightsView, 'nights' | 'unpriced' | 'problem'>;
   ratePlans: { id: string; name: string }[];
   // What was changed, in words.
   onChanged: (message: string) => void;
@@ -89,6 +94,7 @@ export function RoomNights({
                   {night.ratePlanName ?? 'No plan'}
                   {night.isPicked && ' (picked)'}
                   {night.extraGuests > 0 && night.extraPersonRate !== null && ` · ${night.extraGuests} extra × ${formatPeso(night.extraPersonRate)}`}
+                  {night.note && ` · ${night.note}`}
                   {night.isManual && night.planUnitPrice !== null && ` · plan price ${formatPeso(night.planUnitPrice)}`}
                 </span>
               ) : (
@@ -119,7 +125,7 @@ export function RoomNights({
           </div>
           {editing === date && (
             <NightEditor
-              url={`/bookings/${bookingId}/units/${view.bookingUnitId}/nights/${date}`}
+              url={`${url}/nights/${date}`}
               night={night}
               ratePlans={ratePlans}
               onSaved={(what) => {
@@ -251,22 +257,21 @@ function describeOutcome({ unitCode, oldCheckOut, newCheckOut, isCharged, billin
     return `${date} ${nightCount(billing.oldNights)} → ${nightCount(billing.newNights)}, ${formatPeso(billing.oldAmount)} → ${formatPeso(billing.newAmount)}.`;
   }
   if (oldCheckOut === newCheckOut) return date;
-  return `${date} ${isCharged ? 'The total did not change.' : 'This room is not charged yet, so there was nothing to re-price.'}`;
+  return `${date} ${isCharged ? 'The total did not change.' : 'Nothing is charged yet, so there was nothing to re-price.'}`;
 }
 
-// Extends or corrects one room's checkout date. If the room is charged the
+// Extends or corrects the checkout date of one room, or of a whole exclusive
+// booking. If it is charged the
 // server answers with the numbers first, and nothing changes until they
 // are confirmed. Every way this can end says so here, next to the button,
 // and stays until closed (decision 72).
 export function ChangeCheckoutDate({
-  bookingId,
-  bookingUnitId,
+  url,
   currentCheckOut,
   onChanged,
   onClose,
 }: {
-  bookingId: string;
-  bookingUnitId: string;
+  url: string;
   currentCheckOut: string;
   onChanged: (notices: { unitCode: string; message: string }[]) => void;
   onClose: () => void;
@@ -288,7 +293,7 @@ export function ChangeCheckoutDate({
     setSaving(true);
     try {
       const res = await api.patch<{ roomChargeNotices: { unitCode: string; message: string }[]; outcome: CheckoutChangeOutcome }>(
-        `/bookings/${bookingId}/units/${bookingUnitId}/checkout-date`,
+        `${url}/checkout-date`,
         { checkOutDate: date, confirm },
       );
       setProposal(null);

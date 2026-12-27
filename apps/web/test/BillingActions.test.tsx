@@ -20,22 +20,37 @@ const preview = {
 const night = { date: '2026-12-25', ratePlanId: 'p1', ratePlanName: 'Standard', isPicked: true, unitPrice: 1500, planUnitPrice: 1500, isManual: false, extraGuests: 0, extraPersonRate: null, status: 'charged', tiedWith: [] };
 const charged = { bookingUnitId: 'bu_r1', isDayTour: false, isReceipted: false, nights: [night], unpriced: [], chargedNights: 1, totalNights: 1, chargedAmount: 1500 };
 
+const step = { bandFrom: 1, bandTo: 10, bandPrice: 5000 };
+const exclusiveView = {
+  guests: 22, capacity: 18, checkInDate: '2026-12-25', checkOutDate: '2026-12-27', nights: [{ ...night, ratePlanName: 'Whole resort', unitPrice: 80000, planUnitPrice: 80000, extraGuests: 4, ...step }],
+  unpriced: [], chargedNights: 1, totalNights: 2, chargedAmount: 85000, isReceipted: false, warnings: ['4 extra guests not charged for Sat, Dec 26.'],
+};
+const PLANS = [{ id: 'p1', name: 'Standard', kind: 'ROOM', uncoveredUnits: [] }, { id: 'p2', name: 'Weekend', kind: 'ROOM', uncoveredUnits: [] }, { id: 'x1', name: 'Whole resort', kind: 'EXCLUSIVE', uncoveredUnits: [] }];
+
 let refused = false;
-async function open(isCharged = true) {
+// Asked before a change goes through, once per reply queued here.
+let questions: object[] = [];
+let sent: { method: string; url: string; body: Record<string, unknown> }[] = [];
+async function open(isCharged = true, isExclusive = false) {
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input).replace(/^.*\/api\/v1/, '');
     if (url.endsWith('/receipts/preview')) return reply(200, preview);
+    if ((init?.method ?? 'GET') !== 'GET') {
+      sent.push({ method: init!.method!, url, body: init?.body ? JSON.parse(String(init.body)) : {} });
+      const asked = questions.shift();
+      if (asked) return reply(409, { error: asked });
+    }
     if ((init?.method ?? 'GET') !== 'GET') return refused ? reply(409, { error: { code: 'NO', message: 'Refused because.' } }) : reply(200, { roomChargeNotices: [] });
     if (url === '/auth/me') return reply(200, { user });
     if (url === '/units') return reply(200, { units: [{ id: 'r2', code: 'R02', name: 'Two', type: 'ROOM', status: 'READY' }] });
-    if (url === '/bookings/b1') return reply(200, { booking: { id: 'b1', referenceNo: 'X', guestName: 'Ana', status: 'CONFIRMED', ratePlanId: 'p1', units: [room('r1', 'R01')] } });
-    if (url.endsWith('/room-nights')) return reply(200, { rooms: [isCharged ? charged : { ...charged, nights: [], chargedNights: 0, chargedAmount: 0 }] });
+    if (url === '/bookings/b1') return reply(200, { booking: { id: 'b1', referenceNo: 'X', guestName: 'Ana', status: 'CONFIRMED', ratePlanId: 'p1', units: isExclusive ? [room('r1', 'R01')] : [room('r1', 'R01'), room('r3', 'R03')] } });
+    if (url.endsWith('/room-nights')) return reply(200, isExclusive ? { rooms: [{ ...charged, nights: [], chargedNights: 0, chargedAmount: 0, isExclusive: true }], exclusive: exclusiveView } : { exclusive: null, rooms: [{ ...charged, bookingUnitId: 'bu_r3' }, isCharged ? charged : { ...charged, nights: [], chargedNights: 0, chargedAmount: 0 }] });
     if (url.endsWith('/folio-charges')) return reply(200, { folioCharges: [{ id: 'c1', bookingId: 'b1', source: 'ROOM', sourceId: 'bu_r1', ratePlanId: 'p1', ...line, status: 'POSTED', overrides: [{ id: 'o', previousAmount: 1, newAmount: 2, reason: 'r', releasedToPlan: false }], hasBeenReceipted: false }] });
     if (url.endsWith('/unsettled-fnb-charges')) return reply(200, { charges: [{ fnbOrderId: 'f1', referenceNo: 'F-1', subtotal: 300, unit: { code: 'R01' } }] });
     if (url.endsWith('/payments')) return reply(200, { payments: [{ id: 'pay', amount: 500, method: 'CASH', kind: 'BALANCE', status: 'PENDING', referenceNo: null, submittedAt: '2026-12-25T01:00:00Z', submittedBy: { fullName: 'C' } }] });
     if (url.endsWith('/receipts')) return reply(200, { receipts: [{ ...totals, id: 'rec', billingNumberFull: 'X-00', status: 'ISSUED', issuedAt: '2026-12-25T01:00:00Z', lines: [line], deductions: [{ type: 'DOWNPAYMENT', label: 'Payment', amount: 100 }] }] });
     if (url.includes('/rate-plans/price')) return reply(200, { lines: [], total: 0, warning: null });
-    if (url.endsWith('/rate-plans')) return reply(200, { ratePlans: [{ id: 'p1', name: 'Standard', uncoveredUnits: [] }, { id: 'p2', name: 'Weekend', uncoveredUnits: [] }], suggestedRatePlanId: null });
+    if (url.endsWith('/rate-plans')) return reply(200, { ratePlans: PLANS, suggestedRatePlanId: null });
     return reply(404, { error: { code: 'NOT_FOUND', message: 'nf' } });
   }));
   window.history.pushState({}, '', '/billing/b1');
@@ -51,10 +66,12 @@ const sectionOf = (el: HTMLElement) => (el.closest('section') ?? el.closest('.ro
 
 beforeEach(() => {
   refused = false;
+  questions = [];
+  sent = [];
   vi.stubGlobal('confirm', () => true);
 });
 
-const ACTIONS: [name: string, run: (ui: Ui) => Promise<void>, success: string, section: RegExp, isCharged?: boolean][] = [
+const ACTIONS: [name: string, run: (ui: Ui) => Promise<void>, success: string, section: RegExp, isCharged?: boolean, isExclusive?: boolean][] = [
   ['delete a payment', async (ui) => { await click(ui, 'Payment history'); await click(ui, 'Delete'); }, '₱500.00 Cash payment deleted.', /^Payment history/],
   ['add a charge', async (ui) => { await click(ui, 'Add charge'); fill('Description', 'Towel'); fill('Quantity/Days', '2'); fill('Price', '100'); await click(ui, 'Post charge'); }, 'Towel added: 2 × ₱100.00 = ₱200.00.', /^Add charge/],
   ['add a restaurant order', async (ui) => { await click(ui, 'Add charge'); await click(ui, 'Add to folio'); }, 'Order F-1 added to the folio: ₱300.00.', /^Add charge/],
@@ -66,22 +83,28 @@ const ACTIONS: [name: string, run: (ui: Ui) => Promise<void>, success: string, s
   ['change the guest count', async (ui) => { await click(ui, 'Manage rooms'); const box = screen.getByLabelText('Guests (for extra-person billing)'); await ui.clear(box); await ui.type(box, '4'); await ui.tab(); }, 'R01: 4 guests saved.', /^Manage rooms/, false],
   ['move a guest', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Move'); await ui.selectOptions(await screen.findByLabelText('Move to (Ready only)'), 'r2'); await click(ui, 'Move guest'); }, '', /^Manage rooms/],
   ['assign another room', async (ui) => { await click(ui, 'Manage rooms'); await ui.selectOptions(await screen.findByLabelText('Assign another room to this booking (Ready only)'), 'r2'); await click(ui, 'Assign room'); }, 'R02 is now on this booking.', /^Manage rooms/],
+  ['take all room charges off', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Take all room charges off'); }, 'Room charges are off the folio.', /^Manage rooms/],
+  ['exclusive: charge the rest', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Charge remaining nights'); }, 'The stay is charged to the folio.', /^Manage rooms/, true, true],
+  ['exclusive: revert', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Revert'); }, 'The exclusive charges are off the folio.', /^Manage rooms/, true, true],
+  ['exclusive: change the guests', async (ui) => { await click(ui, 'Manage rooms'); fill('Guests in total, children included', '30'); await click(ui, 'Save guests'); }, '30 guests saved.', /^Manage rooms/, true, true],
+  ['exclusive: assign rooms', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Select all 1 Ready rooms'); await click(ui, 'Assign rooms'); }, 'R02 assigned.', /^Manage rooms/, true, true],
+  ['exclusive: move a guest', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Move'); await ui.selectOptions(await screen.findByLabelText('Move to (Ready only)'), 'r2'); await click(ui, 'Move guest'); }, 'Moved from R01 to R02.', /^Manage rooms/, true, true],
   ['void a receipt', async (ui) => { await click(ui, 'Void'); fill('Reason', 'r'); await click(ui, 'Confirm void'); }, 'Voided. Its charges are back in Current charges, and its payments can be used again.', /^X-00/],
   ['check the guest in', (ui) => click(ui, 'Guest checked in'), 'The guest is checked in.', /^(Ana|Resolve)/],
 ];
 
 describe('every action on the Billing page says what happened', () => {
-  it.each(ACTIONS.filter(([, , success]) => success))('%s: done', async (_name, run, success, section, isCharged) => {
-    const ui = await open(isCharged);
+  it.each(ACTIONS.filter(([, , success]) => success))('%s: done', async (_name, run, success, section, isCharged, isExclusive) => {
+    const ui = await open(isCharged, isExclusive);
     await run(ui);
     const said = await screen.findByText(success);
     expect(said).toHaveAttribute('role', 'status');
     expect(sectionOf(said).textContent).toMatch(section);
   });
 
-  it.each(ACTIONS)('%s: refused', async (_name, run, _success, section, isCharged) => {
+  it.each(ACTIONS)('%s: refused', async (_name, run, _success, section, isCharged, isExclusive) => {
     refused = true;
-    const ui = await open(isCharged);
+    const ui = await open(isCharged, isExclusive);
     await run(ui);
     // findByText fails on more than one: a refusal shows once.
     const said = await screen.findByText('Refused because.');
@@ -129,5 +152,73 @@ describe('every action on the Billing page says what happened', () => {
     await ui.click(screen.getByLabelText('Guests (for extra-person billing)'));
     await ui.tab();
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/pax'))).toHaveLength(0);
+  });
+});
+
+describe('a booking with the whole resort', () => {
+  const lines = (from: string, amount: number) => [{ description: `Extra guests, ${from}`, qty: 1, amount }];
+  const change = { code: 'EXCLUSIVE_CHANGE', message: 'The rooms sleep 18 → 24, with 22 guests.', details: { guests: 22, needsPrice: false, canKeep: true, before: lines('1–10', 5000), after: [], notes: [], conflicts: [] } };
+
+  it('shows the booking, its nights and what is missing; rooms carry no charge controls', async () => {
+    const ui = await open(true, true);
+    expect(await screen.findByText(/Whole resort, 22 guests/)).toBeInTheDocument();
+    expect(screen.getByText('Not final — 1 of 2 exclusive nights not charged')).toBeInTheDocument();
+    expect(screen.getByText('4 extra guests not charged for Sat, Dec 26.')).toBeInTheDocument();
+    await click(ui, 'Manage rooms');
+    expect(screen.getByText(/Extra guests, 1–10: ₱5,000.00/)).toBeInTheDocument();
+    expect(screen.getByText('Included in the exclusive rate')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Charge room to folio' })).toBeNull();
+    await click(ui, 'Change rate for Fri, Dec 25');
+    expect([...(screen.getByLabelText('Rate plan for this night') as HTMLSelectElement).options].map((o) => o.text)).toEqual(['Choose…', 'Whole resort']);
+  });
+
+  it('asks before the extra guests change, and works a new count out again before confirming it', async () => {
+    const ui = await open(true, true);
+    questions = [change, { ...change, message: 'Now 30.', details: { ...change.details, guests: 30 } }];
+    await click(ui, 'Manage rooms');
+    await click(ui, 'Select all 1 Ready rooms');
+    await click(ui, 'Assign rooms');
+    expect(await screen.findByText(change.message)).toHaveAttribute('role', 'alert');
+    expect(screen.getByText('Extra guests, 1–10, 1 night: ₱5,000.00')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirm rooms' })).toBeEnabled();
+    fill('Guests in total, children included', '30');
+    await click(ui, 'Work it out');
+    await screen.findByText('Now 30.');
+    await click(ui, 'Confirm rooms');
+    expect(await screen.findByText('R02 assigned.')).toHaveAttribute('role', 'status');
+    expect(sent.filter((r) => r.url.endsWith('/exclusive/rooms')).map((r) => r.body)).toEqual([
+      { unitIds: ['r2'], bracket: { kind: 'AUTO' }, confirm: false },
+      { unitIds: ['r2'], guests: 30, bracket: { kind: 'AUTO' }, confirm: false },
+      { unitIds: ['r2'], guests: 30, bracket: { kind: 'AUTO' }, confirm: true },
+    ]);
+  });
+
+  it('needs a price and a reason above the highest step', async () => {
+    const ui = await open(true, true);
+    questions = [{ ...change, details: { ...change.details, guests: 90, needsPrice: true } }];
+    await click(ui, 'Manage rooms');
+    fill('Guests in total, children included', '90');
+    await click(ui, 'Save guests');
+    await click(ui, 'Work it out');
+    expect(await screen.findByText('Enter a price per night for the extra guests.')).toBeInTheDocument();
+    fill('Price per night (₱)', '20000');
+    await click(ui, 'Work it out');
+    expect(await screen.findByText('Enter a reason for the typed price.')).toBeInTheDocument();
+    fill('Reason for this price', 'Agreed');
+    await click(ui, 'Work it out');
+    await screen.findByText('90 guests saved.');
+    expect(sent.at(-1)!.body).toEqual({ guests: 90, bracket: { kind: 'PRICE', unitPrice: 20000, reason: 'Agreed' }, confirm: false });
+  });
+
+  it('asks for the guests when switching from room rates', async () => {
+    const ui = await open(false);
+    questions = [{ code: 'EXCLUSIVE_CONFIRM', message: 'How many guests are there in total, children included?', details: { guests: null, needsPrice: false, conflicts: [], notes: [] } }];
+    await ui.selectOptions(screen.getByLabelText('Rate plan'), 'x1');
+    await screen.findByText('How many guests are there in total, children included?');
+    await click(ui, 'Work it out');
+    expect(await screen.findByText('Enter how many guests there are in total, children included.')).toBeInTheDocument();
+    fill('Guests in total, children included', '22');
+    await click(ui, 'Work it out');
+    await waitFor(() => expect(sent.filter((r) => r.url.endsWith('/rate-plan')).at(-1)!.body).toMatchObject({ ratePlanId: 'x1', exclusiveGuests: 22, confirm: false }));
   });
 });

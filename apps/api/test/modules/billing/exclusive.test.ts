@@ -238,7 +238,7 @@ describe('changing an exclusive stay', () => {
 
   it('the view says what each night costs, how many guests are extra, and what is uncharged', async () => {
     await call('delete', `/folio-charges/${chargeId('Exclusive')}`);
-    const { exclusive } = (await call('get', `/bookings/${id()}/exclusive`)).body;
+    const { exclusive } = (await call('get', `/bookings/${id()}/room-nights`)).body;
     expect(exclusive).toMatchObject({ guests: 22, capacity: 8, chargedNights: 0, totalNights: 3, chargedAmount: 0 });
     expect(exclusive.nights[0]).toMatchObject({ status: 'uncharged', unitPrice: 80000, extraGuests: 14, bandPrice: 9000 });
   });

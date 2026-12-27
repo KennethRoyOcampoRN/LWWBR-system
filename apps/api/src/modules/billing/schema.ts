@@ -150,7 +150,10 @@ export type SwitchRatePlanInput = z.infer<typeof switchRatePlanSchema>;
 // two or more but a bare string for exactly one, so this coerces either
 // shape to an array rather than rejecting the single-room case.
 export const ratePlanOptionsForNewBookingQuerySchema = z.object({
-  unitIds: z.preprocess((v) => (Array.isArray(v) ? v : [v]), z.array(z.string().min(1)).min(1).max(20)),
+  // None yet is fine: an exclusive booking can be made before its rooms are
+  // chosen, and then holds as many as the resort has.
+  unitIds: z.preprocess((v) => (v === undefined ? [] : Array.isArray(v) ? v : [v]), z.array(z.string().min(1)).max(200)),
+  includeExclusive: z.enum(['true', 'false']).optional().transform((v) => v === 'true'),
   checkInDate: z.string().date(),
   chargeType: z.enum(CHARGE_TYPE_KEYS).default('OVERNIGHT'),
 });

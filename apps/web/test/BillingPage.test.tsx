@@ -884,7 +884,7 @@ describe('BillingPage', () => {
       const answer = (outcome: object) => () => jsonResponse(200, { roomChargeNotices: [], outcome: { ...base, ...outcome } });
       it.each<[string, () => Promise<Response>, string]>([
         ['the date it already has', answer({ newCheckOut: '2026-11-12' }), 'R01 already checks out Thu, Nov 12 (last night Wed, Nov 11), so the date was not changed.'],
-        ['a room not charged yet', answer({ isCharged: false }), 'R01 now checks out Sat, Nov 14 (last night Fri, Nov 13). This room is not charged yet, so there was nothing to re-price.'],
+        ['a room not charged yet', answer({ isCharged: false }), 'R01 now checks out Sat, Nov 14 (last night Fri, Nov 13). Nothing is charged yet, so there was nothing to re-price.'],
         ['a charged room whose total stays', answer({}), 'R01 now checks out Sat, Nov 14 (last night Fri, Nov 13). The total did not change.'],
         ['a refusal', () => jsonResponse(409, { error: { code: 'ALREADY_RECEIPTED', message: 'Void that receipt first.' } }), 'Void that receipt first.'],
         ['a confirmation with no numbers', () => jsonResponse(409, { error: { code: 'STAY_CHANGE', message: 'Confirm to change it.' } }), 'Confirm to change it.'],
