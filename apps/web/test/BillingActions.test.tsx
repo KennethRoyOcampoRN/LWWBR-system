@@ -32,6 +32,7 @@ const PLANS = [{ id: 'p1', name: 'Standard', kind: 'ROOM', uncoveredUnits: [] },
 let stayPlans: { name: string; includedGuests: number | null }[] | null = null;
 let refused = false;
 let outOfDate: { notShown: number; refunded: number } | null = null;
+let voidCost: object | null = null;
 // Asked before a change goes through, once per reply queued here.
 let questions: object[] = [];
 let sent: { method: string; url: string; body: Record<string, unknown> }[] = [];
@@ -52,7 +53,7 @@ async function open(isCharged = true, isExclusive = false) {
     if (url.endsWith('/folio-charges')) return reply(200, { folioCharges: [{ id: 'c1', bookingId: 'b1', source: 'ROOM', sourceId: 'bu_r1', ratePlanId: 'p1', ...line, status: 'POSTED', overrides: [{ id: 'o', previousAmount: 1, newAmount: 2, reason: 'r', releasedToPlan: false }], hasBeenReceipted: false }] });
     if (url.endsWith('/unsettled-fnb-charges')) return reply(200, { charges: [{ fnbOrderId: 'f1', referenceNo: 'F-1', subtotal: 300, unit: { code: 'R01' } }] });
     if (url.endsWith('/payments')) return reply(200, { payments: [{ id: 'pay', amount: 500, method: 'CASH', kind: 'BALANCE', status: 'PENDING', referenceNo: null, submittedAt: '2026-12-25T01:00:00Z', submittedBy: { fullName: 'C' } }] });
-    if (url.endsWith('/receipts')) return reply(200, { receipts: [{ ...totals, id: 'rec', billingNumberFull: 'X-00', status: 'ISSUED', outOfDate, issuedAt: '2026-12-25T01:00:00Z', lines: [line], deductions: [{ type: 'DOWNPAYMENT', label: 'Payment', amount: 100 }] }] });
+    if (url.endsWith('/receipts')) return reply(200, { receipts: [{ ...totals, id: 'rec', billingNumberFull: 'X-00', status: 'ISSUED', outOfDate, voidCost, issuedAt: '2026-12-25T01:00:00Z', lines: [line], deductions: [{ type: 'DOWNPAYMENT', label: 'Payment', amount: 100 }] }] });
     if (url.includes('/rate-plans/price')) return reply(200, { lines: [], total: 0, warning: null });
     if (url.endsWith('/rate-plans')) return reply(200, { ratePlans: PLANS, suggestedRatePlanId: null });
     return reply(404, { error: { code: 'NOT_FOUND', message: 'nf' } });
@@ -73,6 +74,7 @@ const sectionOf = (el: HTMLElement) => (el.closest('section') ?? el.closest('.ro
 beforeEach(() => {
   refused = false;
   outOfDate = null;
+  voidCost = null;
   questions = [];
   sent = [];
   vi.stubGlobal('confirm', () => true);
@@ -349,6 +351,34 @@ describe('panels, the strip and reissuing (decisions 87 to 90)', () => {
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent.map((s) => [s.url, s.body.confirm])).toEqual([['/receipts/rec/reissue', undefined], ['/receipts/rec/reissue', true]]);
     expect(await screen.findByText(/This replaces X-00, which is now void/)).toHaveClass('print:hidden');
+  });
+
+  it('names what a plain void loses, without blocking it', async () => {
+    voidCost = { discounts: [{ label: 'Senior', amount: 1000 }], leftBehind: [{ bookingId: 'b2', rooms: ['R05'], status: 'CHECKED_OUT', charges: 2000, payments: 500 }] };
+    const ui = await open();
+    await click(ui, 'Void');
+    expect(screen.getByText('Type again: Senior, ₱1,000.00. Otherwise the guest is billed that much more.')).toBeInTheDocument();
+    expect(screen.getByText("R05 (checked out): ₱2,000.00 of charges and ₱500.00 of payments won't be on a new receipt from this page.")).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open the bill for R05' })).toHaveAttribute('href', '/billing/b2');
+    // Up to date, so there is nothing to reissue.
+    expect(screen.queryByRole('button', { name: 'Void and reissue' })).not.toBeInTheDocument();
+    fill('Reason', 'wrong guest');
+    await click(ui, 'Confirm void');
+    // Still there after the form has closed, when it has to be typed.
+    expect(await screen.findByText(/^Voided\..*Type again: Senior, ₱1,000\.00.*R05 \(checked out\)/)).toHaveAttribute('role', 'status');
+    expect(sent.map((s) => s.url)).toEqual(['/receipts/rec/void']);
+  });
+
+  it('offers to reissue from the Void form when the receipt is out of date', async () => {
+    outOfDate = { notShown: 100, refunded: 0 };
+    voidCost = { discounts: [{ label: 'Senior', amount: 1000 }], leftBehind: [] };
+    const ui = await open();
+    await click(ui, 'Void');
+    // Once, not again in the notice above.
+    expect(screen.getAllByRole('button', { name: 'Void and reissue' })).toHaveLength(1);
+    expect(screen.getByText(/replaces it in one step and keeps all of this/)).toBeInTheDocument();
+    await click(ui, 'Void and reissue');
+    await waitFor(() => expect(sent.map((s) => s.url)).toEqual(['/receipts/rec/reissue']));
   });
 
   it('never says "folio", "posted" or "receipted" on the page', async () => {

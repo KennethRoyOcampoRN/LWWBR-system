@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkDiscountReachesBalance } from '../../helpers/discountScenario.js';
 import { createFakeBillingDb } from '../../helpers/fakeBillingDb.js';
 import { checkPaymentVerification } from '../../helpers/paymentVerificationScenario.js';
-import { checkReissue } from '../../helpers/reissueScenario.js';
+import { checkGroupReceipt, checkReissue } from '../../helpers/reissueScenario.js';
 import { checkVoidReleasesPayment } from '../../helpers/voidedReceiptScenario.js';
 
 const db = createFakeBillingDb();
@@ -300,16 +300,25 @@ describe('Reissuing a receipt (decision 90)', () => {
     expect(body.error.details.notes[0]).toContain('not on a receipt yet');
   });
 
-  it('refuses, changing nothing, when a charge would be missing from the new one', async () => {
+  it('brings a checked-out room along, and never calls its payment refunded', async () => {
     db.insert('booking', { ...db.rows('booking')[0], id: 'b2', status: 'CHECKED_IN' });
+    db.insert('unit', { id: 'u2', code: 'R2', name: 'R2', type: 'ROOM', status: 'OCCUPIED' });
+    db.insert('bookingUnit', { id: 'bu2', bookingId: 'b2', unitId: 'u2', releasedAt: null, occupiedTo: null, pax: null });
     charge('c1', 1000);
-    db.insert('folioCharge', { ...db.rows('folioCharge')[0], id: 'c2', bookingId: 'b2', description: 'Other room' });
+    db.insert('folioCharge', { ...db.rows('folioCharge')[0], id: 'c2', bookingId: 'b2', source: 'ROOM', sourceId: 'bu2', description: 'R2', unitPrice: 2000, amount: 2000 });
+    await checkGroupReceipt(call, 'b1', 'b2', 'R2', async () => {
+      db.rows('booking').find((b) => b.id === 'b2')!.status = 'CHECKED_OUT';
+    });
+  });
+
+  it('refuses, changing nothing, when a charge would be missing from the new one', async () => {
+    charge('c1', 1000);
+    charge('c2', 1000);
     await call('post', '/bookings/b1/receipts', { preparedByName: 'y' });
     await cash(2000);
-    db.rows('booking').find((b) => b.id === 'b2')!.status = 'CHECKED_OUT';
+    db.rows('folioCharge').find((c) => c.id === 'c2')!.deletedAt = new Date();
     const { status, body } = await call('post', `/receipts/${db.rows('receipt')[0]!.id}/reissue`, { preparedByName: 'y', confirm: true });
     expect([status, body.error.code]).toEqual([409, 'REISSUE_WOULD_DROP_CHARGES']);
-    expect(body.error.message).toContain('Other room');
     expect(db.rows('receipt').map((r) => r.status === 'VOIDED')).toEqual([false]);
   });
 

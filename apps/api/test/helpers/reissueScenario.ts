@@ -55,3 +55,31 @@ export async function checkReissue(call: Call, bookingId: string) {
   expect(third.body.receipt).toMatchObject({ billingSeq: 3, totalAmountDue: 5000, outstandingBalance: 5000 });
   expect((await call('post', `${booking}/receipts/preview`, {})).body).toMatchObject({ amountDue: 5000, lines: [], availableCredit: [] });
 }
+
+// A group of two rooms on one receipt, one of which leaves early. The first
+// booking must hold ₱1,000 of charges and the second ₱2,000 for its own room.
+export async function checkGroupReceipt(call: Call, first: string, second: string, secondRoom: string, checkOut: () => Promise<unknown>) {
+  const ok = async (reply: ReturnType<Call>, status: number) => {
+    const { status: got, body } = await reply;
+    expect([got, body.error?.message]).toEqual([status, undefined]);
+    return body;
+  };
+  const pay = (id: string, amount: number) => ok(call('post', `/bookings/${id}/payments`, { amount, method: 'CASH', kind: 'BALANCE' }), 201);
+  const listed = async () => (await ok(call('get', `/bookings/${first}/receipts`), 200)).receipts.find((r: { status: string }) => r.status !== 'VOIDED');
+  await pay(second, 500);
+  const { receipt } = await ok(call('post', `/bookings/${first}/receipts`, { preparedByName: 'y', deductions: [{ type: 'DISCOUNT_SENIOR', label: 'Senior', amount: 100 }] }), 201);
+  expect(receipt).toMatchObject({ grandTotal: 3000, totalAmountDue: 2400 });
+  expect((await listed()).voidCost).toMatchObject({ discounts: [{ label: 'Senior', amount: 100 }], leftBehind: [] });
+
+  await checkOut();
+  // Nothing was refunded: the payment is only on the room that left.
+  expect((await listed()).outOfDate).toBeNull();
+  expect((await listed()).voidCost.leftBehind).toEqual([{ bookingId: second, rooms: [secondRoom], status: 'CHECKED_OUT', charges: 2000, payments: 500 }]);
+
+  await pay(first, 2400);
+  expect((await listed()).outOfDate).toEqual({ notShown: 2400, refunded: 0 });
+  const { receipt: next } = await ok(call('post', `/receipts/${receipt.id}/reissue`, { preparedByName: 'y', confirm: true }), 201);
+  expect(next).toMatchObject({ grandTotal: 3000, totalAmountDue: 0, outstandingBalance: 0 });
+  expect(next.lines).toHaveLength(2);
+  expect(await listed()).toMatchObject({ id: next.id, outOfDate: null });
+}

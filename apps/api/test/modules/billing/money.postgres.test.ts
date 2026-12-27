@@ -3,7 +3,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkDiscountReachesBalance } from '../../helpers/discountScenario.js';
 import { checkPaymentVerification } from '../../helpers/paymentVerificationScenario.js';
-import { checkReissue } from '../../helpers/reissueScenario.js';
+import { checkGroupReceipt, checkReissue } from '../../helpers/reissueScenario.js';
 import { checkVoidReleasesPayment, type Call } from '../../helpers/voidedReceiptScenario.js';
 
 // Money paths against a real Postgres, because twice now one was broken
@@ -71,6 +71,16 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
     const replies = await Promise.all([1, 2].map(() => call('post', `/receipts/${body.receipt.id}/reissue`, { preparedByName: 'y', confirm: true })));
     expect(replies.map((r) => r.status).sort()).toEqual([201, 409]);
     expect(await prisma.receipt.count({ where: { bookingId } })).toBe(2);
+  });
+
+  it('a group receipt outlives one room checking out', async () => {
+    const first = await bookingCharged(1000);
+    const second = await bookingCharged(2000);
+    const { referenceNo } = await prisma.booking.findUniqueOrThrow({ where: { id: first } });
+    await prisma.booking.update({ where: { id: second }, data: { referenceNo } });
+    const unit = await prisma.unit.create({ data: { code: randomUUID().slice(0, 6), name: 'Room', type: 'ROOM', status: 'OCCUPIED', capacity: 2, unitType: { create: { name: randomUUID().slice(0, 8), defaultCapacity: 2 } } } });
+    await prisma.bookingUnit.create({ data: { bookingId: second, unitId: unit.id } });
+    await checkGroupReceipt(as(cashierId), first, second, unit.code, () => prisma.booking.update({ where: { id: second }, data: { status: 'CHECKED_OUT' } }));
   });
 
   it('a non-cash payment pays like cash once a manager verifies it', async () => {

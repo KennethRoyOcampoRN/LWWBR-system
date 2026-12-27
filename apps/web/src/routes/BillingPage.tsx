@@ -34,7 +34,7 @@ import { GuestContactLines, useGuestContact } from '../components/GuestContact.j
 import { PageHeader } from '../components/PageHeader.js';
 import { OpenedForm, PanelButton } from '../components/PanelButton.js';
 import { PaymentKindPicker, PaymentKindTag } from '../components/PaymentKind.js';
-import { OutOfDateNotice, ReissueConfirm, type ReceiptOutOfDate, type ReissueProposal } from '../components/ReissueReceipt.js';
+import { describeVoidCost, OutOfDateNotice, ReissueConfirm, VoidCostNotice, type ReceiptOutOfDate, type ReissueProposal, type VoidCost } from '../components/ReissueReceipt.js';
 import { StatusBadge } from '../components/StatusBadge.js';
 import { CAPTION, NUMERIC_HERO } from '../components/typography.js';
 import { useAuth } from '../context/AuthContext.js';
@@ -168,6 +168,7 @@ interface IssuedReceipt extends PreviewResponse {
   preparedByName: string;
   // Only in the booking's list: whether it still says what the guest paid.
   outOfDate?: ReceiptOutOfDate | null;
+  voidCost?: VoidCost | null;
 }
 
 interface BookingUnitRow {
@@ -1367,7 +1368,7 @@ export function BillingPage() {
       setVoidingReceiptId(null);
       say(
         `receipt:${voidingReceiptId}`,
-        `Voided. Its charges are back under Next receipt${receipt?.deductions.some((d) => d.type === 'DOWNPAYMENT') ? ', and its payments can be used again' : ''}.`,
+        `Voided. Its charges are back under Next receipt${receipt?.deductions.some((d) => d.type === 'DOWNPAYMENT') ? ', and its payments can be used again' : ''}.${receipt?.voidCost ? describeVoidCost(receipt.voidCost).map((line) => ` ${line}`).join('') : ''}`,
       );
       refetchFolio();
       void runPreview();
@@ -2991,7 +2992,7 @@ export function BillingPage() {
                       <span>Grand Total</span>
                       <span>{formatPeso(r.grandTotal)}</span>
                     </div>
-                    {r.outOfDate && reissuing?.id !== r.id && <OutOfDateNotice outOfDate={r.outOfDate} busy={isReissuing} onReissue={() => void reissue(r.id)} />}
+                    {r.outOfDate && reissuing?.id !== r.id && voidingReceiptId !== r.id && <OutOfDateNotice outOfDate={r.outOfDate} busy={isReissuing} onReissue={() => void reissue(r.id)} />}
                     {reissuing?.id === r.id && (
                       <ReissueConfirm proposal={reissuing.proposal} busy={isReissuing} onConfirm={() => void reissue(r.id, { confirm: true })} onCancel={() => setReissuing(null)} />
                     )}
@@ -3019,7 +3020,15 @@ export function BillingPage() {
                         — no special-case code needed for that). */}
                     {voidingReceiptId === r.id && (
                       <div className="flex flex-wrap items-end gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
-                        <p className="w-full text-sm text-ink">Take back the guest's copy. Once voided it is no longer good.</p>
+                        <VoidCostNotice
+                          cost={r.voidCost ?? { discounts: [], leftBehind: [] }}
+                          isOutOfDate={Boolean(r.outOfDate)}
+                          busy={isReissuing}
+                          onReissue={() => {
+                            setVoidingReceiptId(null);
+                            void reissue(r.id);
+                          }}
+                        />
                         <Field label="Reason" hint="Required. It is saved with your name.">
                           <input
                             className={INPUT_CLASSES}

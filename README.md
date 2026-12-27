@@ -9865,3 +9865,8 @@ throughout. A receipt that no longer shows what the guest has paid now offers "V
 and reissue". The Reports column "Refund / correction" is now "Correction". No
 database change. Deploy the API and web app together. The full list of old and new
 wording is in `docs/cashier-clarity-proposal.md`.
+
+**The Void form says what it will cost (91).** It names the discounts to type again
+and any checked-out room a new receipt would leave out, and offers Void and reissue
+when the receipt is out of date. Reissuing now works for a group with a room already
+checked out. No database change.

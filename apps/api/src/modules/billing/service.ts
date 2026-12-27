@@ -1508,10 +1508,10 @@ async function isDuplicateBillingNumber(scope: string, externalBookingRef: strin
 // with confirmDuplicateBillingNumber: true (set only after the cashier
 // confirms a warning dialog) — a same-booking match (an ordinary
 // reissue, or another room under the same group) never triggers this.
-export async function issueReceipt(bookingId: string, input: IssueReceiptInput, actor: BillingActor, replaces?: { id: string }) {
+export async function issueReceipt(bookingId: string, input: IssueReceiptInput, actor: BillingActor, replaces?: { id: string; bookingIds: string[] }) {
   const booking = await requireBooking(bookingId);
   const resortIdentity = await getResortIdentityForSnapshot();
-  const bookingIds = await gatherBookingIdsForBilling(booking);
+  const bookingIds = replaces?.bookingIds ?? (await gatherBookingIdsForBilling(booking));
   const lines = await gatherReceiptLines(bookingIds, replaces?.id);
   const { deductions, draws } = await deriveReceiptDeductions(bookingIds, lines, input, replaces?.id);
   const { chargesTotal, outstandingBalance: balanceBefore } = await computeFolioBalance(bookingIds, replaces?.id);
@@ -1676,8 +1676,69 @@ export async function listReceiptsForBooking(bookingId: string) {
     include: { receipt: { include: RECEIPT_INCLUDE } },
     orderBy: { receipt: { issuedAt: 'desc' } },
   });
-  const outOfDate = await findOutOfDateReceipts(bookingId);
-  return Promise.all(coverage.map(async (c) => ({ ...(await receiptToJson(c.receipt)), outOfDate: outOfDate.get(c.receipt.id) ?? null })));
+  const [outOfDate, bookingIds] = await Promise.all([findOutOfDateReceipts(bookingId), requireBooking(bookingId).then(gatherBookingIdsForBilling)]);
+  return Promise.all(
+    coverage.map(async (c) => ({
+      ...(await receiptToJson(c.receipt)),
+      outOfDate: outOfDate.get(c.receipt.id) ?? null,
+      voidCost: c.receipt.status === 'VOIDED' ? null : await costOfVoiding(c.receipt, bookingIds),
+    })),
+  );
+}
+
+interface ReceiptContents {
+  lines: { sourceChargeId: string | null; amount: Prisma.Decimal }[];
+  deductions: { type: string; label: string; amount: Prisma.Decimal; sourcePaymentId: string | null }[];
+}
+
+// Whose charges and payments a receipt holds. A group's receipt covers
+// bookings that may since have checked out, which gatherBookingIdsForBilling
+// leaves out.
+async function readReceiptSources(receipts: ReceiptContents[]) {
+  const ids = (list: (string | null)[]) => list.filter((id): id is string => id !== null);
+  const [charges, payments] = await Promise.all([
+    prisma.folioCharge.findMany({ where: { id: { in: ids(receipts.flatMap((r) => r.lines.map((l) => l.sourceChargeId))) } } }),
+    prisma.payment.findMany({ where: { id: { in: ids(receipts.flatMap((r) => r.deductions.map((d) => d.sourcePaymentId))) } } }),
+  ]);
+  return { charges, payments, bookingIds: [...new Set(ids([...charges, ...payments].map((row) => row.bookingId)))] };
+}
+
+export interface CostOfVoiding {
+  // Typed for this receipt, so they go with it.
+  discounts: { label: string; amount: number }[];
+  // On bookings a new receipt from here would no longer cover.
+  leftBehind: { bookingId: string; rooms: string[]; status: string; charges: number; payments: number }[];
+}
+
+// What a plain void followed by Issue receipt would lose, in silence, that
+// reissuing keeps (decision 91). `bookingIds` is what a new receipt covers.
+async function costOfVoiding(receipt: ReceiptContents, bookingIds: string[]): Promise<CostOfVoiding> {
+  const sources = await readReceiptSources([receipt]);
+  const gone = sources.bookingIds.filter((id) => !bookingIds.includes(id));
+  const [bookings, units] =
+    gone.length === 0
+      ? [[], []]
+      : await Promise.all([
+          prisma.booking.findMany({ where: { id: { in: gone } } }),
+          prisma.bookingUnit.findMany({ where: { bookingId: { in: gone } }, include: { unit: true } }),
+        ]);
+  return {
+    discounts: receipt.deductions.filter((d) => d.type !== 'DOWNPAYMENT').map((d) => ({ label: d.label, amount: Number(d.amount) })),
+    leftBehind: bookings.map((booking) => {
+      const chargeIds = new Map(sources.charges.filter((c) => c.bookingId === booking.id).map((c) => [c.id, c.sourceId]));
+      const paymentIds = new Set(sources.payments.filter((p) => p.bookingId === booking.id).map((p) => p.id));
+      const held = units.filter((u) => u.bookingId === booking.id);
+      // The rooms charged, not one the guest was moved out of.
+      const charged = held.filter((u) => [...chargeIds.values()].includes(u.id));
+      return {
+        bookingId: booking.id,
+        rooms: [...new Set((charged.length > 0 ? charged : held).map((u) => u.unit.code))],
+        status: booking.status,
+        charges: sumMoney(receipt.lines.filter((l) => l.sourceChargeId && chargeIds.has(l.sourceChargeId)).map((l) => Number(l.amount))),
+        payments: sumMoney(receipt.deductions.filter((d) => d.sourcePaymentId && paymentIds.has(d.sourcePaymentId)).map((d) => Number(d.amount))),
+      };
+    }),
+  };
 }
 
 export interface ReceiptOutOfDate {
@@ -1691,9 +1752,18 @@ export interface ReceiptOutOfDate {
 // 90). New charges don't count: they go on the next receipt, and so does the
 // money that pays for them.
 async function findOutOfDateReceipts(bookingId: string): Promise<Map<string, ReceiptOutOfDate>> {
-  const bookingIds = await gatherBookingIdsForBilling(await requireBooking(bookingId));
-  const [receipts, available, payments, unreceipted] = await Promise.all([
-    prisma.receipt.findMany({ where: { bookingId: { in: bookingIds }, ...standing() }, include: { deductions: true }, orderBy: { issuedAt: 'asc' } }),
+  const read = (ids: string[]) => prisma.receipt.findMany({ where: { bookingId: { in: ids }, ...standing() }, include: { lines: true, deductions: true }, orderBy: { issuedAt: 'asc' } });
+  let bookingIds = await gatherBookingIdsForBilling(await requireBooking(bookingId));
+  let receipts = await read(bookingIds);
+  // A room that has checked out still paid its share: left out, its payment
+  // would look like money given back.
+  for (;;) {
+    const all = [...new Set([...bookingIds, ...(await readReceiptSources(receipts)).bookingIds])];
+    if (all.length === bookingIds.length) break;
+    bookingIds = all;
+    receipts = await read(bookingIds);
+  }
+  const [available, payments, unreceipted] = await Promise.all([
     listAvailableEffectivePayments(bookingIds),
     prisma.payment.findMany({ where: { bookingId: { in: bookingIds }, deletedAt: null, status: { not: 'REJECTED' } } }),
     gatherReceiptLines(bookingIds),
@@ -1733,7 +1803,8 @@ export async function reissueReceipt(id: string, input: ReissueReceiptInput, act
     throw new ApiError(409, 'RECEIPT_UP_TO_DATE', 'This receipt already shows everything the guest has paid, so there is nothing to reissue.');
   }
   const booking = await requireBooking(old.bookingId);
-  const bookingIds = await gatherBookingIdsForBilling(booking);
+  // Every booking the original covered, checked out or not.
+  const bookingIds = [...new Set([...(await gatherBookingIdsForBilling(booking)), ...(await readReceiptSources([old])).bookingIds])];
   const lines = await gatherReceiptLines(bookingIds, id);
   const carried = new Set(lines.map((l) => l.sourceChargeId));
   const lost = old.lines.filter((l) => l.sourceChargeId && !carried.has(l.sourceChargeId));
@@ -1741,14 +1812,14 @@ export async function reissueReceipt(id: string, input: ReissueReceiptInput, act
     throw new ApiError(
       409,
       'REISSUE_WOULD_DROP_CHARGES',
-      `Nothing was changed. ${lost.map((l) => l.description).join(', ')} would be missing from the new receipt, because that room has already checked out. Reissue it from that room's own bill.`,
+      `Nothing was changed. ${lost.map((l) => l.description).join(', ')} would be missing from the new receipt, because it is no longer on the bill.`,
     );
   }
   // Its discounts were typed for these charges, so they come along. Left
   // behind, the guest would be billed more by the replacement.
   const discounts = old.deductions.filter((d) => d.type !== 'DOWNPAYMENT').map((d) => ({ type: d.type, label: d.label, amount: Number(d.amount) }));
   const draft: IssueReceiptInput = { ...input, deductions: [...discounts, ...input.deductions], applyAvailableCredit: true };
-  if (input.confirm) return issueReceipt(old.bookingId, draft, actor, { id });
+  if (input.confirm) return issueReceipt(old.bookingId, draft, actor, { id, bookingIds });
 
   const { deductions } = await deriveReceiptDeductions(bookingIds, lines, draft, id);
   const { chargesTotal, outstandingBalance } = await computeFolioBalance(bookingIds, id);
