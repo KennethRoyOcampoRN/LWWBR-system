@@ -549,7 +549,7 @@ describe('switching between room rates and the exclusive rate', () => {
 
   it('is refused while rooms are charged, then one button takes them all off', async () => {
     await perRoom();
-    expect((await switchTo('xwd', { exclusiveGuests: 11 })).body.error).toMatchObject({ code: 'ROOM_CHARGES_POSTED', message: 'Take the room charges off first, then switch to an exclusive rate.' });
+    expect((await switchTo('xwd', { exclusiveGuests: 11 })).body.error).toMatchObject({ code: 'ROOM_CHARGES_POSTED', message: 'Remove the room charges first, then switch to an exclusive rate.' });
     expect((await call('delete', `/bookings/${id()}/room-charges`)).body).toMatchObject({ unitCodes: ['R01', 'R02'], amount: 11700 });
     expect(lines()).toEqual([]);
 
@@ -567,7 +567,7 @@ describe('switching between room rates and the exclusive rate', () => {
     db.insert('receipt', { id: 'r1', bookingId: id(), status: 'ISSUED' });
     db.insert('receiptLine', { id: 'l1', receiptId: 'r1', sourceChargeId: db.rows('folioCharge')[0]!.id });
     const res = await call('delete', `/bookings/${id()}/room-charges`);
-    expect(res.body.error.message).toBe('R01 is on an issued receipt. Void that receipt first. Nothing was taken off.');
+    expect(res.body.error.message).toBe('R01 is on an issued receipt. Void that receipt first. Nothing was removed.');
     expect(lines()).toHaveLength(4);
   });
 

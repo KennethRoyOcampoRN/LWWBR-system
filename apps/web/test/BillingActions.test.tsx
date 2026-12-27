@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
@@ -17,6 +17,7 @@ const preview = {
   ...totals, resort: { name: '', address: '', logo: null }, guest, lines: [line], deductions: [], stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null, nightsNotHeld: [] },
   chargesTotal: 200, paymentsTotal: 0, discountsTotal: 0, unappliedDiscounts: 0, pendingPaymentsTotal: 0, refundsTotal: 0, pendingRefundsTotal: 0, amountDue: 200, issueBlocker: null, billingNumberPreview: 'X-01', availableCredit: [],
 };
+const ISSUED = { ...preview, nightsNotHeld: [], id: 'rec2', billingNumberFull: 'X-01', status: 'ISSUED', issuedAt: '2026-12-25T01:00:00Z', lines: [line], deductions: [], resort: { name: '', address: '', logo: null }, guest, preparedByName: 'yssa' };
 const night = { date: '2026-12-25', ratePlanId: 'p1', ratePlanName: 'Standard', isPicked: true, unitPrice: 1500, planUnitPrice: 1500, isManual: false, extraGuests: 0, extraPersonRate: null, status: 'charged', tiedWith: [] };
 const charged = { bookingUnitId: 'bu_r1', isDayTour: false, isReceipted: false, nights: [night], unpriced: [], chargedNights: 1, totalNights: 1, chargedAmount: 1500 };
 
@@ -30,6 +31,7 @@ const PLANS = [{ id: 'p1', name: 'Standard', kind: 'ROOM', uncoveredUnits: [] },
 // The plans the exclusive stay uses, when a test needs others.
 let stayPlans: { name: string; includedGuests: number | null }[] | null = null;
 let refused = false;
+let outOfDate: { notShown: number; refunded: number } | null = null;
 // Asked before a change goes through, once per reply queued here.
 let questions: object[] = [];
 let sent: { method: string; url: string; body: Record<string, unknown> }[] = [];
@@ -42,7 +44,7 @@ async function open(isCharged = true, isExclusive = false) {
       const asked = questions.shift();
       if (asked) return reply(409, { error: asked });
     }
-    if ((init?.method ?? 'GET') !== 'GET') return refused ? reply(409, { error: { code: 'NO', message: 'Refused because.' } }) : reply(200, { roomChargeNotices: [], ...(url.endsWith('/rate-plan') && { ratePlanName: 'Whole resort', changes: [], notices: [], oldTotal: 0, newTotal: 0 }) });
+    if ((init?.method ?? 'GET') !== 'GET') return refused ? reply(409, { error: { code: 'NO', message: 'Refused because.' } }) : reply(200, { roomChargeNotices: [], ...(url.endsWith('/reissue') && { receipt: ISSUED }), ...(url.endsWith('/rate-plan') && { ratePlanName: 'Whole resort', changes: [], notices: [], oldTotal: 0, newTotal: 0 }) });
     if (url === '/auth/me') return reply(200, { user });
     if (url === '/units') return reply(200, { units: [{ id: 'r2', code: 'R02', name: 'Two', type: 'ROOM', status: 'READY' }] });
     if (url === '/bookings/b1') return reply(200, { booking: { id: 'b1', referenceNo: 'X', guestName: 'Ana', status: 'CONFIRMED', ratePlanId: 'p1', units: isExclusive ? [room('r1', 'R01')] : [room('r1', 'R01'), room('r3', 'R03')] } });
@@ -50,7 +52,7 @@ async function open(isCharged = true, isExclusive = false) {
     if (url.endsWith('/folio-charges')) return reply(200, { folioCharges: [{ id: 'c1', bookingId: 'b1', source: 'ROOM', sourceId: 'bu_r1', ratePlanId: 'p1', ...line, status: 'POSTED', overrides: [{ id: 'o', previousAmount: 1, newAmount: 2, reason: 'r', releasedToPlan: false }], hasBeenReceipted: false }] });
     if (url.endsWith('/unsettled-fnb-charges')) return reply(200, { charges: [{ fnbOrderId: 'f1', referenceNo: 'F-1', subtotal: 300, unit: { code: 'R01' } }] });
     if (url.endsWith('/payments')) return reply(200, { payments: [{ id: 'pay', amount: 500, method: 'CASH', kind: 'BALANCE', status: 'PENDING', referenceNo: null, submittedAt: '2026-12-25T01:00:00Z', submittedBy: { fullName: 'C' } }] });
-    if (url.endsWith('/receipts')) return reply(200, { receipts: [{ ...totals, id: 'rec', billingNumberFull: 'X-00', status: 'ISSUED', issuedAt: '2026-12-25T01:00:00Z', lines: [line], deductions: [{ type: 'DOWNPAYMENT', label: 'Payment', amount: 100 }] }] });
+    if (url.endsWith('/receipts')) return reply(200, { receipts: [{ ...totals, id: 'rec', billingNumberFull: 'X-00', status: 'ISSUED', outOfDate, issuedAt: '2026-12-25T01:00:00Z', lines: [line], deductions: [{ type: 'DOWNPAYMENT', label: 'Payment', amount: 100 }] }] });
     if (url.includes('/rate-plans/price')) return reply(200, { lines: [], total: 0, warning: null });
     if (url.endsWith('/rate-plans')) return reply(200, { ratePlans: PLANS, suggestedRatePlanId: null });
     return reply(404, { error: { code: 'NOT_FOUND', message: 'nf' } });
@@ -64,10 +66,13 @@ async function open(isCharged = true, isExclusive = false) {
 type Ui = Awaited<ReturnType<typeof open>>;
 const click = async (ui: Ui, name: string | RegExp) => ui.click((await screen.findAllByRole('button', { name }))[0]!);
 const fill = (label: string, value: string) => fireEvent.change(screen.getAllByLabelText(label).at(-1)!, { target: { value } });
+// The panel's own button has the same name and comes first.
+const submitDiscount = async (ui: Ui) => ui.click(screen.getAllByRole('button', { name: 'Add discount' }).at(-1)!);
 const sectionOf = (el: HTMLElement) => (el.closest('section') ?? el.closest('.rounded-xl'))!;
 
 beforeEach(() => {
   refused = false;
+  outOfDate = null;
   questions = [];
   sent = [];
   vi.stubGlobal('confirm', () => true);
@@ -75,24 +80,24 @@ beforeEach(() => {
 
 const ACTIONS: [name: string, run: (ui: Ui) => Promise<void>, success: string, section: RegExp, isCharged?: boolean, isExclusive?: boolean][] = [
   ['delete a payment', async (ui) => { await click(ui, 'Payment history'); await click(ui, 'Delete'); }, '₱500.00 Cash payment deleted.', /^Payment history/],
-  ['add a charge', async (ui) => { await click(ui, 'Add charge'); fill('Description', 'Towel'); fill('Quantity/Days', '2'); fill('Price', '100'); await click(ui, 'Post charge'); }, 'Towel added: 2 × ₱100.00 = ₱200.00.', /^Add charge/],
-  ['add a restaurant order', async (ui) => { await click(ui, 'Add charge'); await click(ui, 'Add to folio'); }, 'Order F-1 added to the folio: ₱300.00.', /^Add charge/],
-  ['override a price', async (ui) => { await click(ui, 'Override amount'); fill('New price', '80'); fill('Reason', 'r'); await click(ui, 'Confirm override'); }, 'Towel: ₱100.00 → ₱80.00 each.', /^Current charges/],
-  ['use the plan price', (ui) => click(ui, 'Use plan price'), 'Towel is back to its rate plan price.', /^Current charges/],
-  ['delete a charge', (ui) => click(ui, 'Delete'), 'Towel (₱200.00) deleted.', /^Current charges/],
-  ['revert a room charge', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Revert'); }, "R01's charges are off the folio.", /^Manage rooms/],
-  ['charge a room', async (ui) => { await click(ui, 'Manage rooms'); await waitFor(() => expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeEnabled()); await click(ui, 'Charge room to folio'); }, 'R01 is charged to the folio.', /^Manage rooms/, false],
-  ['change the guest count', async (ui) => { await click(ui, 'Manage rooms'); const box = screen.getByLabelText('Guests (for extra-person billing)'); await ui.clear(box); await ui.type(box, '4'); await ui.tab(); }, 'R01: 4 guests saved.', /^Manage rooms/, false],
+  ['add a charge', async (ui) => { await click(ui, 'Add charge'); fill('Description', 'Towel'); fill('Quantity/Days', '2'); fill('Price', '100'); await click(ui, 'Add to bill'); }, 'Towel added: 2 × ₱100.00 = ₱200.00.', /^Add charge/],
+  ['add a restaurant order', async (ui) => { await click(ui, 'Add charge'); await ui.click((await screen.findAllByRole('button', { name: 'Add to bill' })).at(-1)!); }, 'Order F-1 added to the bill: ₱300.00.', /^Add charge/],
+  ['override a price', async (ui) => { await click(ui, 'Change price'); fill('New price', '80'); fill('Reason', 'r'); await click(ui, 'Save price'); }, 'Towel: ₱100.00 → ₱80.00 each.', /^Next receipt/],
+  ['use the plan price', (ui) => click(ui, "Use the plan's price"), 'Towel is back to its rate plan price.', /^Next receipt/],
+  ['delete a charge', (ui) => click(ui, 'Delete'), 'Towel (₱200.00) deleted.', /^Next receipt/],
+  ['revert a room charge', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Remove charge'); }, "R01's charge is removed. The room is still on this booking.", /^Manage rooms/],
+  ['charge a room', async (ui) => { await click(ui, 'Manage rooms'); await waitFor(() => expect(screen.getByRole('button', { name: 'Charge this room' })).toBeEnabled()); await click(ui, 'Charge this room'); }, 'R01 is charged.', /^Manage rooms/, false],
+  ['change the guest count', async (ui) => { await click(ui, 'Manage rooms'); const box = screen.getAllByLabelText('Guests in this room')[0]!; await ui.clear(box); await ui.type(box, '4'); await ui.tab(); }, 'R01: 4 guests saved.', /^Manage rooms/, false],
   ['move a guest', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Move'); await ui.selectOptions(await screen.findByLabelText('Move to (Ready only)'), 'r2'); await click(ui, 'Move guest'); }, '', /^Manage rooms/],
   ['assign another room', async (ui) => { await click(ui, 'Manage rooms'); await ui.selectOptions(await screen.findByLabelText('Assign another room to this booking (Ready only)'), 'r2'); await click(ui, 'Assign room'); }, 'R02 is now on this booking.', /^Manage rooms/],
-  ['take all room charges off', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Take all room charges off'); }, 'Room charges are off the folio.', /^Manage rooms/],
-  ['exclusive: charge the rest', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Charge remaining nights'); }, 'The stay is charged to the folio.', /^Manage rooms/, true, true],
-  ['exclusive: revert', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Revert'); }, 'The exclusive charges are off the folio.', /^Manage rooms/, true, true],
+  ['take all room charges off', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Remove all room charges'); }, 'Room charges removed.', /^Manage rooms/],
+  ['exclusive: charge the rest', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Charge remaining nights'); }, 'The stay is charged.', /^Manage rooms/, true, true],
+  ['exclusive: revert', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Remove charge'); }, 'The exclusive charges are removed.', /^Manage rooms/, true, true],
   ['exclusive: change the guests', async (ui) => { await click(ui, 'Manage rooms'); fill('Guests in total, children included', '30'); await click(ui, 'Save guests'); }, '30 guests saved.', /^Manage rooms/, true, true],
   ['exclusive: assign rooms', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Select all 1 Ready rooms'); await click(ui, 'Assign rooms'); }, 'R02 assigned.', /^Manage rooms/, true, true],
   ['exclusive: move a guest', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Move'); await ui.selectOptions(await screen.findByLabelText('Move to (Ready only)'), 'r2'); await click(ui, 'Move guest'); }, 'Moved from R01 to R02.', /^Manage rooms/, true, true],
-  ['void a receipt', async (ui) => { await click(ui, 'Void'); fill('Reason', 'r'); await click(ui, 'Confirm void'); }, 'Voided. Its charges are back in Current charges, and its payments can be used again.', /^X-00/],
-  ['check the guest in', (ui) => click(ui, 'Guest checked in'), 'The guest is checked in.', /^(Ana|Resolve)/],
+  ['void a receipt', async (ui) => { await click(ui, 'Void'); fill('Reason', 'r'); await click(ui, 'Confirm void'); }, 'Voided. Its charges are back under Next receipt, and its payments can be used again.', /^X-00/],
+  ['check the guest in', (ui) => click(ui, 'Check in guest'), 'The guest is checked in.', /^(Ana|Has this)/],
 ];
 
 describe('every action on the Billing page says what happened', () => {
@@ -118,17 +123,17 @@ describe('every action on the Billing page says what happened', () => {
     const ui = await open();
     await click(ui, 'Manage rooms');
     await click(ui, 'Change rate for Fri, Dec 25');
-    await click(ui, 'Use automatic rate');
-    expect(await screen.findByText('R01, Fri, Dec 25: back to its automatic rate.')).toHaveAttribute('role', 'status');
+    await click(ui, "Use the plan's price");
+    expect(await screen.findByText('R01, Fri, Dec 25: back to the plan\'s price.')).toHaveAttribute('role', 'status');
   });
 
   it.each<[string, (ui: Ui) => Promise<void>, string]>([
     ['a payment with no amount', (ui) => click(ui, 'Record payment'), 'Enter an amount greater than zero.'],
-    ['a charge with no description', async (ui) => { await click(ui, 'Add charge'); await click(ui, 'Post charge'); }, 'Enter a description.'],
-    ['a charge with no price', async (ui) => { await click(ui, 'Add charge'); fill('Description', 'x'); await click(ui, 'Post charge'); }, 'Enter a price.'],
-    ['an override with no reason', async (ui) => { await click(ui, 'Override amount'); await click(ui, 'Confirm override'); }, 'Enter a reason. The audit trail records it.'],
-    ['a discount with no label', async (ui) => { await click(ui, 'Add discount'); await click(ui, 'Add deduction'); }, 'Enter a label.'],
-    ['a discount with no amount', async (ui) => { await click(ui, 'Add discount'); fill('Label', 'x'); await click(ui, 'Add deduction'); }, 'Enter an amount greater than zero.'],
+    ['a charge with no description', async (ui) => { await click(ui, 'Add charge'); await click(ui, 'Add to bill'); }, 'Enter a description.'],
+    ['a charge with no price', async (ui) => { await click(ui, 'Add charge'); fill('Description', 'x'); await click(ui, 'Add to bill'); }, 'Enter a price.'],
+    ['an override with no reason', async (ui) => { await click(ui, 'Change price'); await click(ui, 'Save price'); }, 'Enter a reason. It is saved with your name.'],
+    ['a discount with no label', async (ui) => { await click(ui, 'Add discount'); await submitDiscount(ui); }, 'Enter what the receipt will say.'],
+    ['a discount with no amount', async (ui) => { await click(ui, 'Add discount'); fill('What the receipt will say', 'x'); await submitDiscount(ui); }, 'Enter an amount greater than zero.'],
   ])('says what is missing: %s', async (_name, run, message) => {
     await run(await open());
     expect(await screen.findByText(message)).toHaveAttribute('role', 'alert');
@@ -137,13 +142,14 @@ describe('every action on the Billing page says what happened', () => {
   it('adds, edits and removes a discount out loud', async () => {
     const ui = await open();
     await click(ui, 'Add discount');
-    fill('Label', 'Promo');
+    fill('What the receipt will say', 'Promo');
     fill('Amount', '50');
-    await click(ui, 'Add deduction');
+    await submitDiscount(ui);
     expect(await screen.findByText('Promo: ₱50.00 off this receipt. It is saved when the receipt is issued.')).toBeInTheDocument();
     await click(ui, 'Edit');
+    fireEvent.change(screen.getAllByLabelText('What the receipt will say')[0]!, { target: { value: '' } });
     await click(ui, 'Save');
-    expect(await screen.findByText('Enter a reason.')).toBeInTheDocument();
+    expect(await screen.findByText('Enter what the receipt will say.')).toBeInTheDocument();
     await click(ui, 'Remove');
     expect(await screen.findByText('Promo removed from this receipt.')).toBeInTheDocument();
   });
@@ -151,7 +157,7 @@ describe('every action on the Billing page says what happened', () => {
   it('does not save a guest count that was not changed', async () => {
     const ui = await open(false);
     await click(ui, 'Manage rooms');
-    await ui.click(screen.getByLabelText('Guests (for extra-person billing)'));
+    await ui.click(screen.getAllByLabelText('Guests in this room')[0]!);
     await ui.tab();
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/pax'))).toHaveLength(0);
   });
@@ -169,7 +175,7 @@ describe('a booking with the whole resort', () => {
     await click(ui, 'Manage rooms');
     expect(screen.getByText(/Extra guests, 1–10: ₱5,000.00/)).toBeInTheDocument();
     expect(screen.getByText('Included in the exclusive rate')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Charge room to folio' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Charge this room' })).toBeNull();
     await click(ui, 'Change rate for Fri, Dec 25');
     expect([...(screen.getByLabelText('Rate plan for this night') as HTMLSelectElement).options].map((o) => o.text)).toEqual(['Choose…', 'Whole resort']);
   });
@@ -226,7 +232,7 @@ describe('a booking with the whole resort', () => {
     exclusiveView.nights[0]!.isPicked = false;
     await click(ui, 'Manage rooms');
     await click(ui, 'Change rate for Fri, Dec 25');
-    expect(screen.getByRole('button', { name: 'Use automatic rate' })).toBeEnabled();
+    expect(screen.getAllByRole('button', { name: "Use the plan's price" })[0]).toBeEnabled();
     exclusiveView.nights[0]!.isPicked = true;
   });
 
@@ -257,5 +263,103 @@ describe('a booking with the whole resort', () => {
     fill('Guests in total, children included', '22');
     await click(ui, 'Work it out');
     await waitFor(() => expect(sent.filter((r) => r.url.endsWith('/rate-plan')).at(-1)!.body).toMatchObject({ ratePlanId: 'x1', exclusiveGuests: 22, confirm: false }));
+  });
+});
+
+describe('panels, the strip and reissuing (decisions 87 to 90)', () => {
+  it('marks the open panel button, ties it to its panel, and scrolls to it', async () => {
+    // Chrome's returns a promise.
+    const scroll = vi.fn(() => Promise.resolve());
+    Element.prototype.scrollIntoView = scroll;
+    const ui = await open();
+    const button = screen.getByRole('button', { name: 'Payment history' });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(scroll).not.toHaveBeenCalled();
+    await ui.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(document.getElementById(button.getAttribute('aria-controls')!)).toContainElement(screen.getByRole('heading', { name: 'Payment history' }));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    await ui.click(screen.getByRole('button', { name: 'Close' }));
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    await click(ui, 'Manage rooms');
+    await click(ui, 'Move');
+    expect(screen.getAllByRole('button', { name: 'Move' })[0]).toHaveAttribute('aria-expanded', 'true');
+    await click(ui, 'Move');
+    expect(screen.getAllByRole('button', { name: 'Move' })[0]).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('shows one Next step, and going there sends nothing', async () => {
+    const ui = await open();
+    const strip = within(screen.getByRole('navigation', { name: 'Where this booking stands' }));
+    const next = strip.getAllByRole('button').filter((b) => b.getAttribute('aria-current') === 'step');
+    expect(next).toHaveLength(1);
+    expect(next[0]).toHaveTextContent('Payment');
+    await ui.click(next[0]!);
+    expect(screen.getAllByLabelText('Amount')[0]).toHaveFocus();
+    await ui.click(strip.getByRole('button', { name: /^Room/ }));
+    expect(screen.getByRole('heading', { name: 'Manage rooms' })).toBeInTheDocument();
+    expect(sent).toEqual([]);
+  });
+
+  it('says what removing a charge does and does not do', async () => {
+    const asked = vi.fn((_message: string) => false);
+    vi.stubGlobal('confirm', asked);
+    const ui = await open();
+    await click(ui, 'Manage rooms');
+    expect(screen.getAllByText('Charged — ₱1,500.00').length).toBeGreaterThan(0);
+    await click(ui, 'Remove charge');
+    expect(asked.mock.calls[0]![0]).toBe("Remove R01's charges that are not on a receipt yet? The room stays on this booking.");
+
+    night.isManual = true;
+    cleanup();
+    const again = await open();
+    await click(again, 'Manage rooms');
+    await click(again, 'Remove charge');
+    night.isManual = false;
+    expect(asked.mock.calls[1]![0]).toContain('A price typed by hand stays typed');
+    expect(sent).toEqual([]);
+  });
+
+  it('notices at once that a payment has put a receipt out of date', async () => {
+    const ui = await open();
+    expect(screen.queryByText('This receipt is out of date')).not.toBeInTheDocument();
+    outOfDate = { notShown: 100, refunded: 0 };
+    fill('Amount', '100');
+    await click(ui, 'Record payment');
+    expect(await screen.findByText('This receipt is out of date')).toBeInTheDocument();
+  });
+
+  it('offers to void and reissue an out-of-date receipt, and asks for the old copy back', async () => {
+    outOfDate = { notShown: 14000, refunded: 0 };
+    const ui = await open();
+    expect(await screen.findByText("The guest has paid ₱14,000.00 that it doesn't show.")).toBeInTheDocument();
+    fill('Prepared by', '');
+    await click(ui, 'Void and reissue');
+    expect(await screen.findByText('Enter who prepared it, under Next receipt.')).toBeInTheDocument();
+    expect(sent).toEqual([]);
+
+    fill('Prepared by', 'yssa');
+    questions = [{ code: 'RECEIPT_REISSUE', message: 'm', details: { oldNumber: 'X-00', newNumber: 'X-01', charges: 26000, discount: 0, paid: 26000, balance: 0, notes: ['A note.'] } }];
+    await click(ui, 'Void and reissue');
+    const box = await screen.findByText("Take back the guest's copy of X-00 first");
+    expect(box.parentElement).toHaveTextContent('X-01 replaces it');
+    expect(box.parentElement).toHaveTextContent('Balance left₱0.00');
+    expect(box.parentElement).toHaveTextContent('A note.');
+    await ui.click(screen.getByRole('button', { name: 'I have the old copy, reissue' }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent.map((s) => [s.url, s.body.confirm])).toEqual([['/receipts/rec/reissue', undefined], ['/receipts/rec/reissue', true]]);
+    expect(await screen.findByText(/This replaces X-00, which is now void/)).toHaveClass('print:hidden');
+  });
+
+  it('never says "folio", "posted" or "receipted" on the page', async () => {
+    const banned = /folio|posted|receipted|override|re-price|automatic rate|audit trail|deduction/i;
+    for (const isExclusive of [false, true]) {
+      const ui = await open(false, isExclusive);
+      for (const name of ['Add charge', 'Add discount', 'Manage rooms', 'Dates on receipt', 'Payment history']) {
+        await click(ui, name);
+        expect(document.body.textContent).not.toMatch(banned);
+      }
+      cleanup();
+    }
   });
 });

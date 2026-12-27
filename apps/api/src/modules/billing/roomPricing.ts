@@ -56,7 +56,7 @@ export function extraPersonLine(guests: number, nights: number | null, unit: Pri
   };
 }
 
-export const NO_GUEST_COUNT_WARNING = "Guest count for this room isn't on file — extra-person billing wasn't checked.";
+export const NO_GUEST_COUNT_WARNING = "No guest count for this room, so extra guests were not charged.";
 
 export function unbilledGuestsWarning(guests: number, unit: PricedUnit, planName: string): string {
   return `${countOf(guests, 'guest')} over capacity weren't billed — no extra-person rate set for ${unit.unitType.name} under ${planName}`;

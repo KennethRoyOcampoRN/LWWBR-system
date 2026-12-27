@@ -180,13 +180,13 @@ describe('BillingPage', () => {
 
     // Spec.md §13 decision 29: disabled until the rate-plan suggestion
     // (fetched async, the suggested plan pre-selected) resolves.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge this room' })).toBeEnabled());
 
     // Post the room charge — no unitPrice/qty field exists for this
     // action at all, since the server prices it automatically. Posting
     // auto-recomputes the preview (no separate "Update preview" click
     // needed).
-    await user.click(screen.getByRole('button', { name: 'Charge room to folio' }));
+    await user.click(screen.getByRole('button', { name: 'Charge this room' }));
     await waitFor(() => expect(postedRoomCharge).toBe(true));
     await waitFor(() => expect(previewCallCount).toBe(2));
 
@@ -246,26 +246,23 @@ describe('BillingPage', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Bill guest' })).toBeInTheDocument());
 
-    // The summary's own notice, next to Amount due — names the count
-    // and the room, not just "not charged."
-    const notice = await screen.findByRole('button', { name: /1 room not yet charged — R01/ });
-    expect(within(notice).getByText('Go to Manage rooms')).toBeInTheDocument();
+    // The strip names the room and makes it the next step.
+    const notice = await screen.findByRole('button', { name: /R01 not charged yet/ });
+    expect(notice).toHaveAttribute('aria-current', 'step');
 
     // The Amount due figure itself carries the same qualifier, so the
     // ₱0.00 right above it is never read alone as "settled."
     expect(screen.getByText('Not final — 1 room not yet charged')).toBeInTheDocument();
 
-    // Information, not an error — warning colour, nothing disabled.
-    expect(notice.className).toContain('border-warning-300');
-    expect(notice.className).not.toContain('danger');
+    // Information, not an error.
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
     // Clicking it is the actual jump: opens Manage rooms (closed by
     // default) with no extra step to find which of the five buttons
     // leads there.
-    expect(screen.queryByRole('button', { name: 'Charge room to folio' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Charge this room' })).not.toBeInTheDocument();
     await user.click(notice);
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge this room' })).toBeInTheDocument());
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
   });
 
@@ -324,7 +321,7 @@ describe('BillingPage', () => {
     await waitFor(() => expect(screen.getByText(/Extra person × 2/)).toBeInTheDocument());
 
     // Set the guest count — saved on blur, via the pax PATCH endpoint.
-    const guestsInput = screen.getByLabelText('Guests (for extra-person billing)');
+    const guestsInput = screen.getAllByLabelText('Guests in this room')[0]!;
     await user.clear(guestsInput);
     await user.type(guestsInput, '4');
     await user.tab();
@@ -336,10 +333,10 @@ describe('BillingPage', () => {
     // updates to the day-tour mock's own extra-person line.
     await user.selectOptions(screen.getByLabelText('Overnight / Day tour'), 'DAY_TOUR');
     await waitFor(() => expect(screen.getByText(/Extra person × 2 guests — Couple B/)).toBeInTheDocument());
-    expect(screen.getByLabelText('Guests (for extra-person billing)')).toBeInTheDocument();
+    expect(screen.getAllByLabelText('Guests in this room')[0]!).toBeInTheDocument();
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeEnabled());
-    await user.click(screen.getByRole('button', { name: 'Charge room to folio' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge this room' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Charge this room' }));
 
     await waitFor(() => expect(lastFolioChargeBody).toMatchObject({ source: 'ROOM', chargeType: 'DAY_TOUR' }));
   });
@@ -380,7 +377,7 @@ describe('BillingPage', () => {
     await user.click(screen.getByRole('button', { name: 'Manage rooms' }));
 
     await waitFor(() => expect(screen.getByText(/2 guests over capacity weren't billed/)).toBeInTheDocument());
-    expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Charge this room' })).toBeEnabled();
   });
 
   // Flagged in decision 44 as a shared bug with CashierPage's own
@@ -466,8 +463,8 @@ describe('BillingPage', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Manage rooms' })).toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: 'Manage rooms' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeEnabled());
-    await user.click(screen.getByRole('button', { name: 'Charge room to folio' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge this room' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Charge this room' }));
 
     const errorText = await screen.findByText('Supply a checkout date to price this room.');
     // The error renders inside the Manage rooms section (where "Move"
@@ -526,17 +523,17 @@ describe('BillingPage', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Manage rooms' })).toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: 'Manage rooms' }));
-    await waitFor(() => expect(screen.getByLabelText('Checkout date (walk-up — not on file)')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByLabelText('Checkout date (not given yet)')).toBeInTheDocument());
     // Spec.md §13 decision 29: disabled for two independent reasons now
     // — the missing checkout date (still true here) and no rate plan
     // selected yet. Wait for the plan to resolve before asserting the
     // date is still the blocker this test is actually about.
     await waitFor(() => expect(screen.getAllByText('Standard').length).toBeGreaterThan(0));
-    expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Charge this room' })).toBeDisabled();
 
-    await user.type(screen.getByLabelText('Checkout date (walk-up — not on file)'), '2026-11-12');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeEnabled());
-    await user.click(screen.getByRole('button', { name: 'Charge room to folio' }));
+    await user.type(screen.getByLabelText('Checkout date (not given yet)'), '2026-11-12');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge this room' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Charge this room' }));
 
     await waitFor(() => expect(postedBody).toMatchObject({ checkOutDate: '2026-11-12', ratePlanId: 'plan_1' }));
   });
@@ -606,7 +603,7 @@ describe('BillingPage', () => {
     await waitFor(() => expect(switchBody).toEqual({ ratePlanId: 'plan_xmas', chargeTypes: {}, allNights: false }));
     // Client's own instruction: show what changed, old total -> new
     // total, rather than silently swapping the numbers under them.
-    await waitFor(() => expect(screen.getByText('Re-priced under December Xmas')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('New prices from December Xmas')).toBeInTheDocument());
     expect(screen.getAllByText(/₱2,200.00/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/₱5,000.00/).length).toBeGreaterThan(0);
     // Refetches the booking, so the picker now reflects the switch.
@@ -656,11 +653,11 @@ describe('BillingPage', () => {
   it('shows a room the switch charged, and stops calling it uncharged', async () => {
     mockSwitchPage({ switchResult: { oldTotal: 0, newTotal: 5000, changes: [{ bookingUnitId: 'bu_1', unitCode: 'R01', oldAmount: 0, newAmount: 5000, newlyCharged: true }], notices: [] } });
     const select = await screen.findByLabelText('Rate plan');
-    expect(screen.getByText(/room not yet charged — R01/)).toBeInTheDocument();
+    expect(screen.getByText(/R01 not charged yet/)).toBeInTheDocument();
     await userEvent.setup().selectOptions(select, 'plan_xmas');
-    expect(await screen.findByText('Charged under December Xmas')).toBeInTheDocument();
+    expect(await screen.findByText('Charged at December Xmas prices')).toBeInTheDocument();
     expect(screen.getByText('R01: charged ₱5,000.00')).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByText(/not yet charged — R01/)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(/R01 not charged yet/)).not.toBeInTheDocument());
   });
 
   it('adds a room with its guest count, following how the booking is already charged, and shows any notice', async () => {
@@ -668,7 +665,7 @@ describe('BillingPage', () => {
     let body: unknown = null;
     mockSwitchPage({ addResult: { booking: {}, roomChargeNotices: [{ unitCode: 'R02', message: 'Not charged yet — why.' }] }, onAdd: (b) => (body = b) });
     await user.click(await screen.findByRole('button', { name: 'Manage rooms' }));
-    await waitFor(() => expect(screen.getByLabelText('Charge added room as')).toHaveValue('DAY_TOUR'));
+    await waitFor(() => expect(screen.getByLabelText('Charge it as')).toHaveValue('DAY_TOUR'));
     await user.selectOptions(screen.getByLabelText('Assign another room to this booking (Ready only)'), 'unit_2');
     await user.type(screen.getByLabelText('Guests in this room'), '4');
     await user.click(screen.getByRole('button', { name: 'Assign room' }));
@@ -747,18 +744,18 @@ describe('BillingPage', () => {
     await startMove(user);
     expect(await screen.findByText('R01 is already receipted for 3 nights.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Confirm move' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Move without correcting the charge' }));
+    await user.click(screen.getByRole('button', { name: 'Move and leave the bill as it is' }));
     expect(await screen.findByText(/add a discount/)).toBeInTheDocument();
     expect(bodies[1]).not.toHaveProperty('confirmSplit');
   });
 
-  it('offers "Use plan price" only while a manual price is in force', async () => {
+  it('offers going back to the plan price only while a typed price is in force', async () => {
     const user = userEvent.setup();
     const released = mockMovePage(() => jsonResponse(500, {}));
-    await user.click((await screen.findAllByRole('button', { name: 'Use plan price' }))[0]!);
+    await user.click((await screen.findAllByRole('button', { name: "Use the plan's price" }))[0]!);
     await waitFor(() => expect(released).toHaveLength(1));
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Use plan price' })).not.toBeInTheDocument());
-    expect(screen.queryByText(/Overridden/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: "Use the plan's price" })).not.toBeInTheDocument());
+    expect(screen.queryByText(/Price changed/)).not.toBeInTheDocument();
   });
 
   // Decision 58: every night at its own rate.
@@ -807,7 +804,7 @@ describe('BillingPage', () => {
     it('shows each night with its plan, price, extra guests, any tie, and why one is not charged', async () => {
       const user = userEvent.setup();
       const calls = openRooms(threeNights);
-      expect(await screen.findByRole('button', { name: /1 room not fully charged — R01 \(2 of 3 nights charged\)/ })).toBeInTheDocument();
+      expect(await screen.findByRole('button', { name: /R01: 2 of 3 nights charged/ })).toBeInTheDocument();
       await manageRooms(user);
       const rows = within(await screen.findByRole('list', { name: 'Nights' })).getAllByRole('listitem');
       expect(rows[0]).toHaveTextContent('Thu, Dec 24Standard₱1,500.00Charged');
@@ -840,7 +837,7 @@ describe('BillingPage', () => {
       await waitFor(() => expect(calls).toHaveLength(2));
 
       await change();
-      await user.click(screen.getByRole('button', { name: 'Use automatic rate' }));
+      await user.click(screen.getByRole('button', { name: "Use the plan's price" }));
       await waitFor(() => expect(calls).toHaveLength(3));
       expect(calls.map((c) => c.body)).toEqual([{ kind: 'PLAN', ratePlanId: 'plan_we' }, { kind: 'PRICE', unitPrice: 800, reason: 'Regular' }, { kind: 'AUTO' }]);
       expect(calls[0]!.url).toBe('/bookings/booking_1/units/bu_1/nights/2026-12-24');
@@ -849,7 +846,7 @@ describe('BillingPage', () => {
     it('says how many nights the booking\'s plan prices, and can use it for all of them', async () => {
       const user = userEvent.setup();
       const calls = openRooms(threeNights, () => jsonResponse(200, { ratePlanId: 'plan_1', ratePlanName: 'Standard', oldTotal: 0, newTotal: 0, changes: [], notices: [], planNights: 2, totalNights: 2 }));
-      expect(await screen.findByText(/Prices 1 of 2 nights/)).toBeInTheDocument();
+      expect(await screen.findByText(/This plan prices 1 of 2 nights/)).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Use this plan for all nights' }));
       await waitFor(() => expect(calls[0]?.body).toEqual({ ratePlanId: 'plan_1', chargeTypes: {}, allNights: true }));
     });
@@ -884,7 +881,7 @@ describe('BillingPage', () => {
       const answer = (outcome: object) => () => jsonResponse(200, { roomChargeNotices: [], outcome: { ...base, ...outcome } });
       it.each<[string, () => Promise<Response>, string]>([
         ['the date it already has', answer({ newCheckOut: '2026-11-12' }), 'R01 already checks out Thu, Nov 12 (last night Wed, Nov 11), so the date was not changed.'],
-        ['a room not charged yet', answer({ isCharged: false }), 'R01 now checks out Sat, Nov 14 (last night Fri, Nov 13). Nothing is charged yet, so there was nothing to re-price.'],
+        ['a room not charged yet', answer({ isCharged: false }), 'R01 now checks out Sat, Nov 14 (last night Fri, Nov 13). Nothing is charged yet, so no price changed.'],
         ['a charged room whose total stays', answer({}), 'R01 now checks out Sat, Nov 14 (last night Fri, Nov 13). The total did not change.'],
         ['a refusal', () => jsonResponse(409, { error: { code: 'ALREADY_RECEIPTED', message: 'Void that receipt first.' } }), 'Void that receipt first.'],
         ['a confirmation with no numbers', () => jsonResponse(409, { error: { code: 'STAY_CHANGE', message: 'Confirm to change it.' } }), 'Confirm to change it.'],
@@ -1023,7 +1020,7 @@ describe('BillingPage', () => {
     const errorText = await screen.findByText(/has no rate set for this room type yet/);
     const roomsSection = screen.getByText('Move').closest('section');
     expect(roomsSection).toContainElement(errorText);
-    expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Charge this room' })).toBeDisabled();
   });
 
   // Spec.md §13 decision 29: the client's own concern — a three-room
@@ -1071,8 +1068,8 @@ describe('BillingPage', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Manage rooms' })).toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: 'Manage rooms' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeEnabled());
-    await user.click(screen.getByRole('button', { name: 'Charge room to folio' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge this room' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Charge this room' }));
 
     const warning = await screen.findByText(/Confirm to proceed anyway/);
     expect(warning).toBeInTheDocument();
@@ -1162,13 +1159,13 @@ describe('BillingPage', () => {
     render(<App />);
 
     await waitFor(() => expect(screen.getByText('Booked (not arrived)')).toBeInTheDocument());
-    await user.click(screen.getByRole('button', { name: 'Guest checked in' }));
+    await user.click(screen.getByRole('button', { name: 'Check in guest' }));
 
     await waitFor(() => expect(resolveBody).toEqual({ toStatus: 'CHECKED_IN' }));
   });
 
   // Spec.md §13 decision 17 (2026-11-06): cashier-editable amounts with
-  // a required-reason confirm dialog, surfaced as an "Overridden" badge.
+  // a required-reason confirm dialog, surfaced as an "Price changed" badge.
   it('overrides a folio charge amount via the confirm dialog, and shows the overridden badge', async () => {
     const user = userEvent.setup();
     let overridden = false;
@@ -1218,25 +1215,25 @@ describe('BillingPage', () => {
     // Spec.md §13 decision 23: back to plain visible buttons, so the
     // desktop table and mobile card (DataTable renders both in jsdom)
     // each have their own "Override amount" — pick the first.
-    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Override amount' }).length).toBeGreaterThan(0));
-    await user.click(screen.getAllByRole('button', { name: 'Override amount' })[0]!);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Change price' }).length).toBeGreaterThan(0));
+    await user.click(screen.getAllByRole('button', { name: 'Change price' })[0]!);
 
     const reasonField = await screen.findByLabelText('Reason');
     await user.type(reasonField, 'Loyalty discount');
     const newPriceField = screen.getByLabelText('New price');
     await user.clear(newPriceField);
     await user.type(newPriceField, '1000');
-    await user.click(screen.getByRole('button', { name: 'Confirm override' }));
+    await user.click(screen.getByRole('button', { name: 'Save price' }));
 
     await waitFor(() => expect(overrideBody).toMatchObject({ newUnitPrice: 1000, reason: 'Loyalty discount' }));
     // Desktop table and mobile card both render (only CSS toggles which
     // is visible in a real browser — see DataTable.tsx's own comment).
-    await waitFor(() => expect(screen.getAllByText(/Overridden \(was ₱2,200\.00\)/).length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getAllByText(/Price changed \(total was ₱2,200\.00\)/).length).toBeGreaterThan(0));
   });
 
   // Spec.md §13 decision 17: a draft deduction is edited in place behind
   // a confirm-dialog-with-required-reason UX, no persisted audit table.
-  it('edits a draft deduction in place, requiring a reason', async () => {
+  it('edits a discount in place, asking for no reason since none is kept', async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -1262,16 +1259,15 @@ describe('BillingPage', () => {
     // discount" now, rather than always rendering.
     await waitFor(() => expect(screen.getByRole('button', { name: 'Add discount' })).toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: 'Add discount' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Add deduction' })).toBeInTheDocument());
     // Add a deduction through the ordinary form first — there is no
     // server-side draft-deduction entity, only this page's own local
     // state, so the edit flow under test needs a row to act on.
     // "Amount" is ambiguous with the always-visible Take Payment panel's
     // own field (decision 23 made it unconditional) — Take Payment
     // renders first in DOM order, so the Add-discount form's is index 1.
-    await user.type(screen.getByLabelText('Label'), 'Downpayment');
+    await user.type(screen.getByLabelText('What the receipt will say'), 'Downpayment');
     await user.type(screen.getAllByLabelText('Amount')[1]!, '500');
-    await user.click(screen.getByRole('button', { name: 'Add deduction' }));
+    await user.click(screen.getAllByRole('button', { name: 'Add discount' }).at(-1)!);
 
     await waitFor(() => expect(screen.getAllByText(/-₱500\.00/).length).toBeGreaterThan(0));
     await user.click(screen.getAllByRole('button', { name: 'Edit' })[0]!);
@@ -1281,12 +1277,7 @@ describe('BillingPage', () => {
     const amountField = (await screen.findAllByLabelText('Amount'))[1]!;
     await user.clear(amountField);
     await user.type(amountField, '600');
-    // Save is a no-op without a reason — the confirm-dialog-with-
-    // required-reason UX decision 17 asked for.
-    await user.click(screen.getAllByRole('button', { name: 'Save' })[0]!);
-    expect((await screen.findAllByLabelText('Amount'))[0]).toBeInTheDocument(); // dialog still open, nothing committed
-
-    await user.type(screen.getByLabelText('Reason'), 'Guest requested a larger downpayment');
+    expect(screen.queryByLabelText('Reason')).not.toBeInTheDocument();
     await user.click(screen.getAllByRole('button', { name: 'Save' })[0]!);
 
     await waitFor(() => expect(screen.getAllByText(/-₱600\.00/).length).toBeGreaterThan(0));
@@ -1385,7 +1376,7 @@ describe('BillingPage', () => {
     // automatic — surfaced behind "Add discount" (spec.md §13 decision 22).
     await user.click(screen.getByRole('button', { name: 'Add discount' }));
     await waitFor(() => expect(screen.getByText('Payment received (Cash)')).toBeInTheDocument());
-    expect(screen.getByText('Automatic — from a recorded payment, not editable')).toBeInTheDocument();
+    expect(screen.getByText('Payment already recorded')).toBeInTheDocument();
 
     // Record GCash — shows up, but neither moves the balance nor
     // derives a deduction, since it isn't CASH and isn't VERIFIED.
@@ -1404,8 +1395,8 @@ describe('BillingPage', () => {
     // Payment history (reference material, behind its own link) shows
     // both: cash effective immediately, GCash awaiting verification.
     await user.click(screen.getByRole('button', { name: 'Payment history' }));
-    await waitFor(() => expect(screen.getAllByText('Effective immediately (cash)').length).toBeGreaterThan(0));
-    await waitFor(() => expect(screen.getAllByText('Awaiting verification — not yet applied').length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getAllByText('Yes, cash').length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getAllByText('Not yet, waiting for a manager').length).toBeGreaterThan(0));
   });
 
   // Spec.md §13 decision 19 (2026-11-06): the client's actual scenario
@@ -1454,7 +1445,7 @@ describe('BillingPage', () => {
 
     expect(window.confirm).toHaveBeenCalled();
     await waitFor(() => expect(deleted).toBe(true));
-    await waitFor(() => expect(screen.getByText('No charges posted yet.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('No charges waiting for a receipt.')).toBeInTheDocument());
   });
 
   // Spec.md §13 decision 27 (2026-11-15): per-charge void removed —
@@ -1495,14 +1486,14 @@ describe('BillingPage', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Manage rooms' })).toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: 'Manage rooms' }));
-    await waitFor(() => expect(screen.getByText(/Charged to folio/)).toBeInTheDocument());
-    expect(screen.queryByRole('button', { name: 'Charge room to folio' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/^Charged — ₱/)).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Charge this room' })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Revert' }));
+    await user.click(screen.getByRole('button', { name: 'Remove charge' }));
 
     expect(window.confirm).toHaveBeenCalled();
     await waitFor(() => expect(deleted).toBe(true));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge room to folio' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Charge this room' })).toBeInTheDocument());
   });
 
   // Spec.md §13 decision 27 (2026-11-15): once that same room charge
@@ -1536,9 +1527,9 @@ describe('BillingPage', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Manage rooms' })).toBeInTheDocument());
     await userEvent.setup().click(screen.getByRole('button', { name: 'Manage rooms' }));
-    await waitFor(() => expect(screen.getByText(/Charged to folio/)).toBeInTheDocument());
-    expect(screen.queryByRole('button', { name: 'Revert' })).not.toBeInTheDocument();
-    expect(screen.getByText(/void that receipt to correct it/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/^Charged — ₱/)).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Remove charge' })).not.toBeInTheDocument();
+    expect(screen.getByText(/Void that receipt to change it/)).toBeInTheDocument();
   });
 
   // Spec.md §13 decision 20 (2026-11-06): POST /receipts/:id/void had no
@@ -1627,9 +1618,9 @@ describe('BillingPage', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Receipt' })).toBeInTheDocument());
     expect(screen.queryByRole('heading', { name: 'Receipt issued' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Back to billing' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Back to the bill' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Back to billing' }));
+    await user.click(screen.getByRole('button', { name: 'Back to the bill' }));
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'View' }).length).toBeGreaterThan(0));
   });
 
@@ -1748,7 +1739,7 @@ describe('BillingPage', () => {
     expect(screen.queryByText('Family Room (R12)')).not.toBeInTheDocument();
 
     // The billing number is displayed, never typed.
-    expect(screen.getByText('Billing No. 83887-11142026-01')).toBeInTheDocument();
+    expect(screen.getByText('Will be No. 83887-11142026-01')).toBeInTheDocument();
     expect(screen.queryByLabelText('Billing No.')).not.toBeInTheDocument();
   });
 
@@ -1850,17 +1841,17 @@ describe('BillingPage', () => {
 
     render(<App />);
 
-    await waitFor(() => expect(screen.getByText('Unapplied payment credit available')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("The guest has paid this, and it isn't on a receipt yet")).toBeInTheDocument());
     expect(screen.getAllByText(/Cash/).length).toBeGreaterThan(0);
-    expect(screen.getByRole('checkbox', { name: 'Apply this credit to this receipt' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Take it off this receipt' })).toBeChecked();
     await waitFor(() => expect(screen.getAllByText(/₱1,700\.00/).length).toBeGreaterThan(0));
 
-    await user.click(screen.getByRole('checkbox', { name: 'Apply this credit to this receipt' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Take it off this receipt' }));
 
     await waitFor(() => expect(applied).toBe(false));
     await waitFor(() => expect(screen.getAllByText(/₱2,200\.00/).length).toBeGreaterThan(0));
     // The credit is still shown — declining it only suppresses the draw.
-    expect(screen.getByText('Unapplied payment credit available')).toBeInTheDocument();
+    expect(screen.getByText("The guest has paid this, and it isn't on a receipt yet")).toBeInTheDocument();
   });
 
   // Spec.md §13 decision 26: a receipt reading ₱0.00 due while the
@@ -1900,7 +1891,7 @@ describe('BillingPage', () => {
 
     await waitFor(() =>
       expect(
-        screen.getByText(/This receipt is fully covered, but the account still has an outstanding balance of ₱1,000\.00/),
+        screen.getByText(/This receipt is fully paid, but the guest still owes ₱1,000\.00/),
       ).toBeInTheDocument(),
     );
   });
@@ -1933,7 +1924,7 @@ describe('BillingPage', () => {
     const heading = screen.getByText('83887-11142026-01');
     const card = heading.closest('.rounded-xl') as HTMLElement;
     expect(within(card).getByText('Grand Total')).toBeInTheDocument();
-    expect(within(card).queryByText('Total Amount Due')).not.toBeInTheDocument();
+    expect(within(card).queryByText("This receipt's total")).not.toBeInTheDocument();
     const grandTotalRow = within(card).getByText('Grand Total').closest('div');
     expect(grandTotalRow?.className).toContain('line-through');
   });

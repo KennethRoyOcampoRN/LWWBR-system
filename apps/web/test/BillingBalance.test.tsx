@@ -22,7 +22,7 @@ const base = {
   outstandingBalance: 0, amountDue: 0, issueBlocker: null as { code: string; message: string } | null,
   billingNumberPreview: '80512-01', availableCredit: [],
 };
-const noCharges = { ...base, issueBlocker: { code: 'NO_CHARGES', message: "A receipt can't be issued yet: no charges have been posted." } };
+const noCharges = { ...base, issueBlocker: { code: 'NO_CHARGES', message: "Nothing is charged yet, so there is nothing to put on a receipt." } };
 const charged = {
   ...base, lines: [{ description: 'Room', qty: 1, unitPrice: 5000, amount: 5000 }],
   grandTotal: 5000, totalAmountDue: 5000, chargesTotal: 5000, outstandingBalance: 5000, amountDue: 5000,
@@ -88,9 +88,9 @@ async function record(ui: ReturnType<typeof userEvent.setup>, amount: string, me
 
 async function addDiscount(ui: ReturnType<typeof userEvent.setup>) {
   await ui.click(screen.getByRole('button', { name: 'Add discount' }));
-  await ui.type(screen.getByLabelText('Label'), 'Promo');
+  await ui.type(screen.getByLabelText('What the receipt will say'), 'Promo');
   await ui.type(screen.getAllByLabelText('Amount').at(-1)!, '300');
-  await ui.click(screen.getAllByRole('button', { name: /^Add/ }).at(-1)!);
+  await ui.click(screen.getAllByRole('button', { name: 'Add discount' }).at(-1)!);
 }
 
 describe('BillingPage — balance after an action', () => {
@@ -107,7 +107,7 @@ describe('BillingPage — balance after an action', () => {
     expect(screen.queryByText('₱5,000.00')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Issue receipt' })).toBeDisabled();
 
-    await ui.click(screen.getByRole('button', { name: 'Refresh totals' }));
+    await ui.click(screen.getAllByRole('button', { name: 'Refresh totals' })[0]!);
     expect((await screen.findAllByText('₱3,000.00')).length).toBeGreaterThan(1);
     expect(screen.queryByText('Amount due is out of date')).not.toBeInTheDocument();
   });
@@ -120,7 +120,7 @@ describe('BillingPage — balance after an action', () => {
     expect(screen.getAllByText('₱2,000.00').length).toBeGreaterThan(1);
     expect(screen.queryByText('Amount due')).not.toBeInTheDocument();
     expect(within(takePayment()).getByRole('status')).toHaveTextContent('It counts now.');
-    expect(screen.getByText(/no charges have been posted/)).toBeInTheDocument();
+    expect(screen.getByText(/Nothing is charged yet/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Issue receipt' })).toBeDisabled();
   });
 
@@ -158,7 +158,7 @@ describe('BillingPage — balance after an action', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Issue receipt' })).toBeEnabled());
     await ui.click(screen.getByRole('button', { name: 'Issue receipt' }));
     const before = drafts.length;
-    await ui.click(await screen.findByRole('button', { name: /another receipt/i }));
+    await ui.click(await screen.findByRole('button', { name: 'Back to the bill' }));
     await waitFor(() => expect(drafts.length).toBeGreaterThan(before));
     for (const draft of drafts.slice(before)) expect(draft.deductions ?? []).toEqual([]);
   });
@@ -202,7 +202,7 @@ describe('BillingPage — balance after an action', () => {
 
   it('offers the kind as one radio group, reachable by arrow keys, and turns the submit button into a refund', async () => {
     const { ui } = await open(() => reply(200, charged));
-    const group = within(takePayment()).getByRole('group', { name: 'Kind' });
+    const group = within(takePayment()).getByRole('group', { name: 'Payment for' });
     const radios = within(group).getAllByRole('radio');
     expect(radios.map((r) => (r as HTMLInputElement).value)).toEqual(['DOWNPAYMENT', 'BALANCE', 'FULL', 'REFUND']);
     expect(radios[0]).toBeChecked();
@@ -227,11 +227,11 @@ describe('BillingPage — balance after an action', () => {
     await ui.type(within(takePayment()).getByLabelText('Amount'), '1000');
     await ui.click(screen.getByRole('button', { name: 'Record refund' }));
 
-    expect((await screen.findByText('Plus refunds given, awaiting verification')).parentElement).toHaveTextContent('₱1,000.00');
+    expect((await screen.findByText('Plus refunds given, waiting for a manager to verify')).parentElement).toHaveTextContent('₱1,000.00');
     expect(screen.getByText('Plus refunds given').parentElement).toHaveTextContent('₱300.00');
     expect(within(takePayment()).getByRole('status')).toHaveTextContent("come off the guest's balance now");
     await ui.click(screen.getByRole('button', { name: 'Payment history' }));
-    expect((await screen.findAllByText('Already counted — awaiting verification')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('Yes, waiting for a manager')).length).toBeGreaterThan(0);
   });
 });
 
@@ -292,7 +292,7 @@ describe('Receipt guest and stay details (decision 63)', () => {
 
   it('shows the booked stay, sends only what was typed, and recounts nights when a date changes', async () => {
     const { ui } = await open(() => reply(200, withStay));
-    await ui.click(screen.getByRole('button', { name: 'Stay dates' }));
+    await ui.click(screen.getByRole('button', { name: 'Dates on receipt' }));
     expect(screen.getByLabelText('Check-in date')).toHaveValue('2026-12-30');
     expect(screen.getByLabelText('No. of nights of stay')).toHaveValue(3);
 
@@ -352,7 +352,7 @@ describe("Saving the guest's contact details (decision 70)", () => {
     await ui.tab();
     await waitFor(() => expect(contactSaves).toEqual([{ contactNo: '' }]));
     const before = drafts.length;
-    await ui.click(screen.getByRole('button', { name: 'Update preview' }));
+    await ui.click(screen.getAllByRole('button', { name: 'Refresh totals' })[0]!);
     await waitFor(() => expect(drafts.length).toBeGreaterThan(before));
     expect(contactNo()).toHaveValue('');
   });

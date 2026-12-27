@@ -18,6 +18,7 @@ import {
   submitPaymentSchema,
   switchRatePlanSchema,
   voidReceiptSchema,
+  reissueReceiptSchema,
 } from './schema.js';
 import { listRatePlanOptionsForNewBooking } from '../rateplans/service.js';
 import { changeExclusiveGuests } from './exclusiveChanges.js';
@@ -43,6 +44,7 @@ import {
   switchBookingRatePlan,
   useRatePlanPrice,
   voidReceipt,
+  reissueReceipt,
 } from './service.js';
 
 export const billingRouter = Router();
@@ -357,6 +359,16 @@ billingRouter.post(
     const body = voidReceiptSchema.parse(req.body);
     const receipt = await voidReceipt(req.params.id as string, body, { id: req.authUser!.id });
     res.status(200).json({ receipt });
+  }),
+);
+
+billingRouter.post(
+  '/receipts/:id/reissue',
+  requirePermission('folio:void'),
+  requirePermission('receipt:issue'),
+  asyncHandler(async (req, res) => {
+    const body = reissueReceiptSchema.parse(req.body);
+    res.status(201).json({ receipt: await reissueReceipt(req.params.id as string, body, { id: req.authUser!.id }) });
   }),
 );
 

@@ -23,7 +23,7 @@ export function PaymentKindPicker({ value, onChange }: { value: PaymentKindKey; 
   );
   return (
     <fieldset className="flex flex-col gap-2 text-sm">
-      <legend className="mb-1 font-medium text-ink">Kind</legend>
+      <legend className="mb-1 font-medium text-ink">Payment for</legend>
       <div className="flex flex-wrap gap-1.5">{PAYMENT_KIND_KEYS.filter((kind) => !isRefund(kind)).map(option)}</div>
       <div className="flex items-center gap-3 border-t border-gray-300 pt-2">
         {PAYMENT_KIND_KEYS.filter(isRefund).map(option)}

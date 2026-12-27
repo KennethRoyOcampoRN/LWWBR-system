@@ -149,7 +149,7 @@ export async function loadRoomFolios(where: Prisma.BookingUnitWhereInput): Promi
 }
 
 function doubleChargeMessage(room: RoomFolio): string {
-  return `${room.unit.code} is charged more than once for the same nights. Delete the extra charge under Current charges first.`;
+  return `${room.unit.code} is charged more than once for the same nights. Delete the extra charge under Next receipt first.`;
 }
 
 export function requireSingleCharge(room: RoomFolio) {
@@ -398,7 +398,7 @@ function nightsToCharge(room: RoomFolio, typedCheckOut?: string): string[] {
     throw new ApiError(
       422,
       'ROOM_CHECKOUT_DATE_REQUIRED',
-      'This room has no checkout date on file (a walk-up booking never collects one) — supply one to price this charge.',
+      'This room has no checkout date. Enter one to charge it.',
     );
   }
   const dates = nightsOfStay(room.start, end);
@@ -411,7 +411,7 @@ function nightsToCharge(room: RoomFolio, typedCheckOut?: string): string[] {
 export async function chargeRoomNights(bookingId: string, bookingUnitId: string, fallbackPlanId: string, typedCheckOut: string | undefined, actor: BillingActor) {
   const room = { ...(await requireRoomFolio(bookingId, bookingUnitId)), fallbackPlanId };
   if (room.dayTour) {
-    throw new ApiError(409, 'ALREADY_CHARGED', `${room.unit.code} is already charged as a day tour. Revert that charge first.`);
+    throw new ApiError(409, 'ALREADY_CHARGED', `${room.unit.code} is already charged as a day tour. Remove that charge first.`);
   }
   const dates = nightsToCharge(room, typedCheckOut);
   if (dates.length === 0) {
@@ -592,7 +592,7 @@ export async function revertRoomCharges(bookingId: string, bookingUnitId: string
   const room = await requireRoomFolio(bookingId, bookingUnitId, true);
   const charges = [...room.charges, ...(room.dayTour ? [room.dayTour] : [])].filter((c) => !c.isReceipted);
   if (charges.length === 0) {
-    throw new ApiError(409, 'ALREADY_RECEIPTED', `${room.unit.code} has no charge that can be reverted. A receipted charge needs its receipt voided first.`);
+    throw new ApiError(409, 'ALREADY_RECEIPTED', `${room.unit.code} has no charge that can be removed. If it is on a receipt, void that receipt first.`);
   }
   await inRoomTransaction(async (tx) => {
     await unchargeNights(tx, room, openNights(room));
@@ -612,7 +612,7 @@ export async function revertAllRoomCharges(bookingId: string) {
   if (rooms.length === 0) throw new ApiError(409, 'NOTHING_CHARGED', 'No room is charged on this booking.');
   const receipted = rooms.filter((r) => r.dayTour?.isReceipted || r.charges.some((c) => c.isReceipted));
   if (receipted.length > 0) {
-    throw new ApiError(409, 'ALREADY_RECEIPTED', `${receipted.map((r) => r.unit.code).join(', ')} ${receipted.length === 1 ? 'is' : 'are'} on an issued receipt. Void that receipt first. Nothing was taken off.`);
+    throw new ApiError(409, 'ALREADY_RECEIPTED', `${receipted.map((r) => r.unit.code).join(', ')} ${receipted.length === 1 ? 'is' : 'are'} on an issued receipt. Void that receipt first. Nothing was removed.`);
   }
   await inRoomTransaction(async (tx) => {
     const deletedAt = new Date();
@@ -684,7 +684,7 @@ export async function releaseOvernightCharge(
     throw new ApiError(
       422,
       'RATE_PLAN_RATE_MISSING',
-      `${warning ?? 'The guest count is now within capacity.'} There is no plan price to go back to — keep the manual price or delete this line.`,
+      `${warning ?? 'The guest count is now within capacity.'} There is no plan price to go back to — keep the typed price or delete this line.`,
     );
   }
   await inRoomTransaction((tx) => syncRoomCharges(tx, room, desired, actor));
@@ -759,11 +759,11 @@ export function planSwitchForRoom(room: RoomFolio, newPlan: { id: string; name: 
     const n = band.nights[0]!;
     if (band.isManual) {
       notice(
-        `Manual price of ${peso(n.unitPrice)} kept${subset(band.nights)}${n.planUnitPrice === null ? '' : ` — ${n.ratePlanName} would charge ${peso(n.planUnitPrice)}`}. Press "Use plan price" on that charge to change it.`,
+        `Typed price of ${peso(n.unitPrice)} kept${subset(band.nights)}${n.planUnitPrice === null ? '' : ` — ${n.ratePlanName} would charge ${peso(n.planUnitPrice)}`}. Press "Use the plan's price" on that charge to change it.`,
       );
     }
     if (band.isExtraManual && band.extra) {
-      notice(`Manual extra-person price of ${peso(band.extra.unitPrice)} kept${subset(band.nights)}. Press "Use plan price" on that charge to change it.`);
+      notice(`Typed extra-person price of ${peso(band.extra.unitPrice)} kept${subset(band.nights)}. Press "Use the plan's price" on that charge to change it.`);
     }
   }
   const kept = desired.filter((n) => n.isPicked && n.ratePlanId !== newPlan.id && !n.isManual);
@@ -830,7 +830,7 @@ export interface CheckoutChangeProposal {
 export async function changeCheckoutDate(bookingId: string, bookingUnitId: string, checkOut: string, confirm: boolean, actor: BillingActor) {
   const room = await requireRoomFolio(bookingId, bookingUnitId);
   if (room.dayTour) {
-    throw new ApiError(422, 'VALIDATION_ERROR', `${room.unit.code} is charged as a day tour. Revert that charge before giving it a checkout date.`);
+    throw new ApiError(422, 'VALIDATION_ERROR', `${room.unit.code} is charged as a day tour. Remove that charge before giving it a checkout date.`);
   }
   const stay = nightsOfStay(room.start, checkOut);
   if (stay.length === 0) {
@@ -969,7 +969,7 @@ export async function planRoomMove(params: {
       throw new ApiError(
         409,
         'ROOM_MOVE_RECEIPTED',
-        `${room.unit.code} is already receipted for ${billedFor}, so its charge can't be corrected here. Void that receipt and then move the guest, or move the guest now and correct the bill yourself with ${remedy}.`,
+        `${room.unit.code} is already on a receipt for ${billedFor}, so its charge can't be corrected here. Void that receipt and then move the guest, or move the guest now and correct the bill yourself with ${remedy}.`,
       );
     }
     return {
@@ -978,7 +978,7 @@ export async function planRoomMove(params: {
       // the next plan switch, on top of nights already receipted.
       occupiedTo: null,
       proposal: null,
-      notices: [{ unitCode: toUnit.code, message: `Not charged — ${room.unit.code} is still receipted for ${billedFor}. When you charge ${toUnit.code}, also add ${remedy} in ${room.unit.code}.` }],
+      notices: [{ unitCode: toUnit.code, message: `Not charged — ${room.unit.code} is still on a receipt for ${billedFor}. When you charge ${toUnit.code}, also add ${remedy} in ${room.unit.code}.` }],
       applyCharges: async () => {},
     };
   }

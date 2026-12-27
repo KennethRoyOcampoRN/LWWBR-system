@@ -9,7 +9,7 @@ import {
 import { getStorageAdapter } from '../../adapters/storage/index.js';
 import { ApiError } from '../../lib/apiError.js';
 import { roundMoney, sumMoney } from '../../lib/money.js';
-import { addDays, manilaDateKey, nightsOfStay, resolveManilaDate } from '../../lib/manilaDate.js';
+import { addDays, formatNight, manilaDateKey, nightsOfStay, resolveManilaDate } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
 import { contactFromReceipt, contactToReceipt, knownGuestContact, withTypedContact } from '../bookings/guestContact.js';
 import { billingNumberScope, formatBillingNumber } from '../../lib/receiptNo.js';
@@ -53,6 +53,7 @@ import {
 import type {
   ChangePaymentStatusInput,
   IssueReceiptInput,
+  ReissueReceiptInput,
   ListPaymentsQuery,
   OverrideFolioChargeInput,
   PostFolioChargeInput,
@@ -296,7 +297,7 @@ async function chargeDayTour(
     where: { source: 'ROOM', sourceId: bookingUnitId, status: 'POSTED', deletedAt: null },
   });
   if (existing) {
-    throw new ApiError(409, 'ALREADY_CHARGED', `${room.unit.code} is already charged. Revert that charge first.`);
+    throw new ApiError(409, 'ALREADY_CHARGED', `${room.unit.code} is already charged. Remove that charge first.`);
   }
   const priced = await priceDayTour(room.unit, room.pax, ratePlanId);
   const charge = await prisma.$transaction((tx) =>
@@ -350,7 +351,7 @@ export async function switchBookingRatePlan(
   if (isExclusivePlan(newPlan)) return wasExclusive ? switchExclusivePlan(bookingId, newPlan, allNights, actor) : switchToExclusive(bookingId, newPlan, exclusive, actor);
   if (wasExclusive) {
     const charge = await prisma.folioCharge.findFirst({ where: { bookingId, source: 'EXCLUSIVE', status: 'POSTED', deletedAt: null } });
-    if (charge) throw new ApiError(409, 'EXCLUSIVE_CHARGES_POSTED', 'Take the exclusive charges off first, then switch to a room rate.');
+    if (charge) throw new ApiError(409, 'EXCLUSIVE_CHARGES_POSTED', 'Remove the exclusive charges first, then switch to a room rate.');
   }
 
   const rooms = await loadRoomFolios({ bookingId, releasedAt: null });
@@ -360,7 +361,7 @@ export async function switchBookingRatePlan(
     throw new ApiError(
       409,
       'ALREADY_RECEIPTED',
-      `${receipted.unit.code} is already receipted while still in-house — switch refused. Check that room out (or void its receipt) before switching the booking's plan.`,
+      `${receipted.unit.code} is already on a receipt, so the plan was not changed. Void that receipt first, or check the room out.`,
     );
   }
 
@@ -442,14 +443,14 @@ function planDayTourSwitch(room: RoomFolio, newPlan: { name: string }, priced: P
   if (posted?.isManual) {
     notices.push({
       unitCode,
-      message: `Manual price of ${peso(posted.unitPrice)} kept — ${newPlan.name} would charge ${peso(priced.room.unitPrice)}. Press "Use plan price" on that charge to change it.`,
+      message: `Typed price of ${peso(posted.unitPrice)} kept — ${newPlan.name} would charge ${peso(priced.room.unitPrice)}. Press "Use the plan's price" on that charge to change it.`,
     });
   }
   let { extraPerson: extra, warning } = priced;
   if (posted?.extra?.isManual) {
     extra = posted.extra;
     warning = null;
-    notices.push({ unitCode, message: `Manual extra-person price of ${peso(posted.extra.unitPrice)} kept. Press "Use plan price" on that charge to change it.` });
+    notices.push({ unitCode, message: `Typed extra-person price of ${peso(posted.extra.unitPrice)} kept. Press "Use the plan's price" on that charge to change it.` });
   }
   if (posted?.extra && !extra) {
     notices.push({ unitCode, message: `Extra-person charge of ${peso(posted.extra.amount)} removed. ${warning ?? 'The guest count is within capacity.'}` });
@@ -566,7 +567,7 @@ export async function overrideFolioCharge(id: string, input: OverrideFolioCharge
     throw new ApiError(404, 'NOT_FOUND', 'Folio charge not found');
   }
   if (existing.status === 'VOIDED') {
-    throw new ApiError(409, 'ALREADY_VOIDED', 'A voided charge cannot be overridden.');
+    throw new ApiError(409, 'ALREADY_VOIDED', "This charge was voided, so its price can't change.");
   }
   if (existing.source === 'EXCLUSIVE') {
     await overrideExclusiveCharge(existing, input.newUnitPrice, input.reason, actor);
@@ -611,7 +612,7 @@ export async function useRatePlanPrice(id: string, actor: BillingActor) {
     throw new ApiError(404, 'NOT_FOUND', 'Folio charge not found');
   }
   if (existing.status === 'VOIDED') {
-    throw new ApiError(409, 'ALREADY_VOIDED', 'A voided charge cannot be re-priced.');
+    throw new ApiError(409, 'ALREADY_VOIDED', "This charge was voided, so its price can't change.");
   }
   const isExclusive = existing.source === 'EXCLUSIVE';
   if (!isExclusive && (existing.source !== 'ROOM' || !existing.ratePlanId || !existing.sourceId)) {
@@ -636,7 +637,7 @@ export async function useRatePlanPrice(id: string, actor: BillingActor) {
     throw new ApiError(
       422,
       'RATE_PLAN_RATE_MISSING',
-      `${priced.warning ?? 'The guest count is now within capacity.'} There is no plan price to go back to — keep the manual price or delete this line.`,
+      `${priced.warning ?? 'The guest count is now within capacity.'} There is no plan price to go back to — keep the typed price or delete this line.`,
     );
   }
 
@@ -783,7 +784,8 @@ export async function changePaymentStatus(id: string, input: ChangePaymentStatus
 // a mistaken receipt is corrected, so it gives back everything the receipt
 // took: its payments here, its charges by the same filter on ReceiptLine
 // (decision 66). Checked when read, so voiding has nothing to clean up.
-const STANDING_SETTLEMENT = { deletedAt: null, receipt: { status: { not: 'VOIDED' } } } satisfies Prisma.FolioSettlementWhereInput;
+const standing = (except?: string) => ({ status: { not: 'VOIDED' }, ...(except && { id: { not: except } }) }) satisfies Prisma.ReceiptWhereInput;
+const STANDING_SETTLEMENT = { deletedAt: null, receipt: standing() } satisfies Prisma.FolioSettlementWhereInput;
 
 async function requireNotOnReceipt(paymentId: string, action: string) {
   const settlements = await prisma.folioSettlement.findMany({
@@ -873,7 +875,9 @@ interface ComputedReceiptTotals {
 // receipt makes its charges available again automatically, since they
 // then no longer match any non-voided ReceiptLine — no special-case
 // code needed for that reversal.
-async function gatherReceiptLines(bookingIds: string[]): Promise<ComputedReceiptLine[]> {
+//
+// `except` is a receipt about to be replaced: read as if already voided.
+async function gatherReceiptLines(bookingIds: string[], except?: string): Promise<ComputedReceiptLine[]> {
   const charges = await prisma.folioCharge.findMany({
     where: { bookingId: { in: bookingIds }, status: 'POSTED', deletedAt: null },
     orderBy: { postedAt: 'asc' },
@@ -885,7 +889,7 @@ async function gatherReceiptLines(bookingIds: string[]): Promise<ComputedReceipt
       await prisma.receiptLine.findMany({
         where: {
           sourceChargeId: { in: charges.map((c) => c.id) },
-          receipt: { status: { not: 'VOIDED' } },
+          receipt: standing(except),
         },
         select: { sourceChargeId: true },
       })
@@ -966,10 +970,10 @@ interface AvailablePayment {
 // older payment is drawn down before a newer one. Money already refunded
 // is taken off the newest payments first: a receipt can't be paid with
 // money the guest has been given back.
-async function listAvailableEffectivePayments(bookingIds: string[]): Promise<AvailablePayment[]> {
+async function listAvailableEffectivePayments(bookingIds: string[], except?: string): Promise<AvailablePayment[]> {
   const payments = await prisma.payment.findMany({
     where: { bookingId: { in: bookingIds }, deletedAt: null, status: { not: 'REJECTED' } },
-    include: { settlements: { where: STANDING_SETTLEMENT, select: { amount: true } } },
+    include: { settlements: { where: { deletedAt: null, receipt: standing(except) }, select: { amount: true } } },
     orderBy: { submittedAt: 'asc' },
   });
   const effective = payments.filter((p) => isPaymentEffective(p));
@@ -1025,6 +1029,7 @@ async function deriveReceiptDeductions(
   bookingIds: string[],
   lines: ComputedReceiptLine[],
   input: ReceiptDraftInput,
+  except?: string,
 ): Promise<{ deductions: ComputedReceiptDeduction[]; draws: DownpaymentDraw[]; available: AvailablePayment[] }> {
   const clientDeductions: ComputedReceiptDeduction[] = input.deductions.map((deduction) => ({
     type: deduction.type,
@@ -1046,7 +1051,7 @@ async function deriveReceiptDeductions(
   // deduction/FolioSettlement rows they produce) are gated on the
   // flag — a cashier declining it changes what gets applied, never
   // what gets shown.
-  const available = await listAvailableEffectivePayments(bookingIds);
+  const available = await listAvailableEffectivePayments(bookingIds, except);
   const draws = input.applyAvailableCredit ? deriveDownpaymentDraws(available, interimDue) : [];
   const downpaymentDeductions: ComputedReceiptDeduction[] = draws.map((draw) => ({
     type: 'DOWNPAYMENT',
@@ -1073,8 +1078,8 @@ function findIssueBlocker(lines: ComputedReceiptLine[], deductions: ComputedRece
       code: 'NO_CHARGES',
       message:
         chargesTotal > 0
-          ? "A receipt can't be issued yet: every posted charge is already on one."
-          : "A receipt can't be issued yet: no charges have been posted.",
+          ? "Every charge is already on a receipt."
+          : "Nothing is charged yet, so there is nothing to put on a receipt.",
     };
   }
   const grandTotal = sumMoney(lines.map((line) => line.amount));
@@ -1082,7 +1087,7 @@ function findIssueBlocker(lines: ComputedReceiptLine[], deductions: ComputedRece
   if (typed > grandTotal) {
     return {
       code: 'DEDUCTIONS_EXCEED_GRAND_TOTAL',
-      message: `A receipt can't be issued yet: discounts of ${peso(typed)} are ${peso(roundMoney(typed - grandTotal))} more than the ${peso(grandTotal)} of charges on it. Post the missing charges or lower the discount.`,
+      message: `A receipt can't be issued yet: discounts of ${peso(typed)} are ${peso(roundMoney(typed - grandTotal))} more than the ${peso(grandTotal)} of charges on it. Add the missing charges or lower the discount.`,
     };
   }
   return null;
@@ -1125,12 +1130,12 @@ interface FolioBalanceBreakdown {
 // VERIFIED split, plus every refund not rejected (decision 61). Used both for the printed receipt's own
 // outstandingBalance snapshot and for checkOutUnits's pre-mutation
 // balance warning (bookings/service.ts).
-async function computeFolioBalance(bookingIds: string[]): Promise<FolioBalanceBreakdown> {
+async function computeFolioBalance(bookingIds: string[], except?: string): Promise<FolioBalanceBreakdown> {
   const [charges, payments, discounts] = await Promise.all([
     prisma.folioCharge.findMany({ where: { bookingId: { in: bookingIds }, status: 'POSTED', deletedAt: null } }),
     prisma.payment.findMany({ where: { bookingId: { in: bookingIds }, deletedAt: null, status: { not: 'REJECTED' } } }),
     prisma.receiptDeduction.findMany({
-      where: { type: { not: 'DOWNPAYMENT' }, receipt: { bookingId: { in: bookingIds }, status: { not: 'VOIDED' } } },
+      where: { type: { not: 'DOWNPAYMENT' }, receipt: { bookingId: { in: bookingIds }, ...standing(except) } },
     }),
   ]);
   const discountsGiven = sumMoney(discounts.map((d) => Number(d.amount)));
@@ -1503,13 +1508,13 @@ async function isDuplicateBillingNumber(scope: string, externalBookingRef: strin
 // with confirmDuplicateBillingNumber: true (set only after the cashier
 // confirms a warning dialog) — a same-booking match (an ordinary
 // reissue, or another room under the same group) never triggers this.
-export async function issueReceipt(bookingId: string, input: IssueReceiptInput, actor: BillingActor) {
+export async function issueReceipt(bookingId: string, input: IssueReceiptInput, actor: BillingActor, replaces?: { id: string }) {
   const booking = await requireBooking(bookingId);
   const resortIdentity = await getResortIdentityForSnapshot();
   const bookingIds = await gatherBookingIdsForBilling(booking);
-  const lines = await gatherReceiptLines(bookingIds);
-  const { deductions, draws } = await deriveReceiptDeductions(bookingIds, lines, input);
-  const { chargesTotal, outstandingBalance: balanceBefore } = await computeFolioBalance(bookingIds);
+  const lines = await gatherReceiptLines(bookingIds, replaces?.id);
+  const { deductions, draws } = await deriveReceiptDeductions(bookingIds, lines, input, replaces?.id);
+  const { chargesTotal, outstandingBalance: balanceBefore } = await computeFolioBalance(bookingIds, replaces?.id);
   const blocker = findIssueBlocker(lines, deductions, chargesTotal);
   if (blocker) throw new ApiError(422, blocker.code, blocker.message);
   const stay = await deriveStay(booking, bookingIds);
@@ -1554,6 +1559,20 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
           update: { seq: { increment: 1 } },
           create: { scope, seq: 1 },
         });
+        if (replaces) {
+          // Together with the new one, so the guest is never left with
+          // neither. Only one of two people reissuing at once gets here.
+          // `update`, not `updateMany`: only that one reaches the audit log.
+          try {
+            await tx.receipt.update({
+              where: { id: replaces.id, status: { not: 'VOIDED' } },
+              data: { status: 'VOIDED', voidedById: actor.id, voidedAt: new Date(), voidReason: `Reissued as ${formatBillingNumber(scope, seq)} to show what the guest has paid` },
+            });
+          } catch (err) {
+            if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') throw new ApiError(409, 'ALREADY_VOIDED', 'This receipt is already voided.');
+            throw err;
+          }
+        }
         const created = await tx.receipt.create({
           data: {
             bookingId,
@@ -1657,7 +1676,107 @@ export async function listReceiptsForBooking(bookingId: string) {
     include: { receipt: { include: RECEIPT_INCLUDE } },
     orderBy: { receipt: { issuedAt: 'desc' } },
   });
-  return Promise.all(coverage.map((c) => receiptToJson(c.receipt)));
+  const outOfDate = await findOutOfDateReceipts(bookingId);
+  return Promise.all(coverage.map(async (c) => ({ ...(await receiptToJson(c.receipt)), outOfDate: outOfDate.get(c.receipt.id) ?? null })));
+}
+
+export interface ReceiptOutOfDate {
+  // Paid, but on no receipt although this one still shows money owing.
+  notShown: number;
+  // Shown as paid here, but since given back to the guest.
+  refunded: number;
+}
+
+// Which standing receipts no longer say what the guest has paid (decision
+// 90). New charges don't count: they go on the next receipt, and so does the
+// money that pays for them.
+async function findOutOfDateReceipts(bookingId: string): Promise<Map<string, ReceiptOutOfDate>> {
+  const bookingIds = await gatherBookingIdsForBilling(await requireBooking(bookingId));
+  const [receipts, available, payments, unreceipted] = await Promise.all([
+    prisma.receipt.findMany({ where: { bookingId: { in: bookingIds }, ...standing() }, include: { deductions: true }, orderBy: { issuedAt: 'asc' } }),
+    listAvailableEffectivePayments(bookingIds),
+    prisma.payment.findMany({ where: { bookingId: { in: bookingIds }, deletedAt: null, status: { not: 'REJECTED' } } }),
+    gatherReceiptLines(bookingIds),
+  ]);
+  const shown = (r: (typeof receipts)[number]) => sumMoney(r.deductions.filter((d) => d.type === 'DOWNPAYMENT').map((d) => Number(d.amount)));
+  const effective = payments.filter((p) => isPaymentEffective(p));
+  const kept = roundMoney(sumMoney(effective.filter((p) => !isRefund(p)).map((p) => Number(p.amount))) - sumMoney(effective.filter(isRefund).map((p) => Number(p.amount))));
+  const found = new Map<string, ReceiptOutOfDate>();
+
+  // Oldest first, the order a receipt draws payments in.
+  let spare = roundMoney(sumMoney(available.map((p) => p.remaining)) - sumMoney(unreceipted.map((l) => l.amount)));
+  for (const r of receipts) {
+    const notShown = roundMoney(Math.min(Number(r.totalAmountDue), spare));
+    if (notShown <= 0) continue;
+    found.set(r.id, { notShown, refunded: 0 });
+    spare = roundMoney(spare - notShown);
+  }
+  // Newest first: refunds are taken off the latest payments.
+  let over = roundMoney(sumMoney(receipts.map(shown)) - kept);
+  for (const r of [...receipts].reverse()) {
+    const refunded = roundMoney(Math.min(shown(r), over));
+    if (refunded <= 0) continue;
+    found.set(r.id, { notShown: found.get(r.id)?.notShown ?? 0, refunded });
+    over = roundMoney(over - refunded);
+  }
+  return found;
+}
+
+// Voids a receipt that no longer says what the guest has paid and issues its
+// replacement, both or neither (decision 90). Asks first, with the numbers,
+// because the guest is holding the old copy.
+export async function reissueReceipt(id: string, input: ReissueReceiptInput, actor: BillingActor) {
+  const old = await prisma.receipt.findFirst({ where: { id }, include: RECEIPT_INCLUDE });
+  if (!old) throw new ApiError(404, 'NOT_FOUND', 'Receipt not found');
+  if (old.status === 'VOIDED') throw new ApiError(409, 'ALREADY_VOIDED', 'This receipt is already voided.');
+  if (!(await findOutOfDateReceipts(old.bookingId)).has(id)) {
+    throw new ApiError(409, 'RECEIPT_UP_TO_DATE', 'This receipt already shows everything the guest has paid, so there is nothing to reissue.');
+  }
+  const booking = await requireBooking(old.bookingId);
+  const bookingIds = await gatherBookingIdsForBilling(booking);
+  const lines = await gatherReceiptLines(bookingIds, id);
+  const carried = new Set(lines.map((l) => l.sourceChargeId));
+  const lost = old.lines.filter((l) => l.sourceChargeId && !carried.has(l.sourceChargeId));
+  if (lost.length > 0) {
+    throw new ApiError(
+      409,
+      'REISSUE_WOULD_DROP_CHARGES',
+      `Nothing was changed. ${lost.map((l) => l.description).join(', ')} would be missing from the new receipt, because that room has already checked out. Reissue it from that room's own bill.`,
+    );
+  }
+  // Its discounts were typed for these charges, so they come along. Left
+  // behind, the guest would be billed more by the replacement.
+  const discounts = old.deductions.filter((d) => d.type !== 'DOWNPAYMENT').map((d) => ({ type: d.type, label: d.label, amount: Number(d.amount) }));
+  const draft: IssueReceiptInput = { ...input, deductions: [...discounts, ...input.deductions], applyAvailableCredit: true };
+  if (input.confirm) return issueReceipt(old.bookingId, draft, actor, { id });
+
+  const { deductions } = await deriveReceiptDeductions(bookingIds, lines, draft, id);
+  const { chargesTotal, outstandingBalance } = await computeFolioBalance(bookingIds, id);
+  const blocker = findIssueBlocker(lines, deductions, chargesTotal);
+  if (blocker) throw new ApiError(422, blocker.code, blocker.message);
+  const totals = computeReceiptTotals(lines, deductions);
+  const paid = sumMoney(deductions.filter((d) => d.type === 'DOWNPAYMENT').map((d) => d.amount));
+  const discount = roundMoney(totals.totalDeductions - paid);
+  const onOld = new Set(old.lines.map((l) => l.sourceChargeId));
+  const added = lines.filter((l) => !onOld.has(l.sourceChargeId));
+  const stay = await deriveStay(booking, bookingIds);
+  const dates = (from: Date | string | null | undefined, to: Date | string | null | undefined) =>
+    [from, to].map((d) => (d ? formatNight(typeof d === 'string' && d.length === 10 ? d : manilaDateKey(new Date(d))) : 'blank')).join(' to ');
+  const oldDates = dates(old.checkInDate, old.checkOutDate);
+  const newDates = dates(input.checkInDate === undefined ? stay.checkInDate : input.checkInDate, input.checkOutDate === undefined ? stay.checkOutDate : input.checkOutDate);
+  throw new ApiError(409, 'RECEIPT_REISSUE', `${old.billingNumberFull} will be voided and replaced.`, {
+    oldNumber: old.billingNumberFull,
+    newNumber: await peekNextBillingNumber(booking.referenceNo),
+    charges: totals.grandTotal,
+    discount,
+    paid,
+    // What the new receipt will print as its running balance.
+    balance: roundMoney(outstandingBalance - discount),
+    notes: [
+      ...(added.length > 0 ? [`It will also include ${added.map((l) => `${l.description} (${peso(l.amount)})`).join(', ')}, not on a receipt yet.`] : []),
+      ...(oldDates !== newDates ? [`The old receipt says ${oldDates}. The new one will say ${newDates}. To print other dates, set them in Dates on receipt first.`] : []),
+    ],
+  });
 }
 
 export async function getReceipt(id: string) {

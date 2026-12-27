@@ -9802,7 +9802,7 @@ If exclusive bookings already exist, it warns that the `capacity` column on
 warning (add `--accept-data-loss` if it stops without asking). Then open each exclusive plan in Units → Rate Plans, enter the guests
 included (100, per the client) and save. Until then nothing can be charged on
 that plan. Extra guests already charged stay as they were: to work them out
-again, use Revert and then Charge the stay in Manage rooms.
+again, use Remove charge and then Charge the stay in Manage rooms.
 
 **Rooms and dates on an exclusive booking (85).** Manage rooms says how many
 guests the rate includes, or warns when a plan has no number yet. A room added
@@ -9850,11 +9850,18 @@ cd apps/api && npx prisma db push
    together, and the screen shows the total at each step. If a step was entered as
    a total (such as ₱10,000 for 11–20), change it to what that step adds.
 
-4. **Fix each listed stay**: Billing → Manage rooms → Revert, then Charge the
+4. **Fix each listed stay**: Billing → Manage rooms → Remove charge, then Charge the
    stay. Check the new total before telling the guest.
-   - `onReceipt` true: Revert leaves those nights alone. Void the receipt first,
-     then revert, charge and issue a new one.
-   - `setByHand` true: the price was agreed with the guest, so Revert keeps it. To
-     use the plan instead, choose Change → Use automatic rate on each night.
+   - `onReceipt` true: Remove charge leaves those nights alone. Void the receipt
+     first, then remove, charge and issue a new one.
+   - `setByHand` true: the price was agreed with the guest, so Remove charge keeps it.
+     To use the plan instead, choose Change → Use the plan's price on each night.
    - `extraGuests` differs between nights: charging again uses today's guest count
      for every night. Compare the result with the list and correct the difference.
+
+**A clearer billing page (87 to 90).** One amount to collect, a strip showing what
+is done and what is next, panel buttons that show what they opened, and plain words
+throughout. A receipt that no longer shows what the guest has paid now offers "Void
+and reissue". The Reports column "Refund / correction" is now "Correction". No
+database change. Deploy the API and web app together. The full list of old and new
+wording is in `docs/cashier-clarity-proposal.md`.

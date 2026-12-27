@@ -163,7 +163,7 @@ export async function switchExclusivePlan(bookingId: string, plan: SwitchTarget,
     return priceNight(ctx, date, { ...(current ?? blankNight(date)), ratePlanId: plan.id, ratePlanName: plan.name, isPicked: true });
   });
   const gap = results.find(isGap);
-  if (gap) throw new ApiError(422, gap.code, `${gap.message} Switch refused.`);
+  if (gap) throw new ApiError(422, gap.code, `${gap.message} The plan was not changed.`);
   const nights = results.filter((r): r is ExclusiveNight => !isGap(r));
   const oldAmount = sumMoney(folio.charges.map((c) => c.amount));
   const typed = nights.filter((n) => n.isManual || hasTypedStep(n));
@@ -185,7 +185,7 @@ export async function switchToExclusive(bookingId: string, plan: SwitchTarget, i
   });
   if (!booking) throw new ApiError(404, 'NOT_FOUND', 'Booking not found');
   const charge = await prisma.folioCharge.findFirst({ where: { bookingId, source: 'ROOM', status: 'POSTED', deletedAt: null } });
-  if (charge) throw new ApiError(409, 'ROOM_CHARGES_POSTED', 'Take the room charges off first, then switch to an exclusive rate.');
+  if (charge) throw new ApiError(409, 'ROOM_CHARGES_POSTED', 'Remove the room charges first, then switch to an exclusive rate.');
   await requireNoSharedNumber(booking.referenceNo, true, bookingId);
 
   const live = booking.units.filter((u) => u.releasedAt === null);

@@ -308,6 +308,10 @@ export const issueReceiptSchema = receiptDraftSchema.extend({
 });
 export type IssueReceiptInput = z.infer<typeof issueReceiptSchema>;
 
+// Without `confirm` the server answers with what the replacement will say.
+export const reissueReceiptSchema = issueReceiptSchema.extend({ confirm: z.boolean().default(false) });
+export type ReissueReceiptInput = z.infer<typeof reissueReceiptSchema>;
+
 // Spec.md §13 decision 27 (2026-11-15): the sole remaining void path —
 // per-charge void is gone, so this is now how any receipted charge
 // gets corrected, not just how a mistaken receipt as a whole is voided.

@@ -5,6 +5,7 @@ import { api } from '../lib/api.js';
 import { Button } from './Button.js';
 import { ExclusivePrompt, exclusiveQuestion, NO_ANSWER, type ExclusiveAnswer, type ExclusiveQuestion } from './ExclusivePrompt.js';
 import { Field, INPUT_CLASSES } from './Field.js';
+import { OpenedForm, PanelButton } from './PanelButton.js';
 import { ChangeCheckoutDate, checkOutText, formatNight, formatPeso, RoomNights, type RoomNight } from './RoomNights.js';
 
 // Manage rooms for a booking that has the whole resort (spec.md §13 decision
@@ -157,15 +158,15 @@ export function ExclusiveRooms({
   const charge = () =>
     run('exclusiveCharges', async () => {
       const res = await api.post<{ notices?: Notice[] }>(`${url}/charges`, {});
-      return { done: 'The stay is charged to the folio.', notices: res.notices };
+      return { done: 'The stay is charged.', notices: res.notices };
     }, 'Could not charge this stay.');
 
   function revert() {
-    if (!window.confirm("Take this stay's exclusive charges off the folio?")) return;
+    if (!window.confirm("Remove this stay's charges that are not on a receipt yet? The booking and its rooms stay. Prices typed by hand stay typed.")) return;
     void run('exclusiveCharges', async () => {
       await api.delete(`${url}/charges`);
-      return { done: 'The exclusive charges are off the folio.' };
-    }, 'Could not take the charges off.');
+      return { done: 'The exclusive charges are removed.' };
+    }, 'Could not remove the charges.');
   }
 
   return (
@@ -179,7 +180,7 @@ export function ExclusiveRooms({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {view.chargedNights > 0 && (
-            <span className="rounded-full bg-success-50 px-2 py-1 text-xs font-medium text-success-600">Charged to folio ({formatPeso(view.chargedAmount)})</span>
+            <span className="rounded-full bg-success-50 px-2 py-1 text-xs font-medium text-success-600">Charged — {formatPeso(view.chargedAmount)}</span>
           )}
           {view.chargedNights < view.totalNights && (
             <>
@@ -192,21 +193,23 @@ export function ExclusiveRooms({
             </>
           )}
           {view.isReceipted ? (
-            <span className="text-xs text-ink-secondary">On an issued receipt. Void that receipt to correct it.</span>
+            <span className="text-xs text-ink-secondary">On a receipt. Void that receipt to change it.</span>
           ) : (
             view.chargedNights > 0 && (
               <Button variant="secondary" disabled={busy} onClick={revert}>
-                Revert
+                Remove charge
               </Button>
             )
           )}
-          <Button variant="secondary" onClick={() => setIsChangingDate(!isChangingDate)}>
+          <PanelButton isOpen={isChangingDate} onClick={() => setIsChangingDate(!isChangingDate)}>
             Change checkout date
-          </Button>
+          </PanelButton>
         </div>
         {resultAt('exclusiveCharges')}
         {isChangingDate && (
-          <ChangeCheckoutDate url={url} currentCheckOut={view.checkOutDate} onClose={() => setIsChangingDate(false)} onChanged={onChanged} />
+          <OpenedForm>
+            <ChangeCheckoutDate url={url} currentCheckOut={view.checkOutDate} onClose={() => setIsChangingDate(false)} onChanged={onChanged} />
+          </OpenedForm>
         )}
         <RoomNights
           url={url}
@@ -259,18 +262,19 @@ export function ExclusiveRooms({
                   {room.code} — {room.name}
                   <span className="block text-xs font-normal text-ink-secondary">Included in the exclusive rate</span>
                 </span>
-                <Button
-                  variant="secondary"
+                <PanelButton
+                  isOpen={movingFrom === room.unitId}
                   onClick={() => {
                     setMovingFrom(movingFrom === room.unitId ? null : room.unitId);
                     setMoveTo('');
                   }}
                 >
                   Move
-                </Button>
+                </PanelButton>
               </div>
               {resultAt(`exclusiveRoom:${room.unitId}`)}
               {movingFrom === room.unitId && (
+                <OpenedForm>
                 <div className="flex flex-wrap items-end gap-2">
                   <Field label="Move to (Ready only)" hint={readyUnits.length === 0 ? 'No rooms are currently Ready.' : undefined}>
                     <select
@@ -292,6 +296,7 @@ export function ExclusiveRooms({
                     Move guest
                   </Button>
                 </div>
+                </OpenedForm>
               )}
             </li>
           ))}

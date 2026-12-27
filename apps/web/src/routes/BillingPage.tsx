@@ -21,6 +21,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { ActionResultMessage, type ActionResult } from '../components/ActionResult.js';
+import { BookingProgress, type ProgressKey } from '../components/BookingProgress.js';
 import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
@@ -31,7 +32,9 @@ import { Field, INPUT_CLASSES } from '../components/Field.js';
 import { ChangeCheckoutDate, checkOutText, formatPeso, roomChargeStatus, RoomNights, type RoomNightsView } from '../components/RoomNights.js';
 import { GuestContactLines, useGuestContact } from '../components/GuestContact.js';
 import { PageHeader } from '../components/PageHeader.js';
+import { OpenedForm, PanelButton } from '../components/PanelButton.js';
 import { PaymentKindPicker, PaymentKindTag } from '../components/PaymentKind.js';
+import { OutOfDateNotice, ReissueConfirm, type ReceiptOutOfDate, type ReissueProposal } from '../components/ReissueReceipt.js';
 import { StatusBadge } from '../components/StatusBadge.js';
 import { CAPTION, NUMERIC_HERO } from '../components/typography.js';
 import { useAuth } from '../context/AuthContext.js';
@@ -163,6 +166,8 @@ interface IssuedReceipt extends PreviewResponse {
   // Nights inside the stay when no room was held.
   nightsNotHeld: string[];
   preparedByName: string;
+  // Only in the booking's list: whether it still says what the guest paid.
+  outOfDate?: ReceiptOutOfDate | null;
 }
 
 interface BookingUnitRow {
@@ -319,12 +324,20 @@ interface ReadyUnit {
 
 // Spec.md §13 decision 25 (2026-11-14): one fewer than decision 23 had
 // — Print Receipt is gone as a toggle (issuing now lives directly in
-// the "Current charges" panel, which *is* the next receipt) and Past
+// the "Next receipt" panel, which *is* the next receipt) and Past
 // Receipts is gone entirely (the right-hand receipts stack is always
 // on screen, never behind a click). Still one key, not five booleans,
 // for the same reason as before: opening one replaces the slot below
 // the button bar rather than stacking.
 type RightPanelKey = 'addCharge' | 'addDiscount' | 'manageRooms' | 'stayDates' | 'paymentHistory';
+
+const PANELS: [RightPanelKey, string][] = [
+  ['addCharge', 'Add charge'],
+  ['addDiscount', 'Add discount'],
+  ['manageRooms', 'Manage rooms'],
+  ['stayDates', 'Dates on receipt'],
+  ['paymentHistory', 'Payment history'],
+];
 
 // Non-ROOM sources only — a ROOM charge is always posted per-room, from
 // the Rooms section's own "Post room charge" action, never from this
@@ -429,13 +442,10 @@ export function BillingPage() {
   const [overrideUnitPrice, setOverrideUnitPrice] = useState('');
   const [overrideReason, setOverrideReason] = useState('');
   const [overriding, setOverriding] = useState(false);
-  // Spec.md §13 decision 17: a draft deduction is edited in place behind
-  // the same confirm-dialog-with-required-reason UX as a charge override,
-  // for UI consistency only — no audit table backs this (see spec entry).
+  // No reason is asked for: nothing is saved until the receipt is issued.
   const [editingDeductionIndex, setEditingDeductionIndex] = useState<number | null>(null);
   const [editDeductionLabel, setEditDeductionLabel] = useState('');
   const [editDeductionAmount, setEditDeductionAmount] = useState('');
-  const [editDeductionReason, setEditDeductionReason] = useState('');
   // Spec.md §13 decision 19: the Payments section — record a payment,
   // list what's already recorded, and distinguish CASH (effective
   // immediately) from everything else (awaits payment:verify).
@@ -454,6 +464,10 @@ export function BillingPage() {
   const [voidingReceiptId, setVoidingReceiptId] = useState<string | null>(null);
   const [receiptVoidReason, setReceiptVoidReason] = useState('');
   const [voidingReceipt, setVoidingReceipt] = useState(false);
+  // What the server says the replacement for an out-of-date receipt will show.
+  const [reissuing, setReissuing] = useState<{ id: string; proposal: ReissueProposal } | null>(null);
+  const [isReissuing, setIsReissuing] = useState(false);
+  const [replacedNumber, setReplacedNumber] = useState<string | null>(null);
   const [resolving, setResolving] = useState(false);
   const [resolveReason, setResolveReason] = useState('');
   const [showReasonFor, setShowReasonFor] = useState<'CANCELLED' | 'NO_SHOW' | null>(null);
@@ -618,6 +632,10 @@ export function BillingPage() {
   // information the cashier still has to go hunting for — clicking it
   // opens Manage rooms and both scrolls to and briefly highlights the
   // specific room's own row.
+  const panelBar = useRef<HTMLDivElement>(null);
+  const paymentAmount = useRef<HTMLInputElement>(null);
+  const nextReceipt = useRef<HTMLDivElement>(null);
+  const receiptRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const roomRefs = useRef<Record<string, HTMLLIElement | null>>({});
   const [highlightedRoomId, setHighlightedRoomId] = useState<string | null>(null);
 
@@ -649,6 +667,8 @@ export function BillingPage() {
   // draftBody()'s closure until the next render, so without this the
   // very next preview call would still send the stale, pre-click value.
   function runPreview(overrides?: Partial<ReturnType<typeof draftBody>>) {
+    // Any payment, charge or refund can put a receipt out of date.
+    refetchReceipts();
     if (!bookingId) return Promise.resolve();
     // Only the newest request may set the figures: an older one answering
     // late would put back totals from before the last action.
@@ -714,12 +734,15 @@ export function BillingPage() {
   // Spec.md §13 decision 20: refetched alongside the folio — voiding a
   // receipt releases its charges back to be re-billed (decision 18's
   // incremental exclusion), so the two always need to refresh together.
+  const latestReceipts = useRef(0);
   function refetchReceipts() {
     if (!bookingId) return;
+    const request = ++latestReceipts.current;
+    const show = (rows: IssuedReceipt[]) => request === latestReceipts.current && setReceipts(rows);
     api
       .get<{ receipts: IssuedReceipt[] }>(`/bookings/${bookingId}/receipts`)
-      .then((res) => setReceipts(res.receipts))
-      .catch(() => setReceipts([]));
+      .then((res) => show(res.receipts))
+      .catch(() => show([]));
   }
 
   function refetchBooking() {
@@ -734,11 +757,10 @@ export function BillingPage() {
     refetchBooking();
     refetchFolio();
     refetchPayments();
-    refetchReceipts();
     void runPreview();
     refetchReadyUnits();
     // Only on mount (keyed on bookingId) — every later recompute/refetch
-    // is an explicit action (posting a charge, Update preview), not an
+    // is an explicit action (adding a charge, Refresh totals), not an
     // auto-refetch on every keystroke.
   }, [bookingId]);
 
@@ -894,10 +916,33 @@ export function BillingPage() {
     setHighlightedRoomId(bookingUnitId);
   }
 
+  // On a small screen the panel opens below the fold, which looked like
+  // nothing had happened (decision 88). Not when jumping to one room: that
+  // scrolls to the room itself.
+  useEffect(() => {
+    if (rightPanel && !highlightedRoomId) panelBar.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    // Only when a panel opens, not when a room's highlight fades.
+  }, [rightPanel]);
+
+  function goTo(part: ProgressKey, state: string) {
+    if (part === 'room') {
+      if (firstUnchargedRoom) return goToUnchargedRoom(firstUnchargedRoom.id);
+      if (rightPanel === 'manageRooms') return panelBar.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      return setRightPanel('manageRooms');
+    }
+    if (part === 'payment' && state === 'waiting') return setRightPanel('paymentHistory');
+    if (part === 'payment') {
+      paymentAmount.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      return paymentAmount.current?.focus({ preventScroll: true });
+    }
+    const old = receipts.find((r) => r.outOfDate);
+    (old ? receiptRefs.current[old.id] : nextReceipt.current)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }
+
   useEffect(() => {
     if (!highlightedRoomId || rightPanel !== 'manageRooms') return;
     const node = roomRefs.current[highlightedRoomId];
-    node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    node?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     const timer = setTimeout(() => setHighlightedRoomId(null), 2500);
     return () => clearTimeout(timer);
   }, [highlightedRoomId, rightPanel]);
@@ -1009,11 +1054,11 @@ export function BillingPage() {
         qty: 1,
         unitPrice: charge.subtotal,
       });
-      say('restaurant', `Order ${charge.referenceNo} added to the folio: ${formatPeso(charge.subtotal)}.`);
+      say('restaurant', `Order ${charge.referenceNo} added to the bill: ${formatPeso(charge.subtotal)}.`);
       refetchFolio();
       void runPreview();
     } catch (err) {
-      refuse('restaurant', err, 'Could not add this order to the folio.');
+      refuse('restaurant', err, 'Could not add this order to the bill.');
     }
   }
 
@@ -1043,7 +1088,7 @@ export function BillingPage() {
         confirmRatePlanMismatch: confirmed,
       });
       setPendingRatePlanMismatch(null);
-      say(atRoom(bookingUnitId), `${roomOf(bookingUnitId)?.unit.code} is charged to the folio.`);
+      say(atRoom(bookingUnitId), `${roomOf(bookingUnitId)?.unit.code} is charged.`);
       refetchFolio();
       void runPreview();
     } catch (err) {
@@ -1058,31 +1103,39 @@ export function BillingPage() {
   // Reverts every unreceipted charge of the room together: a stay on two
   // rates is two charges, and taking one off would half-bill it.
   async function revertRoomCharge(bookingUnitId: string) {
-    if (!window.confirm("Remove this room's charges from the folio?")) return;
+    // A typed night keeps its price; a typed day-tour price goes with its charge.
+    const typedNight = nightsOf(bookingUnitId)?.nights.some((n) => n.isManual && n.status === 'charged');
+    const typedDayTour = nightsOf(bookingUnitId)?.isDayTour && folioCharges.some((c) => c.sourceId === bookingUnitId && !c.hasBeenReceipted && c.status !== 'VOIDED' && isManuallyPriced(c));
+    const price = typedNight
+      ? ' A price typed by hand stays typed: charging the room again uses it.'
+      : typedDayTour
+        ? ' The price typed by hand is lost: charging the room again uses the rate plan.'
+        : '';
+    if (!window.confirm(`Remove ${roomOf(bookingUnitId)?.unit.code}'s charges that are not on a receipt yet? The room stays on this booking.${price}`)) return;
     setResult(null);
     try {
       await api.delete(`/bookings/${bookingId}/units/${bookingUnitId}/room-charges`);
-      say(atRoom(bookingUnitId), `${roomOf(bookingUnitId)?.unit.code}'s charges are off the folio.`);
+      say(atRoom(bookingUnitId), `${roomOf(bookingUnitId)?.unit.code}'s charge is removed. The room is still on this booking.`);
       refetchFolio();
       void runPreview();
     } catch (err) {
-      refuse(atRoom(bookingUnitId), err, "Could not take this room's charges off.");
+      refuse(atRoom(bookingUnitId), err, "Could not remove this room's charge.");
     }
   }
 
   // Every room at once, or none if one is receipted: what a switch to an
   // exclusive rate needs first.
   async function revertAllRooms() {
-    if (!window.confirm("Take every room's charges off the folio?")) return;
+    if (!window.confirm("Remove every room's charges that are not on a receipt yet? The rooms stay on this booking.")) return;
     setResult(null);
     setPlanSwitchError(null);
     try {
       const res = await api.delete<{ unitCodes?: string[]; amount?: number }>(`/bookings/${bookingId}/room-charges`);
-      say('allRooms', `Room charges are off the folio${res.unitCodes ? ` for ${res.unitCodes.join(', ')} (${formatPeso(res.amount ?? 0)})` : ''}.`);
+      say('allRooms', `Room charges removed${res.unitCodes ? ` for ${res.unitCodes.join(', ')} (${formatPeso(res.amount ?? 0)})` : ''}.`);
       refetchFolio();
       void runPreview();
     } catch (err) {
-      refuse('allRooms', err, 'Could not take the room charges off.');
+      refuse('allRooms', err, 'Could not remove the room charges.');
     }
   }
 
@@ -1183,7 +1236,7 @@ export function BillingPage() {
 
   function commitDeduction() {
     const amount = Number(deductionForm.amount);
-    if (!deductionForm.label.trim()) return incomplete('discount', 'Enter a label.');
+    if (!deductionForm.label.trim()) return incomplete('discount', 'Enter what the receipt will say.');
     if (!(amount > 0)) return incomplete('discount', 'Enter an amount greater than zero.');
     say('discount', `${deductionForm.label.trim()}: ${formatPeso(amount)} off this receipt. It is saved when the receipt is issued.`);
     changeDeductions([...deductions, { type: deductionForm.type, label: deductionForm.label.trim(), amount }]);
@@ -1201,7 +1254,6 @@ export function BillingPage() {
     setEditingDeductionIndex(index);
     setEditDeductionLabel(d.label);
     setEditDeductionAmount(String(d.amount));
-    setEditDeductionReason('');
   }
 
   function cancelEditDeduction() {
@@ -1211,9 +1263,8 @@ export function BillingPage() {
   function commitEditDeduction() {
     if (editingDeductionIndex === null) return;
     const amount = Number(editDeductionAmount);
-    if (!editDeductionLabel.trim()) return incomplete('editDiscount', 'Enter a label.');
+    if (!editDeductionLabel.trim()) return incomplete('editDiscount', 'Enter what the receipt will say.');
     if (!(amount > 0)) return incomplete('editDiscount', 'Enter an amount greater than zero.');
-    if (!editDeductionReason.trim()) return incomplete('editDiscount', 'Enter a reason.');
     say('discount', `${editDeductionLabel.trim()} is now ${formatPeso(amount)} off this receipt. It is saved when the receipt is issued.`);
     changeDeductions(deductions.map((d, i) => (i === editingDeductionIndex ? { ...d, label: editDeductionLabel.trim(), amount } : d)));
     setEditingDeductionIndex(null);
@@ -1235,7 +1286,7 @@ export function BillingPage() {
     if (!overridingChargeId) return;
     const newUnitPrice = Number(overrideUnitPrice);
     if (overrideUnitPrice === '' || !(newUnitPrice >= 0)) return incomplete('override', 'Enter a price.');
-    if (!overrideReason.trim()) return incomplete('override', 'Enter a reason. The audit trail records it.');
+    if (!overrideReason.trim()) return incomplete('override', 'Enter a reason. It is saved with your name.');
     const charge = folioCharges.find((c) => c.id === overridingChargeId);
     setOverriding(true);
     setResult(null);
@@ -1256,7 +1307,7 @@ export function BillingPage() {
   }
 
   async function handleUsePlanPrice(chargeId: string) {
-    if (!window.confirm("Remove the manual price and charge the rate plan's price instead?")) return;
+    if (!window.confirm("Drop the typed price and use the rate plan's price?")) return;
     setResult(null);
     try {
       await api.post(`/folio-charges/${chargeId}/use-plan-price`);
@@ -1275,7 +1326,7 @@ export function BillingPage() {
   // keeping (this has no undo in the UI, even though the audit
   // extension still records the delete) — just not a form.
   async function handleDeleteCharge(chargeId: string) {
-    if (!window.confirm('Delete this charge from the folio?')) return;
+    if (!window.confirm('Delete this charge from the bill?')) return;
     const charge = folioCharges.find((c) => c.id === chargeId);
     setResult(null);
     try {
@@ -1316,15 +1367,41 @@ export function BillingPage() {
       setVoidingReceiptId(null);
       say(
         `receipt:${voidingReceiptId}`,
-        `Voided. Its charges are back in Current charges${receipt?.deductions.some((d) => d.type === 'DOWNPAYMENT') ? ', and its payments can be used again' : ''}.`,
+        `Voided. Its charges are back under Next receipt${receipt?.deductions.some((d) => d.type === 'DOWNPAYMENT') ? ', and its payments can be used again' : ''}.`,
       );
-      refetchReceipts();
       refetchFolio();
       void runPreview();
     } catch (err) {
       refuse(`receipt:${voidingReceiptId}`, err, 'Could not void this receipt.');
     } finally {
       setVoidingReceipt(false);
+    }
+  }
+
+  // Asks the server what the replacement will say, then replaces it.
+  async function reissue(id: string, answer: { confirm?: true; confirmDuplicateBillingNumber?: true } = {}) {
+    setIssuedReceipt(null);
+    setViewedPastReceipt(false);
+    setResult(null);
+    if (!preparedByName.trim()) return incomplete(`receipt:${id}`, 'Enter who prepared it, under Next receipt.');
+    setIsReissuing(true);
+    try {
+      const res = await api.post<{ receipt: IssuedReceipt }>(`/receipts/${id}/reissue`, { ...draftBody(), ...answer });
+      setReissuing(null);
+      setReplacedNumber(receipts.find((r) => r.id === id)?.billingNumberFull ?? null);
+      setIssuedReceipt(res.receipt);
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.code === 'RECEIPT_REISSUE') {
+        setReissuing({ id, proposal: err.details as ReissueProposal });
+        return;
+      }
+      if (err instanceof ApiRequestError && err.code === 'DUPLICATE_BILLING_NUMBER' && window.confirm(`${err.message}\n\nClick OK to issue it anyway.`)) {
+        return void reissue(id, { ...answer, confirmDuplicateBillingNumber: true });
+      }
+      setReissuing(null);
+      refuse(`receipt:${id}`, err, 'Could not reissue this receipt.');
+    } finally {
+      setIsReissuing(false);
     }
   }
 
@@ -1357,14 +1434,14 @@ export function BillingPage() {
 
   function startAnotherReceipt() {
     setIssuedReceipt(null);
+    setReplacedNumber(null);
     setViewedPastReceipt(false);
     refetchFolio();
-    refetchReceipts();
     setStayEdit({});
     changeDeductions([]);
   }
 
-  // Spec.md §13 decision 25 (2026-11-14): "Current charges" never
+  // Spec.md §13 decision 25 (2026-11-14): "Next receipt" never
   // shows a receipted or voided row (see folioCharges's own state
   // comment above), so there's nothing left to pick between — every
   // row here only ever offers Override and Delete.
@@ -1372,11 +1449,11 @@ export function BillingPage() {
     return (
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="secondary" onClick={() => startOverride(l)}>
-          Override amount
+          Change price
         </Button>
         {(l.source === 'ROOM' || l.source === 'EXCLUSIVE') && isManuallyPriced(l) && (
           <Button type="button" variant="secondary" onClick={() => void handleUsePlanPrice(l.id)}>
-            Use plan price
+            Use the plan's price
           </Button>
         )}
         <Button type="button" variant="secondary" onClick={() => void handleDeleteCharge(l.id)}>
@@ -1398,13 +1475,13 @@ export function BillingPage() {
               back at its plan's price. */}
           {isManuallyPriced(l) && (
             <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
-              Overridden (was {formatPeso(l.overrides[0]!.previousAmount)})
+              Price changed (total was {formatPeso(l.overrides[0]!.previousAmount)})
             </span>
           )}
         </>
       ),
     },
-    { key: 'source', header: 'Source', render: (l) => FOLIO_CHARGE_SOURCE_LABELS[l.source] },
+    { key: 'source', header: 'Type', render: (l) => FOLIO_CHARGE_SOURCE_LABELS[l.source] },
     { key: 'unitPrice', header: 'Price', render: (l) => formatPeso(l.unitPrice) },
     { key: 'qty', header: 'Quantity/Days', render: (l) => l.qty },
     { key: 'amount', header: 'Total', render: (l) => formatPeso(l.amount) },
@@ -1423,23 +1500,23 @@ export function BillingPage() {
   const paymentColumns: DataTableColumn<PaymentRow>[] = [
     { key: 'method', header: 'Method', render: (p) => PAYMENT_METHOD_LABELS[p.method] },
     { key: 'amount', header: 'Amount', render: (p) => <span className="whitespace-nowrap">{formatPeso(p.kind === 'REFUND' ? -p.amount : p.amount)}</span> },
-    { key: 'kind', header: 'Kind', render: (p) => <PaymentKindTag kind={p.kind} /> },
+    { key: 'kind', header: 'Payment for', render: (p) => <PaymentKindTag kind={p.kind} /> },
     { key: 'submittedAt', header: 'When', render: (p) => new Date(p.submittedAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila' }) },
     { key: 'submittedBy', header: 'Recorded by', render: (p) => p.submittedBy.fullName },
     {
       key: 'effect',
-      header: 'Balance effect',
+      header: 'Counted?',
       render: (p) =>
         p.status === 'REJECTED' ? (
-          <span className="text-danger-600">Rejected — no effect</span>
+          <span className="text-danger-600">No, rejected</span>
         ) : p.method === 'CASH' ? (
-          <span className="font-medium text-success-600">Effective immediately (cash)</span>
+          <span className="font-medium text-success-600">Yes, cash</span>
         ) : p.status === 'VERIFIED' ? (
-          <span className="font-medium text-success-600">Effective (verified)</span>
+          <span className="font-medium text-success-600">Yes, verified</span>
         ) : p.kind === 'REFUND' ? (
-          <span className="text-amber-700">Already counted — awaiting verification</span>
+          <span className="text-amber-700">Yes, waiting for a manager</span>
         ) : (
-          <span className="text-amber-700">Awaiting verification — not yet applied</span>
+          <span className="text-amber-700">Not yet, waiting for a manager</span>
         ),
     },
     {
@@ -1456,7 +1533,7 @@ export function BillingPage() {
   ];
 
   const deductionColumns: DataTableColumn<ComputedDeduction & { index: number }>[] = [
-    { key: 'label', header: 'Deduction', render: (d) => d.label },
+    { key: 'label', header: 'Discount', render: (d) => d.label },
     { key: 'type', header: 'Type', render: (d) => RECEIPT_DEDUCTION_TYPE_LABELS[d.type] },
     { key: 'amount', header: 'Amount', render: (d) => `-${formatPeso(d.amount)}` },
     {
@@ -1477,7 +1554,16 @@ export function BillingPage() {
   ];
 
   if (issuedReceipt) {
-    return <IssuedReceiptView receipt={issuedReceipt} onStartAnother={startAnotherReceipt} viewedPast={viewedPastReceipt} />;
+    return (
+      <IssuedReceiptView
+        receipt={issuedReceipt}
+        onStartAnother={startAnotherReceipt}
+        viewedPast={viewedPastReceipt}
+        replaces={replacedNumber}
+        outOfDate={receipts.find((r) => r.id === issuedReceipt.id)?.outOfDate ?? null}
+        onReissue={() => void reissue(issuedReceipt.id)}
+      />
+    );
   }
 
   const activeUnits = booking !== 'loading' && booking !== 'error' ? booking.units.filter((u) => !u.releasedAt) : [];
@@ -1486,7 +1572,7 @@ export function BillingPage() {
   const notCharged = unchargedRooms.some((bu) => roomChargeStatus(nightsOf(bu.id)) === 'partial') ? 'not fully charged' : 'not yet charged';
   const uncharged = unchargedRooms.map((bu) => {
     const view = nightsOf(bu.id);
-    return roomChargeStatus(view) === 'partial' ? `${bu.unit.code} (${view!.chargedNights} of ${view!.totalNights} nights charged)` : bu.unit.code;
+    return roomChargeStatus(view) === 'partial' ? `${bu.unit.code}: ${view!.chargedNights} of ${view!.totalNights} nights charged` : `${bu.unit.code} not charged yet`;
   });
   // Overnight nights the booking's own plan doesn't price, because a dated
   // plan or a cashier's pick does.
@@ -1508,8 +1594,13 @@ export function BillingPage() {
   // activeUnits above rather than re-narrowing `preview` inline at each
   // JSX site.
   const previewData = preview !== 'loading' && preview !== 'error' ? preview : null;
+  const closePanel = (
+    <button type="button" onClick={() => setRightPanel(null)} className="text-sm font-medium text-brand-700 underline">
+      Close
+    </button>
+  );
   const isCredit = previewData !== null && previewData.amountDue < 0;
-  // Spec.md §13 decision 25 (2026-11-14): "Current charges" — never a
+  // Spec.md §13 decision 25 (2026-11-14): "Next receipt" — never a
   // receipted or voided row (see folioCharges's own state comment).
   const activeCharges = folioCharges.filter((c) => c.status !== 'VOIDED' && !c.hasBeenReceipted);
 
@@ -1517,7 +1608,7 @@ export function BillingPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Bill guest"
-        description="Builds an Acknowledgement Receipt from this booking's running folio."
+        description="Charges, payments and receipts for this booking."
         actions={
           <Button type="button" variant="secondary" onClick={() => navigate('/cashier')}>
             Back to Cashier
@@ -1534,11 +1625,11 @@ export function BillingPage() {
       {booking !== 'loading' && booking !== 'error' && booking.status === 'CONFIRMED' && (
         <Card>
           <div className="flex flex-col gap-2">
-            <p className="text-sm font-medium text-ink">Resolve this pre-arrival booking</p>
+            <p className="text-sm font-medium text-ink">Has this guest arrived?</p>
             {resultAt('resolve')}
             <div className="flex flex-wrap gap-2">
               <Button type="button" onClick={() => void handleResolve('CHECKED_IN')} disabled={resolving}>
-                Guest checked in
+                Check in guest
               </Button>
               <Button type="button" variant="secondary" onClick={() => void handleResolve('CANCELLED')} disabled={resolving}>
                 Cancel booking
@@ -1583,7 +1674,7 @@ export function BillingPage() {
           a "Charges" list that was really a mix of settled and
           unsettled money — two things that read as one, needing a
           badge to tell apart. Here they're structurally separate: a
-          charge leaves "Current charges" the moment it's receipted,
+          charge leaves "Next receipt" the moment it's receipted,
           appearing instead on its own receipt's card in the always-
           visible stack to the right — nothing to badge, because
           nothing is ambiguous.
@@ -1595,11 +1686,11 @@ export function BillingPage() {
           exists) with its own totals bridge beneath it, beside Take
           Payment, unconditional, never a toggle. (2) the button bar,
           full width, holding what's left: Add charge/Add discount/
-          Manage rooms/Stay dates/Payment history — Print Receipt
+          Manage rooms/Dates on receipt/Payment history — Print Receipt
           and Past Receipts aren't here, because issuing now lives
-          directly in "Current charges" below (it *is* the next
+          directly in "Next receipt" below (it *is* the next
           receipt) and past receipts are never behind a click.
-          (3) the two working columns: "Current charges" (left, wider)
+          (3) the two working columns: "Next receipt" (left, wider)
           — only charges not yet receipted, headed so that's explicit,
           with its own total scoped to just this draft receipt and the
           billing number it would issue as, displayed, never typed
@@ -1610,6 +1701,27 @@ export function BillingPage() {
           always visible, each card self-contained. */}
       {preview !== 'loading' && preview !== 'error' && booking !== 'loading' && booking !== 'error' && (
         <>
+          <BookingProgress
+            input={{
+              rooms: roomNights && {
+                held: exclusive ? ['Whole resort'] : activeUnits.map((u) => u.unit.code),
+                uncharged: missingExclusiveNights > 0 ? [`${missingExclusiveNights} of ${exclusive!.totalNights} exclusive nights not charged yet`] : uncharged,
+                amount: exclusive ? exclusive.chargedAmount : roomNights.reduce((sum, r) => sum + r.chargedAmount, 0),
+              },
+              money: summaryError
+                ? null
+                : {
+                    charges: preview.chargesTotal,
+                    paid: preview.paymentsTotal - preview.refundsTotal - preview.pendingRefundsTotal,
+                    due: preview.amountDue,
+                    pending: preview.pendingPaymentsTotal,
+                    notOnReceipt: preview.lines.reduce((sum, l) => sum + l.amount, 0),
+                  },
+              receipts: receipts.filter((r) => r.status !== 'VOIDED').map((r) => ({ number: r.billingNumberFull, isOutOfDate: Boolean(r.outOfDate) })),
+              isClosed: booking.status === 'CANCELLED' || booking.status === 'NO_SHOW',
+            }}
+            onGo={goTo}
+          />
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
             <Card>
               <div className="flex flex-col gap-4">
@@ -1680,8 +1792,8 @@ export function BillingPage() {
                     {selectedRatePlanId && nightsOnOtherPlans > 0 && (
                       <div className="flex flex-col items-start gap-1 text-xs text-brand-700">
                         <p>
-                          Prices {allNights.length - nightsOnOtherPlans} of {allNights.length} nights. The rest follow plans for their own dates, or a plan
-                          picked for that night.
+                          This plan prices {allNights.length - nightsOnOtherPlans} of {allNights.length} nights. The others use the plan for their own dates, or one
+                          picked by hand.
                         </p>
                         <button type="button" disabled={switchingPlan} onClick={() => void switchRatePlan(selectedRatePlanId, true)} className="font-medium underline">
                           Use this plan for all nights
@@ -1724,15 +1836,15 @@ export function BillingPage() {
                         {planSwitchSummary.changes.length === 0
                           ? `Rate plan set to ${planSwitchSummary.ratePlanName}. No room charges changed.`
                           : planSwitchSummary.changes.every((c) => c.newlyCharged)
-                            ? `Charged under ${planSwitchSummary.ratePlanName}`
-                            : `Re-priced under ${planSwitchSummary.ratePlanName}`}
+                            ? `Charged at ${planSwitchSummary.ratePlanName} prices`
+                            : `New prices from ${planSwitchSummary.ratePlanName}`}
                       </p>
                       <button
                         type="button"
                         onClick={() => setPlanSwitchSummary(null)}
                         className="text-xs text-ink-secondary underline"
                       >
-                        Dismiss
+                        Close
                       </button>
                     </div>
                     {planSwitchSummary.changes.length > 0 && (
@@ -1766,7 +1878,7 @@ export function BillingPage() {
                       ))}
                     </ul>
                     <button type="button" onClick={() => setRoomChargeNotices([])} className="shrink-0 text-xs underline">
-                      Dismiss
+                      Close
                     </button>
                   </div>
                 )}
@@ -1800,7 +1912,7 @@ export function BillingPage() {
                   <p className={NUMERIC_HERO}>{formatPeso(Math.abs(preview.amountDue))}</p>
                   {isCredit && (
                     <p className="mt-0.5 text-sm text-ink-secondary">
-                      Paid ahead: the guest owes nothing yet, and this comes off the bill as charges are posted.
+                      Paid ahead: the guest owes nothing yet, and this comes off the bill as charges are added.
                     </p>
                   )}
                   {/* Spec.md §13 decision 52 (2026-12-21), client
@@ -1817,6 +1929,11 @@ export function BillingPage() {
                       facts — only the *reading* of "zero therefore
                       done" is wrong, so the fix is a word next to the
                       number, not a different-looking number. */}
+                  {missingExclusiveNights > 0 && (
+                    <p className="mt-0.5 text-xs font-medium text-warning-600">
+                      Not final — {missingExclusiveNights} of {exclusive!.totalNights} exclusive nights not charged
+                    </p>
+                  )}
                   {unchargedRooms.length > 0 && (
                     <p className="mt-0.5 text-xs font-medium text-warning-600">
                       Not final — {unchargedRooms.length} room{unchargedRooms.length === 1 ? '' : 's'} {notCharged}
@@ -1824,50 +1941,16 @@ export function BillingPage() {
                   )}
                 </div>
                 )}
-                {/* Spec.md §13 decision 52 (2026-12-21), client testing:
-                    the booking's own screenshot — Amount due ₱0.00 with
-                    nothing posted — read as a settled bill, not as "not
-                    charged yet." Information, not an error: this is the
-                    ordinary state of a booking before the cashier posts
-                    its room charge, so warning colour, never danger, and
-                    nothing here blocks anything. A button, not just
-                    text, so the cashier never has to work out which of
-                    the five buttons below leads to the missing step. */}
-                {exclusive && missingExclusiveNights > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setRightPanel('manageRooms')}
-                    className="flex flex-col items-start gap-0.5 rounded-lg border border-warning-300 bg-warning-50 p-3 text-left text-sm text-warning-700 hover:bg-warning-100"
-                  >
-                    <span className="font-semibold">
-                      Not final — {missingExclusiveNights} of {exclusive.totalNights} exclusive nights not charged
-                    </span>
-                    <span className="text-xs underline">Go to Manage rooms</span>
-                  </button>
-                )}
                 {exclusive?.warnings.filter((w) => !roomChargeNotices.some((n) => n.message === w)).map((warning) => (
                   <p key={warning} className="text-xs font-medium text-warning-600">
                     {warning}
                   </p>
                 ))}
-                {firstUnchargedRoom && (
-                  <button
-                    type="button"
-                    onClick={() => goToUnchargedRoom(firstUnchargedRoom.id)}
-                    className="flex flex-col items-start gap-0.5 rounded-lg border border-warning-300 bg-warning-50 p-3 text-left text-sm text-warning-700 hover:bg-warning-100"
-                  >
-                    <span className="font-semibold">
-                      {unchargedRooms.length} room{unchargedRooms.length === 1 ? '' : 's'} {notCharged} —{' '}
-                      {uncharged.join(', ')}
-                    </span>
-                    <span className="text-xs underline">Go to Manage rooms</span>
-                  </button>
-                )}
                 {/* Spec.md §13 decisions 23/24: the whole-account
                     bridge — reads the exact same server-computed
                     fields the headline above reads, so this box's own
                     numbers can never drift from each other. This is a
-                    different, wider total than "Current charges" own
+                    different, wider total than "Next receipt" own
                     totals below: this one covers every charge ever
                     posted (receipted or not); that one covers only
                     what the next receipt would bill. */}
@@ -1889,7 +1972,7 @@ export function BillingPage() {
                   )}
                   {preview.pendingRefundsTotal > 0 && (
                     <div className="flex justify-between text-warning-600">
-                      <span>Plus refunds given, awaiting verification</span>
+                      <span>Plus refunds given, waiting for a manager to verify</span>
                       <span className="font-mono tabular-nums">{formatPeso(preview.pendingRefundsTotal)}</span>
                     </div>
                   )}
@@ -1946,6 +2029,7 @@ export function BillingPage() {
               >
                 <Field label="Amount">
                   <input
+                    ref={paymentAmount}
                     type="number"
                     min="0.01"
                     step="0.01"
@@ -2008,47 +2092,22 @@ export function BillingPage() {
               alone far to the right" rather than one grouped row. A
               flex row lets buttons hug their own content and each
               other instead. */}
-          <div className="flex flex-wrap gap-3">
-            <Button type="button" variant="secondary" onClick={() => setRightPanel((v) => (v === 'addCharge' ? null : 'addCharge'))}>
-              Add charge
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setRightPanel((v) => (v === 'addDiscount' ? null : 'addDiscount'))}
-            >
-              Add discount
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setRightPanel((v) => (v === 'manageRooms' ? null : 'manageRooms'))}
-            >
-              Manage rooms
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setRightPanel((v) => (v === 'stayDates' ? null : 'stayDates'))}
-            >
-              Stay dates
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setRightPanel((v) => (v === 'paymentHistory' ? null : 'paymentHistory'))}
-            >
-              Payment history
-            </Button>
+          <div ref={panelBar} className="flex scroll-mt-4 flex-col">
+          <div className="flex flex-wrap items-end gap-x-3">
+            {PANELS.map(([key, label]) => (
+              <PanelButton key={key} isTab isOpen={rightPanel === key} controls="billing-panel" onClick={() => setRightPanel(rightPanel === key ? null : key)}>
+                {label}
+              </PanelButton>
+            ))}
           </div>
-
+          <div id="billing-panel" className="[&>section>div]:border-2 [&>section>div]:border-brand-600">
             {/* Spec.md §13 decision 22: the charge-posting form and the
                 F&B pull-in — occasional actions, not steps in the main
                 flow. */}
             {rightPanel === 'addCharge' && (
-              <Section title="Add charge">
+              <Section title="Add charge" actions={closePanel}>
                 <div className="flex flex-col gap-3">
-                  <Field label="Source">
+                  <Field label="Type">
                     <select
                       className={INPUT_CLASSES}
                       value={chargeForm.source}
@@ -2088,7 +2147,7 @@ export function BillingPage() {
                     />
                   </Field>
                   <Button type="button" onClick={() => void handlePostCharge()} disabled={postingCharge}>
-                    {postingCharge ? 'Posting…' : 'Post charge'}
+                    {postingCharge ? 'Adding…' : 'Add to bill'}
                   </Button>
                   {resultAt('addCharge')}
                 </div>
@@ -2097,8 +2156,8 @@ export function BillingPage() {
                     every sibling booking, one click each to post to
                     the folio. */}
                 <div>
-                  <p className="mb-2 text-sm font-medium text-ink">Restaurant charges not yet on the folio</p>
-                  {unsettledFnb.length === 0 && <EmptyState message="Nothing unsettled." />}
+                  <p className="mb-2 text-sm font-medium text-ink">Restaurant orders not on the bill yet</p>
+                  {unsettledFnb.length === 0 && <EmptyState message="None." />}
                   <ul className="flex flex-col gap-2">
                     {unsettledFnb.map((c) => (
                       <li
@@ -2109,7 +2168,7 @@ export function BillingPage() {
                           {c.unit.code} — Order {c.referenceNo} — {formatPeso(c.subtotal)}
                         </span>
                         <Button type="button" variant="secondary" onClick={() => void pullInFnbCharge(c)}>
-                          Add to folio
+                          Add to bill
                         </Button>
                       </li>
                     ))}
@@ -2123,12 +2182,12 @@ export function BillingPage() {
                 discount" — cashier-typed deductions are an exception to
                 the main flow, not a step in it. */}
             {rightPanel === 'addDiscount' && (
-              <Section title="Add discount">
+              <Section title="Add discount" actions={closePanel}>
                 <DataTable
                   columns={deductionColumns}
                   rows={deductions.map((d, index) => ({ ...d, index }))}
                   rowKey={(d) => String(d.index)}
-                  emptyMessage="No deductions."
+                  emptyMessage="No discounts."
                   renderMobileActions={(d) => (
                     <>
                       <Button variant="secondary" onClick={() => startEditDeduction(d.index)}>
@@ -2167,7 +2226,7 @@ export function BillingPage() {
                               </span>
                             )}
                             <span className="ml-2 rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-ink-secondary">
-                              Automatic — from a recorded payment, not editable
+                              Payment already recorded
                             </span>
                           </span>
                           <span>-{formatPeso(d.amount)}</span>
@@ -2175,16 +2234,10 @@ export function BillingPage() {
                       ))}
                   </ul>
                 )}
-                {/* Spec.md §13 decision 17: in-place editing of a draft
-                    deduction behind the same confirm-dialog-with-required-
-                    reason UX as a charge override, for UI consistency only
-                    — no FolioChargeOverride-style audit table backs this,
-                    since a deduction was always cashier-typed with no
-                    system-computed baseline to deviate from. */}
                 {editingDeductionIndex !== null && (
                   <div className="flex flex-col gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
                     <div className="flex flex-col gap-3">
-                      <Field label="Label">
+                      <Field label="What the receipt will say">
                         <input className={INPUT_CLASSES} value={editDeductionLabel} onChange={(e) => setEditDeductionLabel(e.target.value)} />
                       </Field>
                       <Field label="Amount">
@@ -2195,13 +2248,6 @@ export function BillingPage() {
                           className={INPUT_CLASSES}
                           value={editDeductionAmount}
                           onChange={(e) => setEditDeductionAmount(e.target.value)}
-                        />
-                      </Field>
-                      <Field label="Reason" hint="Required.">
-                        <input
-                          className={INPUT_CLASSES}
-                          value={editDeductionReason}
-                          onChange={(e) => setEditDeductionReason(e.target.value)}
                         />
                       </Field>
                       <div className="flex items-end gap-2">
@@ -2232,7 +2278,7 @@ export function BillingPage() {
                       ))}
                     </select>
                   </Field>
-                  <Field label="Label">
+                  <Field label="What the receipt will say">
                     <input
                       className={INPUT_CLASSES}
                       value={deductionForm.label}
@@ -2250,7 +2296,7 @@ export function BillingPage() {
                     />
                   </Field>
                   <Button type="button" onClick={commitDeduction}>
-                    Add deduction
+                    Add discount
                   </Button>
                   {resultAt('discount')}
                 </div>
@@ -2262,7 +2308,7 @@ export function BillingPage() {
                 a room, assigning another, and charging/reverting a
                 room's own stay. */}
             {rightPanel === 'manageRooms' && exclusive && bookingId && (
-              <Section title="Manage rooms" description="This booking has the whole resort at one price per night.">
+              <Section title="Manage rooms" actions={closePanel} description="This booking has the whole resort at one price per night.">
                 <ExclusiveRooms
                   bookingId={bookingId}
                   view={exclusive}
@@ -2283,7 +2329,7 @@ export function BillingPage() {
               </Section>
             )}
             {rightPanel === 'manageRooms' && !exclusive && (
-              <Section title="Manage rooms" description="Move a room, assign another, or charge that room's own stay to the folio.">
+              <Section title="Manage rooms" actions={closePanel} description="Move the guest, add a room, or charge a room.">
                 {activeUnits.length === 0 && <EmptyState message="No rooms currently held by this booking." />}
                 <ul className="flex flex-col gap-2">
                   {activeUnits.map((bu) => {
@@ -2323,7 +2369,7 @@ export function BillingPage() {
                             {chargeStatus !== 'none' && view ? (
                               <>
                                 <span className="rounded-full bg-success-50 px-2 py-1 text-xs font-medium text-success-600">
-                                  Charged to folio ({formatPeso(view.chargedAmount)})
+                                  Charged — {formatPeso(view.chargedAmount)}
                                 </span>
                                 {chargeStatus === 'partial' && (
                                   <>
@@ -2340,11 +2386,11 @@ export function BillingPage() {
                                     correct it. */}
                                 {view.isReceipted ? (
                                   <span className="text-xs text-ink-secondary">
-                                    On an issued receipt — void that receipt to correct it.
+                                    On a receipt. Void that receipt to change it.
                                   </span>
                                 ) : (
                                   <Button type="button" variant="secondary" onClick={() => void revertRoomCharge(bu.id)}>
-                                    Revert
+                                    Remove charge
                                   </Button>
                                 )}
                               </>
@@ -2371,7 +2417,7 @@ export function BillingPage() {
                                     </select>
                                   </Field>
                                   {needsCheckOutDate && (
-                                    <Field label="Checkout date (walk-up — not on file)">
+                                    <Field label="Checkout date (not given yet)">
                                       <input
                                         type="date"
                                         className={INPUT_CLASSES}
@@ -2388,7 +2434,7 @@ export function BillingPage() {
                                       capacity), so this is no longer
                                       Overnight-only. Saved on blur, not
                                       on every keystroke. */}
-                                  <Field label="Guests (for extra-person billing)">
+                                  <Field label="Guests in this room">
                                     <input
                                       type="number"
                                       min={1}
@@ -2411,7 +2457,7 @@ export function BillingPage() {
                                     onClick={() => void postRoomCharge(bu.id, roomCheckOutDates[bu.id] || undefined)}
                                     disabled={(needsCheckOutDate && !roomCheckOutDates[bu.id]) || !selectedRatePlanId || pricePreview?.status === 'error'}
                                   >
-                                    Charge room to folio
+                                    Charge this room
                                   </Button>
                                 </div>
                                 {/* Spec.md §13 decision 31 (2026-11-16): the
@@ -2439,7 +2485,7 @@ export function BillingPage() {
                                   <p className="text-xs text-ink-secondary">Enter a checkout date above to see the price.</p>
                                 )}
                                 {selectedRatePlanId && pricePreview?.status === 'loading' && (
-                                  <p className="text-xs text-ink-secondary">Pricing…</p>
+                                  <p className="text-xs text-ink-secondary">Working out the price…</p>
                                 )}
                                 {selectedRatePlanId && pricePreview?.status === 'error' && (
                                   <p role="alert" className="text-xs font-medium text-danger-600">
@@ -2459,15 +2505,14 @@ export function BillingPage() {
                                 {/* Non-blocking by design (decision 38's own
                                     "never block, never silent") — a plain
                                     note, not a danger-colored alert; nothing
-                                    here stops Charge room to folio above. */}
+                                    here stops Charge this room above. */}
                                 {selectedRatePlanId && pricePreview?.status === 'ok' && pricePreview.warning && (
                                   <p className="text-xs text-warning-600">{pricePreview.warning}</p>
                                 )}
                               </div>
                             )}
-                            <Button
-                              type="button"
-                              variant="secondary"
+                            <PanelButton
+                              isOpen={movingFromUnitId === bu.id}
                               onClick={() => {
                                 const opening = movingFromUnitId !== bu.id;
                                 closeMove();
@@ -2475,20 +2520,17 @@ export function BillingPage() {
                               }}
                             >
                               Move
-                            </Button>
+                            </PanelButton>
                             {bu.occupiedTo && !view?.isDayTour && (
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                onClick={() => setChangingCheckoutFor(changingCheckoutFor === bu.id ? null : bu.id)}
-                              >
+                              <PanelButton isOpen={changingCheckoutFor === bu.id} onClick={() => setChangingCheckoutFor(changingCheckoutFor === bu.id ? null : bu.id)}>
                                 Change checkout date
-                              </Button>
+                              </PanelButton>
                             )}
                           </div>
                         </div>
                         {resultAt(`room:${bu.unitId}`)}
                         {changingCheckoutFor === bu.id && bookingId && checkOutKey && (
+                          <OpenedForm>
                           <ChangeCheckoutDate
                             url={`/bookings/${bookingId}/units/${bu.id}`}
                             currentCheckOut={checkOutKey}
@@ -2501,20 +2543,10 @@ export function BillingPage() {
                               void runPreview();
                             }}
                           />
-                        )}
-                        {view && bookingId && chargeType === 'OVERNIGHT' && (
-                          <RoomNights
-                            url={`/bookings/${bookingId}/units/${bu.id}`}
-                            view={view}
-                            ratePlans={roomPlans}
-                            onChanged={(message) => {
-                              say(`room:${bu.unitId}`, `${bu.unit.code}, ${message}`);
-                              refetchFolio();
-                              void runPreview();
-                            }}
-                          />
+                          </OpenedForm>
                         )}
                         {movingFromUnitId === bu.id && (
+                          <OpenedForm>
                           <div className="flex flex-wrap items-end gap-3">
                             <Field label="Move to (Ready only)">
                               <select className={INPUT_CLASSES} value={moveToUnitId} onChange={(e) => {
@@ -2558,7 +2590,7 @@ export function BillingPage() {
                                     disabled={roomActionBusy}
                                     onClick={() => void handleMoveUnit(bu, pendingMove.kind === 'split' ? { confirmSplit: true } : { moveWithoutSplit: true })}
                                   >
-                                    {pendingMove.kind === 'split' ? 'Confirm move' : 'Move without correcting the charge'}
+                                    {pendingMove.kind === 'split' ? 'Confirm move' : 'Move and leave the bill as it is'}
                                   </Button>
                                   <Button type="button" variant="secondary" onClick={closeMove}>
                                     Cancel
@@ -2567,6 +2599,19 @@ export function BillingPage() {
                               </div>
                             )}
                           </div>
+                          </OpenedForm>
+                        )}
+                        {view && bookingId && chargeType === 'OVERNIGHT' && (
+                          <RoomNights
+                            url={`/bookings/${bookingId}/units/${bu.id}`}
+                            view={view}
+                            ratePlans={roomPlans}
+                            onChanged={(message) => {
+                              say(`room:${bu.unitId}`, `${bu.unit.code}, ${message}`);
+                              refetchFolio();
+                              void runPreview();
+                            }}
+                          />
                         )}
                       </li>
                     );
@@ -2594,7 +2639,7 @@ export function BillingPage() {
                 )}
                 {chargedRooms.length > 1 && (
                   <Button type="button" variant="secondary" onClick={() => void revertAllRooms()}>
-                    Take all room charges off
+                    Remove all room charges
                   </Button>
                 )}
                 {resultAt('allRooms')}
@@ -2631,7 +2676,7 @@ export function BillingPage() {
                         onChange={(e) => setAddUnitPax(e.target.value)}
                       />
                     </Field>
-                    <Field label="Charge added room as">
+                    <Field label="Charge it as">
                       <select
                         className={INPUT_CLASSES}
                         value={addedRoomChargeType}
@@ -2659,7 +2704,7 @@ export function BillingPage() {
                 (decision 69). What's left here is filled in from the
                 booking and rarely needs touching. */}
             {rightPanel === 'stayDates' && (
-              <Section title="Stay dates" description="Printed on the receipt. Filled in from the booking, so change them only if the receipt should say something else.">
+              <Section title="Dates on receipt" actions={closePanel} description="Only changes what the receipt prints. To extend or shorten the stay, use Manage rooms, then Change checkout date.">
                 <div className="flex flex-col gap-3">
                   <Field label="Check-in date">
                     <input type="date" className={INPUT_CLASSES} value={stay.checkIn} onChange={(e) => setStayEdit((s) => ({ ...s, checkIn: e.target.value }))} />
@@ -2690,7 +2735,8 @@ export function BillingPage() {
             {rightPanel === 'paymentHistory' && (
               <Section
                 title="Payment history"
-                description="Cash counts toward the balance immediately; GCash, bank transfer and card wait for a manager to verify them. Refunds always count immediately, unless a manager rejects them."
+                actions={closePanel}
+                description="Cash counts right away. Other payments count once a manager verifies them. Refunds count right away unless a manager rejects them."
               >
                 {paymentsStale && (
                   <div role="alert" className="flex flex-wrap items-center gap-3 text-sm font-medium text-danger-600">
@@ -2707,22 +2753,30 @@ export function BillingPage() {
               </Section>
             )}
 
+          </div>
+          </div>
+
           {/* Spec.md §13 decision 25: region 3 — the working area.
-              Left (wider): "Current charges", scoped explicitly to what
+              Left (wider): "Next receipt", scoped explicitly to what
               the next receipt would bill — a charge leaves this list
               the instant some receipt covers it, not when a badge says
               so. Right (narrower): every issued receipt, newest first,
               always on screen — never a "Past receipts" button. */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
+            <div ref={nextReceipt} className="scroll-mt-4 [&>section>div]:border-2 [&>section>div]:border-dashed [&>section>div]:border-gray-400">
             <Section
-              title="Current charges"
-              description="Charges not yet on an issued receipt — this is exactly what the next receipt would cover."
+              title={
+                <>
+                  Next receipt <span className="ml-1 rounded-full border border-gray-300 px-2 py-0.5 align-middle text-xs font-medium text-ink-secondary">Not issued yet</span>
+                </>
+              }
+              description="Charges that are not on a receipt yet."
             >
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm text-ink-secondary">
                   {chargesStale
                     ? "This list couldn't be refreshed, so recent charges may be missing."
-                    : activeCharges.length === 0 ? 'Nothing to bill yet.' : `${activeCharges.length} charge(s) ready to receipt.`}
+                    : activeCharges.length === 0 ? '' : `${activeCharges.length} charge${activeCharges.length === 1 ? '' : 's'}`}
                 </p>
                 {/* Spec.md §13 decision 25: display-only — computed
                     server-side from booking.referenceNo, never typed.
@@ -2730,14 +2784,14 @@ export function BillingPage() {
                     allocated atomically at issuance, inside
                     issueReceipt's own transaction. */}
                 <span className="shrink-0 rounded bg-brand-50 px-3 py-1 text-sm font-semibold text-brand-700">
-                  Billing No. {preview.billingNumberPreview}
+                  Will be No. {preview.billingNumberPreview}
                 </span>
               </div>
               <DataTable
                 columns={folioColumns}
                 rows={activeCharges}
                 rowKey={(l) => l.id}
-                emptyMessage="No charges posted yet."
+                emptyMessage="No charges waiting for a receipt."
                 renderMobileActions={folioRowActions}
               />
               {resultAt('currentCharges')}
@@ -2748,7 +2802,7 @@ export function BillingPage() {
               {overridingChargeId && (
                 <div className="flex flex-col gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
                   <p className="text-sm font-medium text-ink">
-                    Overriding {folioCharges.find((c) => c.id === overridingChargeId)?.description}
+                    Change the price of {folioCharges.find((c) => c.id === overridingChargeId)?.description}
                   </p>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <Field label="New price">
@@ -2761,12 +2815,12 @@ export function BillingPage() {
                         onChange={(e) => setOverrideUnitPrice(e.target.value)}
                       />
                     </Field>
-                    <Field label="Reason" hint="Required — this is what the audit trail records.">
+                    <Field label="Reason" hint="Required. It is saved with your name.">
                       <input className={INPUT_CLASSES} value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />
                     </Field>
                     <div className="flex items-end gap-2">
                       <Button type="button" onClick={() => void handleOverride()} disabled={overriding}>
-                        {overriding ? 'Saving…' : 'Confirm override'}
+                        {overriding ? 'Saving…' : 'Save price'}
                       </Button>
                       <Button type="button" variant="secondary" onClick={cancelOverride}>
                         Cancel
@@ -2786,7 +2840,7 @@ export function BillingPage() {
                   when, and lets the cashier decide per receipt. */}
               {!summaryError && preview.availableCredit.length > 0 && (
                 <div className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">
-                  <p className="font-medium text-ink">Unapplied payment credit available</p>
+                  <p className="font-medium text-ink">The guest has paid this, and it isn't on a receipt yet</p>
                   <ul className="flex flex-col gap-1">
                     {preview.availableCredit.map((c) => (
                       <li key={c.paymentId} className="flex justify-between gap-2">
@@ -2798,18 +2852,20 @@ export function BillingPage() {
                       </li>
                     ))}
                   </ul>
-                  <label className="flex items-center gap-2 text-ink-secondary">
-                    <input
-                      type="checkbox"
-                      checked={applyAvailableCredit}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setApplyAvailableCredit(checked);
-                        void runPreview({ applyAvailableCredit: checked });
-                      }}
-                    />
-                    Apply this credit to this receipt
-                  </label>
+                  {preview.lines.length > 0 && (
+                    <label className="flex items-center gap-2 text-ink-secondary">
+                      <input
+                        type="checkbox"
+                        checked={applyAvailableCredit}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setApplyAvailableCredit(checked);
+                          void runPreview({ applyAvailableCredit: checked });
+                        }}
+                      />
+                      Take it off this receipt
+                    </label>
+                  )}
                 </div>
               )}
               {/* Spec.md §13 decision 25: this panel's own total,
@@ -2826,20 +2882,22 @@ export function BillingPage() {
                 <p className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm font-medium text-ink">{preview.issueBlocker.message}</p>
               )}
               {!preview.issueBlocker && !summaryError && (
-              <div className="flex flex-col gap-1 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm">
-                <p className="text-xs font-medium uppercase tracking-wide text-ink-secondary">Totals for this receipt</p>
+              // Plain on purpose: this is a document being prepared, not what
+              // the guest owes (decision 87).
+              <div className="flex flex-col gap-1 border-t border-dashed border-gray-400 pt-3 text-sm text-ink">
                 <div className="flex justify-between">
-                  <span>Grand Total</span>
+                  <span>Charges on this receipt</span>
                   <span>{formatPeso(preview.grandTotal)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Deductions</span>
+                  <span>Less payments and discounts</span>
                   <span>-{formatPeso(preview.totalDeductions)}</span>
                 </div>
-                <div className="flex justify-between text-base font-semibold text-ink">
-                  <span>Total Amount Due</span>
+                <div className="flex justify-between font-medium">
+                  <span>This receipt's total</span>
                   <span>{formatPeso(preview.totalAmountDue)}</span>
                 </div>
+                <p className="text-xs text-ink-secondary">Prints as Total Amount Due. What the guest owes is at the top.</p>
               </div>
               )}
               {/* Spec.md §13 decision 26: the client's own finding — a
@@ -2848,12 +2906,11 @@ export function BillingPage() {
                   and lets the guest leave still owing money. */}
               {!summaryError && !preview.issueBlocker && preview.totalAmountDue === 0 && preview.amountDue > 0 && (
                 <p className="text-sm font-medium text-amber-700">
-                  This receipt is fully covered, but the account still has an outstanding balance of{' '}
-                  {formatPeso(preview.amountDue)} from other charges or receipts.
+                  This receipt is fully paid, but the guest still owes {formatPeso(preview.amountDue)} for other charges.
                 </p>
               )}
               <Button type="button" variant="secondary" onClick={() => void runPreview()} disabled={previewing}>
-                {previewing ? 'Updating…' : 'Update preview'}
+                {previewing ? 'Refreshing…' : 'Refresh totals'}
               </Button>
               {issueError && (
                 <p role="alert" className="text-sm font-medium text-danger-600">
@@ -2878,6 +2935,7 @@ export function BillingPage() {
                 </Button>
               </form>
             </Section>
+            </div>
 
             {/* Spec.md §13 decision 25: the receipts stack — every
                 issued receipt for this booking, newest first
@@ -2889,7 +2947,8 @@ export function BillingPage() {
               <h2 className="text-base font-semibold text-ink">Receipts</h2>
               {receipts.length === 0 && <EmptyState message="No receipts issued yet." />}
               {receipts.map((r) => (
-                <Card key={r.id}>
+                <div key={r.id} ref={(node) => { receiptRefs.current[r.id] = node; }} className="scroll-mt-4">
+                <Card>
                   <div className="flex flex-col gap-3">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-ink">{r.billingNumberFull}</h3>
@@ -2923,7 +2982,7 @@ export function BillingPage() {
                         duplicated here. A voided receipt's total is
                         struck through, same treatment as a voided line
                         above — it owes nothing, and (decision 20) its
-                        charges are back in "Current charges" now, so
+                        charges are back in "Next receipt" now, so
                         this total describes history, not a live debt
                         either way. */}
                     <div
@@ -2932,6 +2991,10 @@ export function BillingPage() {
                       <span>Grand Total</span>
                       <span>{formatPeso(r.grandTotal)}</span>
                     </div>
+                    {r.outOfDate && reissuing?.id !== r.id && <OutOfDateNotice outOfDate={r.outOfDate} busy={isReissuing} onReissue={() => void reissue(r.id)} />}
+                    {reissuing?.id === r.id && (
+                      <ReissueConfirm proposal={reissuing.proposal} busy={isReissuing} onConfirm={() => void reissue(r.id, { confirm: true })} onCancel={() => setReissuing(null)} />
+                    )}
                     <div className="flex gap-2">
                       <Button variant="secondary" onClick={() => void viewReceipt(r.id)}>
                         View
@@ -2951,12 +3014,13 @@ export function BillingPage() {
                     </div>
                     {resultAt(`receipt:${r.id}`)}
                     {/* Spec.md §13 decision 20: voiding releases this
-                        receipt's charges back to "Current charges" for
+                        receipt's charges back to "Next receipt" for
                         re-billing (decision 18's incremental exclusion
                         — no special-case code needed for that). */}
                     {voidingReceiptId === r.id && (
                       <div className="flex flex-wrap items-end gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
-                        <Field label="Reason" hint="Required — this is what the audit trail records.">
+                        <p className="w-full text-sm text-ink">Take back the guest's copy. Once voided it is no longer good.</p>
+                        <Field label="Reason" hint="Required. It is saved with your name.">
                           <input
                             className={INPUT_CLASSES}
                             value={receiptVoidReason}
@@ -2973,6 +3037,7 @@ export function BillingPage() {
                     )}
                   </div>
                 </Card>
+                </div>
               ))}
             </div>
           </div>
@@ -3028,10 +3093,17 @@ function IssuedReceiptView({
   receipt,
   onStartAnother,
   viewedPast = false,
+  replaces,
+  outOfDate,
+  onReissue,
 }: {
   receipt: IssuedReceipt;
   onStartAnother: () => void;
   viewedPast?: boolean;
+  // The voided receipt this one was issued in place of.
+  replaces: string | null;
+  outOfDate: ReceiptOutOfDate | null;
+  onReissue: () => void;
 }) {
   // The standard times describe an overnight stay. On a day tour they
   // would print a check-out two hours before the check-in.
@@ -3055,10 +3127,21 @@ function IssuedReceiptView({
             Print
           </Button>
           <Button type="button" variant="secondary" onClick={onStartAnother}>
-            {viewedPast ? 'Back to billing' : 'Bill another receipt'}
+            Back to the bill
           </Button>
         </div>
       </div>
+
+      {replaces && (
+        <p role="status" className="rounded-lg border-2 border-warning-600 bg-warning-50 p-3 text-sm font-medium text-ink print:hidden">
+          This replaces {replaces}, which is now void. Take back the guest's copy of {replaces} before giving them this one.
+        </p>
+      )}
+      {outOfDate && (
+        <div className="print:hidden">
+          <OutOfDateNotice outOfDate={outOfDate} busy={false} onReissue={onReissue} />
+        </div>
+      )}
 
       <Card className="mx-auto w-full max-w-2xl print:max-w-none print:rounded-none print:border-0 print:p-0">
         <div className="receipt-body flex flex-col gap-4">

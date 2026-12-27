@@ -56,7 +56,7 @@ export function formatNight(date: string): string {
   return new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
-const STATUS_LABELS: Record<RoomNight['status'], string> = { charged: 'Charged', receipted: 'Receipted', uncharged: 'Not charged' };
+const STATUS_LABELS: Record<RoomNight['status'], string> = { charged: 'Charged', receipted: 'On a receipt', uncharged: 'Not charged' };
 
 export function RoomNights({
   url,
@@ -190,8 +190,8 @@ function NightEditor({
           Use this plan
         </Button>
         {(night?.isPicked || night?.isManual || night?.isAdjusted) && (
-          <Button variant="secondary" disabled={saving} onClick={() => void save({ kind: 'AUTO' }, 'back to its automatic rate.')}>
-            Use automatic rate
+          <Button variant="secondary" disabled={saving} onClick={() => void save({ kind: 'AUTO' }, "back to the plan's price.")}>
+            Use the plan's price
           </Button>
         )}
       </div>
@@ -260,7 +260,7 @@ function describeOutcome({ unitCode, oldCheckOut, newCheckOut, isCharged, billin
     return `${date} ${nightCount(billing.oldNights)} → ${nightCount(billing.newNights)}, ${formatPeso(billing.oldAmount)} → ${formatPeso(billing.newAmount)}.`;
   }
   if (oldCheckOut === newCheckOut) return date;
-  return `${date} ${isCharged ? 'The total did not change.' : 'Nothing is charged yet, so there was nothing to re-price.'}`;
+  return `${date} ${isCharged ? 'The total did not change.' : 'Nothing is charged yet, so no price changed.'}`;
 }
 
 // Extends or corrects the checkout date of one room, or of a whole exclusive

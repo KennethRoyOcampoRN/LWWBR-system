@@ -3,6 +3,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkDiscountReachesBalance } from '../../helpers/discountScenario.js';
 import { checkPaymentVerification } from '../../helpers/paymentVerificationScenario.js';
+import { checkReissue } from '../../helpers/reissueScenario.js';
 import { checkVoidReleasesPayment, type Call } from '../../helpers/voidedReceiptScenario.js';
 
 // Money paths against a real Postgres, because twice now one was broken
@@ -52,6 +53,24 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
 
   it('voiding a receipt gives its payment back', async () => {
     await checkVoidReleasesPayment(as(cashierId), await bookingCharged(26000));
+  });
+
+  it('reissuing voids the old receipt, takes the next number, and is audited', async () => {
+    const bookingId = await bookingCharged(26000);
+    await checkReissue(as(cashierId), bookingId);
+    const first = await prisma.receipt.findFirstOrThrow({ where: { bookingId, billingSeq: 1 } });
+    const voided = await prisma.auditLog.findFirst({ where: { entity: 'Receipt', entityId: first.id, action: 'UPDATE' } });
+    expect(voided?.after).toMatchObject({ status: 'VOIDED' });
+  });
+
+  it('two people reissuing the same receipt at once make one replacement', async () => {
+    const bookingId = await bookingCharged(1000);
+    const call = as(cashierId);
+    const { body } = await call('post', `/bookings/${bookingId}/receipts`, { preparedByName: 'y' });
+    await call('post', `/bookings/${bookingId}/payments`, { amount: 1000, method: 'CASH', kind: 'BALANCE' });
+    const replies = await Promise.all([1, 2].map(() => call('post', `/receipts/${body.receipt.id}/reissue`, { preparedByName: 'y', confirm: true })));
+    expect(replies.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await prisma.receipt.count({ where: { bookingId } })).toBe(2);
   });
 
   it('a non-cash payment pays like cash once a manager verifies it', async () => {

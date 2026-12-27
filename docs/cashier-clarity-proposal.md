@@ -1,6 +1,8 @@
 # Cashier page: making it clear to a first-time user
 
-Status: **proposed, not built.** The layout stays as the client drew it. Rows are
+Status: **approved and built on 2026-12-27** (decisions 87 to 90). The left column is
+the wording before, the right column what the screen says now. The layout stays as
+the client drew it. Rows are
 numbered so they can be argued about by number.
 
 ## 1. Two totals
@@ -41,7 +43,7 @@ Each states a fact worked out from the booking. At most one is marked **Next**.
 |---|---|---|
 | Room | Every night of every room is charged | Which rooms, or how many nights, are not |
 | Payment | Something is charged or paid, and nothing is due | Paid so far and still due, or waiting for a manager |
-| Receipt | Every charge is on a receipt | How much is not on one yet |
+| Receipt | Every charge is on a receipt, and no receipt is out of date | How much is not on one yet, or which receipt is out of date |
 
 **Next** is the first of these that applies: charge the room, take the payment,
 issue the receipt.
@@ -60,7 +62,7 @@ issue the receipt.
 **This exposed a real gap.** If a receipt is issued with ₱14,000 owing and the
 guest then pays it, no new receipt can be issued: "every posted charge is already
 on one". The only way to give the guest a paper showing it paid is to void the
-receipt and issue it again. This may be what "after accepting payment I don't know
+receipt and issue it again. (Now built: decision 90.) This may be what "after accepting payment I don't know
 how to issue new receipt" was about. See question 1.
 
 ## 3. Panel buttons
@@ -92,7 +94,7 @@ date, and bill nothing extra. Proposed name: **"Dates on receipt"**.
 
 | # | Now | Proposed | Why |
 |---|---|---|---|
-| 1 | Revert | **Take charge off** | It deletes the room's charges that aren't on a receipt. It does not undo the last change, bring back an old price, or release the room. "Remove" was rejected because it could mean the room. |
+| 1 | Revert | **Remove charge** | It sits beside "Charged — ₱26,000.00", so the two read as one thought. What it does and doesn't do is in its confirmation (row 82). |
 | 2 | Take all room charges off | Keep | Matches row 1. |
 | 3 | Void (receipt) | Keep | The receipt stays on record and its number is never reused. "Delete" would be false. |
 | 4 | Delete (charge, payment) | Keep | It is gone from the bill. |
@@ -172,7 +174,7 @@ date, and bill nothing extra. Proposed name: **"Dates on receipt"**.
 | 53 | Label | What the receipt will say |
 | 54 | Type; Amount; Edit; Save; Cancel | Keep |
 | 55 | Discount (promo), (senior citizen), (PWD) | Keep |
-| 56 | Refund / correction | Correction. It lowers the bill and pays nothing out, so "Refund" is misleading here. **This name also appears in Reports.** |
+| 56 | Refund / correction | Correction. It lowers the bill and pays nothing out. "Refund" now means only the payment that hands money back. **The Reports column changes too.** Issued receipts keep the wording they were printed with. |
 | 57 | Automatic — from a recorded payment, not editable | Payment already recorded |
 | 58 | Reason (when editing a discount) | Remove. It is required and then thrown away: nothing saves it. |
 | 59 | … off this receipt. It is saved when the receipt is issued. | Keep |
@@ -182,7 +184,7 @@ date, and bill nothing extra. Proposed name: **"Dates on receipt"**.
 | # | Now | Proposed |
 |---|---|---|
 | 60 | Move a room, assign another, or charge that room's own stay to the folio. | Move the guest, add a room, or charge a room. |
-| 61 | Charged to folio (₱…) | Charged (₱…) |
+| 61 | Charged to folio (₱…) | Charged — ₱… |
 | 62 | 2 of 3 nights charged; Charge remaining nights; Charge the stay | Keep |
 | 63 | On an issued receipt — void that receipt to correct it. | On a receipt. Void that receipt to change it. |
 | 64 | Overnight / Day tour | Keep |
@@ -202,11 +204,11 @@ date, and bill nothing extra. Proposed name: **"Dates on receipt"**.
 | 78 | Assign another room to this booking (Ready only); Charge added room as | Keep; Charge it as |
 | 79 | No rooms are currently Ready… | Keep |
 | 80 | … is charged to the folio. | … is charged. |
-| 81 | …'s charges are off the folio.; Room charges are off the folio… | …'s charges are off the bill.; Room charges are off the bill… |
-| 82 | Remove this room's charges from the folio? | Take this room's charges off the bill? The room stays on the booking. |
-| 83 | Take every room's charges off the folio? | Take every room's charges off the bill? The rooms stay on the booking. |
+| 81 | …'s charges are off the folio.; Room charges are off the folio… | …'s charge is removed. The room is still on this booking.; Room charges removed… |
+| 82 | Remove this room's charges from the folio? | Remove …'s charges that are not on a receipt yet? The room stays on this booking. *Only when a price was typed by hand, it adds:* A price typed by hand stays typed: charging the room again uses it. *Or, for a day tour:* The price typed by hand is lost: charging the room again uses the rate plan. |
+| 83 | Take every room's charges off the folio? | Remove every room's charges that are not on a receipt yet? The rooms stay on this booking. (The button: Remove all room charges) |
 | 84 | Whole-resort panel: Save guests; Guests in total, children included; Included in the exclusive rate; guest count questions | Keep |
-| 85 | Whole-resort panel: Charged to folio; … to the folio; … off the folio | Same changes as 61, 80, 81 |
+| 85 | Whole-resort panel: Charged to folio; … to the folio; … off the folio | Same changes as 1, 61 and 80 to 82 |
 
 ### Dates on receipt, Payment history
 
@@ -230,7 +232,7 @@ date, and bill nothing extra. Proposed name: **"Dates on receipt"**.
 | 96 | Current charges | **Next receipt** |
 | 97 | Charges not yet on an issued receipt — this is exactly what the next receipt would cover. | Charges that are not on a receipt yet. |
 | 98 | 2 charge(s) ready to receipt. | 2 charges |
-| 99 | Nothing to bill yet.; No charges posted yet. | Nothing here yet.; No charges yet. |
+| 99 | Nothing to bill yet.; No charges posted yet. | No charges waiting for a receipt. (once; both lines said the same) |
 | 100 | Billing No. … | Will be No. … |
 | 101 | Items; Price; Quantity/Days; Total; Actions | Keep (the receipt's own words) |
 | 102 | Source | Type |
@@ -241,7 +243,7 @@ date, and bill nothing extra. Proposed name: **"Dates on receipt"**.
 | 107 | Remove the manual price and charge the rate plan's price instead? | Drop the typed price and use the rate plan's price? |
 | 108 | Delete this charge from the folio? | Delete this charge from the bill? |
 | 109 | Unapplied payment credit available | The guest has paid this, and it isn't on a receipt yet |
-| 110 | Apply this credit to this receipt | Take it off this receipt |
+| 110 | Apply this credit to this receipt | Take it off this receipt (hidden when there is nothing to take it off) |
 | 111 | Totals for this receipt | Remove (the heading already says it) |
 | 112 | Grand Total | Charges on this receipt |
 | 113 | Deductions | Less payments and discounts |
@@ -268,8 +270,8 @@ date, and bill nothing extra. Proposed name: **"Dates on receipt"**.
 | 124 | A receipt can't be issued yet: every posted charge is already on one. | Every charge is already on a receipt. |
 | 125 | A receipt can't be issued yet: no charges have been posted. | Nothing is charged yet, so there is nothing to put on a receipt. |
 | 126 | … Post the missing charges or lower the discount. | … Add the missing charges or lower the discount. |
-| 127 | … is already charged. Revert that charge first. (three messages) | … is already charged. Take that charge off first. |
-| 128 | … has no charge that can be reverted. A receipted charge needs its receipt voided first. | … has no charge that can be taken off. If it is on a receipt, void that receipt first. |
+| 127 | … is already charged. Revert that charge first. (three messages) | … is already charged. Remove that charge first. |
+| 128 | … has no charge that can be reverted. A receipted charge needs its receipt voided first. | … has no charge that can be removed. If it is on a receipt, void that receipt first. |
 | 129 | … is already receipted while still in-house — switch refused… | … is already on a receipt, so the plan was not changed. Void that receipt first, or check the room out. |
 | 130 | … is already receipted for …; … is still receipted for … | … is already on a receipt for …; … is still on a receipt for … |
 | 131 | … Switch refused. | … The plan was not changed. |
@@ -283,10 +285,21 @@ date, and bill nothing extra. Proposed name: **"Dates on receipt"**.
 
 Messages not listed name a date, amount or room in plain words already and stay.
 
-## 5. Questions
+### New wording for an out-of-date receipt (decision 90)
 
-1. **For the client:** when a guest pays the balance after the receipt was issued,
-   what paper do they get? Today: none, unless the receipt is voided and reissued.
-   Not part of this round.
-2. **Row 1:** is "Take charge off" right for Revert?
-3. **Row 56:** may the name change in Reports too?
+| # | Where | Says |
+|---|---|---|
+| 139 | On the receipt | This receipt is out of date. The guest has paid ₱14,000.00 that it doesn't show. |
+| 140 | On the receipt, after a refund | It shows ₱5,000.00 as paid that has been refunded. |
+| 141 | Its button | Void and reissue |
+| 142 | The confirmation | Take back the guest's copy of …-01 first. It will be void and shows the wrong amount paid. …-02 replaces it and will say: *charges, discounts, payments, balance left* |
+| 143 | Its button | I have the old copy, reissue |
+| 144 | Above the new receipt, not printed | This replaces …-01, which is now void. Take back the guest's copy of …-01 before giving them this one. |
+| 145 | The ordinary Void form | Take back the guest's copy. Once voided it is no longer good. |
+
+## 5. Questions, answered
+
+1. **A guest pays the balance after the receipt was issued:** void it and issue it
+   again showing the full amount paid. Built as decision 90.
+2. **Row 1:** "Remove charge".
+3. **Row 56:** yes, in Reports too.

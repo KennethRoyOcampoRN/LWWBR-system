@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkDiscountReachesBalance } from '../../helpers/discountScenario.js';
 import { createFakeBillingDb } from '../../helpers/fakeBillingDb.js';
 import { checkPaymentVerification } from '../../helpers/paymentVerificationScenario.js';
+import { checkReissue } from '../../helpers/reissueScenario.js';
 import { checkVoidReleasesPayment } from '../../helpers/voidedReceiptScenario.js';
 
 const db = createFakeBillingDb();
@@ -29,7 +30,7 @@ describe('Account balance (decision 59)', () => {
     const { status, body } = await call('/receipts/preview', {});
     expect(status).toBe(200);
     expect(body).toMatchObject({ chargesTotal: 0, paymentsTotal: 2000, outstandingBalance: -2000, amountDue: -2000, deductions: [] });
-    expect(body.issueBlocker).toEqual({ code: 'NO_CHARGES', message: "A receipt can't be issued yet: no charges have been posted." });
+    expect(body.issueBlocker).toEqual({ code: 'NO_CHARGES', message: "Nothing is charged yet, so there is nothing to put on a receipt." });
   });
 
   it('uses the deposit up as charges are posted', async () => {
@@ -82,7 +83,7 @@ describe('Account balance (decision 59)', () => {
     const res = await call('/receipts', { preparedByName: 'yssa', deductions });
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe(code);
-    expect(res.body.error.message).toContain('no charges have been posted');
+    expect(res.body.error.message).toContain('Nothing is charged yet');
     expect(db.rows('receipt')).toHaveLength(0);
   });
 });
@@ -272,6 +273,57 @@ describe('Voiding a receipt (decision 66)', () => {
       (method, path, body) => request(createApp())[method](`/api/v1${path}`).set('Cookie', [`lwwbr_access=${signAccessToken('user_1')}`]).send(body),
       'b1',
     );
+  });
+});
+
+describe('Reissuing a receipt (decision 90)', () => {
+  const call: Parameters<typeof checkReissue>[0] = (method, path, body) =>
+    request(createApp())[method](`/api/v1${path}`).set('Cookie', [`lwwbr_access=${signAccessToken('user_1')}`]).send(body);
+  const outOfDate = async () => (await call('get', '/bookings/b1/receipts')).body.receipts.map((r: { outOfDate: unknown }) => r.outOfDate);
+  const cash = (amount: number) => call('post', '/bookings/b1/payments', { amount, method: 'CASH', kind: 'BALANCE' });
+
+  it('voids the old one, takes the next number and keeps its discount', async () => {
+    charge('c1', 26000);
+    await checkReissue(call, 'b1');
+  });
+
+  it('says nothing when the money is for a charge the next receipt will carry', async () => {
+    charge('c1', 26000);
+    await call('post', '/bookings/b1/receipts', { preparedByName: 'y' });
+    charge('c2', 2000);
+    await cash(2000);
+    expect(await outOfDate()).toEqual([null]);
+    await cash(26000);
+    expect(await outOfDate()).toEqual([{ notShown: 26000, refunded: 0 }]);
+    const { body } = await call('post', `/receipts/${db.rows('receipt')[0]!.id}/reissue`, { preparedByName: 'y' });
+    expect(body.error.details).toMatchObject({ charges: 28000, paid: 28000, balance: 0 });
+    expect(body.error.details.notes[0]).toContain('not on a receipt yet');
+  });
+
+  it('refuses, changing nothing, when a charge would be missing from the new one', async () => {
+    db.insert('booking', { ...db.rows('booking')[0], id: 'b2', status: 'CHECKED_IN' });
+    charge('c1', 1000);
+    db.insert('folioCharge', { ...db.rows('folioCharge')[0], id: 'c2', bookingId: 'b2', description: 'Other room' });
+    await call('post', '/bookings/b1/receipts', { preparedByName: 'y' });
+    await cash(2000);
+    db.rows('booking').find((b) => b.id === 'b2')!.status = 'CHECKED_OUT';
+    const { status, body } = await call('post', `/receipts/${db.rows('receipt')[0]!.id}/reissue`, { preparedByName: 'y', confirm: true });
+    expect([status, body.error.code]).toEqual([409, 'REISSUE_WOULD_DROP_CHARGES']);
+    expect(body.error.message).toContain('Other room');
+    expect(db.rows('receipt').map((r) => r.status === 'VOIDED')).toEqual([false]);
+  });
+
+  it('keeps the old receipt when the new one cannot be written', async () => {
+    charge('c1', 1000);
+    await call('post', '/bookings/b1/receipts', { preparedByName: 'y' });
+    await cash(1000);
+    const create = db.client.receiptBooking.create;
+    db.client.receiptBooking.create = async () => { throw new Error('disk'); };
+    const { status } = await call('post', `/receipts/${db.rows('receipt')[0]!.id}/reissue`, { preparedByName: 'y', confirm: true });
+    db.client.receiptBooking.create = create;
+    expect(status).toBe(500);
+    expect(db.rows('receipt')).toHaveLength(1);
+    expect(db.rows('receipt')[0]!.status).not.toBe('VOIDED');
   });
 });
 

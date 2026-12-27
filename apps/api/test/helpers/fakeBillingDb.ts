@@ -63,6 +63,7 @@ export function createFakeBillingDb() {
       lines: (r) => table('receiptLine').filter((x) => x.receiptId === r.id),
       deductions: (r) => table('receiptDeduction').filter((x) => x.receiptId === r.id),
     },
+    receiptBooking: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
     receiptDeduction: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
     receiptLine: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
   };
@@ -89,6 +90,9 @@ export function createFakeBillingDb() {
   function sortRows(rows: Row[], orderBy: Row | undefined): Row[] {
     if (!orderBy) return rows;
     const [key, direction] = Object.entries(orderBy)[0]!;
+    // By a related row's column, such as a receipt's issuedAt: not supported,
+    // so rows stay in the order they were written.
+    if (typeof direction === 'object') return rows;
     const sign = direction === 'desc' ? -1 : 1;
     return rows.map((r, i) => ({ r, i })).sort((a, b) => sign * (Number(a.r[key]) - Number(b.r[key]) || a.i - b.i)).map((x) => x.r);
   }

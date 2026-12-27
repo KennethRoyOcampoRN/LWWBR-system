@@ -662,7 +662,7 @@ export async function deleteExclusiveCharge(charge: ExclusiveCharge, actor: Bill
 export async function revertExclusive(bookingId: string, actor: BillingActor) {
   const folio = await requireExclusiveFolio(bookingId);
   const open = sortedNights(folio).filter((n) => isCharged(n) && !n.isReceipted && !n.isBandReceipted);
-  if (open.length === 0) throw new ApiError(409, 'ALREADY_RECEIPTED', 'There is no charge that can be taken off. A receipted charge needs its receipt voided first.');
+  if (open.length === 0) throw new ApiError(409, 'ALREADY_RECEIPTED', 'There is no charge that can be removed. If it is on a receipt, void that receipt first.');
   await inRoomTransaction((tx) => unchargeNights(tx, folio, open, actor));
 }
 

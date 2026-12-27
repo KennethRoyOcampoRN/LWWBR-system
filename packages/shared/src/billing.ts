@@ -84,5 +84,5 @@ export const RECEIPT_DEDUCTION_TYPE_LABELS: Record<ReceiptDeductionTypeKey, stri
   DISCOUNT_PROMO: 'Discount (promo)',
   DISCOUNT_SENIOR: 'Discount (senior citizen)',
   DISCOUNT_PWD: 'Discount (PWD)',
-  REFUND_CORRECTION: 'Refund / correction',
+  REFUND_CORRECTION: 'Correction',
 };

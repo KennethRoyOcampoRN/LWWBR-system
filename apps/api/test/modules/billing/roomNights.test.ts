@@ -567,7 +567,7 @@ describe('moving a guest', () => {
   it('refuses when tonight or later is receipted, and can move without correcting', async () => {
     receiptEverything();
     const res = await move({ confirmSplit: true });
-    expect(res.body.error).toMatchObject({ code: 'ROOM_MOVE_RECEIPTED', message: expect.stringContaining('receipted for 6 nights but 1 night was used') });
+    expect(res.body.error).toMatchObject({ code: 'ROOM_MOVE_RECEIPTED', message: expect.stringContaining('on a receipt for 6 nights but 1 night was used') });
     const before = db.rows('folioCharge').length;
     const moved = await move({ moveWithoutSplit: true });
     expect(moved.body.roomChargeNotices[0].message).toContain('add a discount');
@@ -655,7 +655,7 @@ describe('charging a room: dates and plans', () => {
   });
 
   it.each([
-    [null, "Guest count for this room isn't on file — extra-person billing wasn't checked."],
+    [null, "No guest count for this room, so extra guests were not charged."],
     [2, null],
   ])('with a guest count of %s bills no extra line and warns: %s', async (pax, warning) => {
     stay('2026-12-24', '2026-12-26', { pax });
