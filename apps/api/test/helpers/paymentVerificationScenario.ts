@@ -53,7 +53,7 @@ export async function checkPaymentVerification(cashier: Call, manager: Call, boo
   const issued = await cashier('post', `${booking}/receipts`, { preparedByName: 'yssa' });
   expect(issued.status).toBe(201);
   expect(issued.body.receipt).toMatchObject({ grandTotal: 5000, totalAmountDue: 0, outstandingBalance: 0 });
-  expect(issued.body.receipt.deductions.map((d: { label: string; amount: number }) => [d.label, d.amount])).toEqual([
+  expect(issued.body.receipt.deductions.map((d: { label: string; amount: number }) => [d.label.replace(/\) .*/, ')'), d.amount])).toEqual([
     ['Payment received (GCash)', 1000],
     ['Payment received (Bank transfer)', 1000],
     ['Payment received (Card)', 1000],

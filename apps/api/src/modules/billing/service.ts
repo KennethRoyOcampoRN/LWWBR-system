@@ -10,7 +10,7 @@ import {
 import { getStorageAdapter } from '../../adapters/storage/index.js';
 import { ApiError } from '../../lib/apiError.js';
 import { roundMoney, sumMoney } from '../../lib/money.js';
-import { addDays, formatNight, manilaDateKey, nightsOfStay, resolveManilaDate } from '../../lib/manilaDate.js';
+import { addDays, formatNight, manilaDateKey, nightsOfStay, RESORT_TIMEZONE, resolveManilaDate } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
 import { contactFromReceipt, contactToReceipt, knownGuestContact, withTypedContact } from '../bookings/guestContact.js';
 import { billingNumberScope, formatBillingNumber } from '../../lib/receiptNo.js';
@@ -843,12 +843,6 @@ interface ComputedReceiptDeduction {
   label: string;
   amount: number;
   sourcePaymentId: string | null;
-  // Spec.md §13 decision 26 (2026-11-15): when this is a derived
-  // DOWNPAYMENT deduction, when the payment it draws on was actually
-  // taken — "Payment received (Cash)" alone doesn't answer "what is
-  // this?" without opening Payment history. Null for a cashier-typed
-  // deduction, which has no payment behind it to date.
-  paymentSubmittedAt: string | null;
 }
 
 interface ComputedReceiptTotals {
@@ -1024,6 +1018,18 @@ function deriveDownpaymentDraws(available: AvailablePayment[], amountNeeded: num
   return draws;
 }
 
+// "Payment received (Cash) 12/27/2026", so two payments can be told apart
+// (decision 98). The time follows only when another payment on the same
+// receipt has the same date. Saved with the receipt, so it never changes.
+function paymentLabel(draw: DownpaymentDraw, draws: DownpaymentDraw[]): string {
+  const isDateShared = draws.some((d) => d !== draw && manilaDateKey(d.submittedAt) === manilaDateKey(draw.submittedAt));
+  const inManila = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', { timeZone: RESORT_TIMEZONE, ...options }).format(draw.submittedAt);
+  const date = inManila({ year: 'numeric', month: 'numeric', day: 'numeric' });
+  // Newer Node puts a narrow space before AM.
+  const time = inManila({ hour: '2-digit', minute: '2-digit' }).replace(/\s/g, ' ');
+  return `Payment received (${PAYMENT_METHOD_LABELS[draw.method]}) ${date}${isDateShared ? ` ${time}` : ''}`;
+}
+
 // Spec.md §13 decision 18: DOWNPAYMENT deductions are server-derived,
 // never cashier-typed (receiptDeductionInputSchema already rejects one
 // in `input.deductions`). Never refuses: a preview has to answer whatever
@@ -1042,7 +1048,6 @@ async function deriveReceiptDeductions(
     label: deduction.label,
     amount: roundMoney(deduction.amount),
     sourcePaymentId: deduction.sourcePaymentId ?? null,
-    paymentSubmittedAt: null,
   }));
 
   const grandTotal = sumMoney(lines.map((line) => line.amount));
@@ -1061,10 +1066,9 @@ async function deriveReceiptDeductions(
   const draws = input.applyAvailableCredit ? deriveDownpaymentDraws(available, interimDue) : [];
   const downpaymentDeductions: ComputedReceiptDeduction[] = draws.map((draw) => ({
     type: 'DOWNPAYMENT',
-    label: `Payment received (${PAYMENT_METHOD_LABELS[draw.method]})`,
+    label: paymentLabel(draw, draws),
     amount: draw.amount,
     sourcePaymentId: draw.paymentId,
-    paymentSubmittedAt: draw.submittedAt.toISOString(),
   }));
 
   return { deductions: [...clientDeductions, ...downpaymentDeductions], draws, available };
@@ -1610,8 +1614,6 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
             issuedAt: new Date(),
             preparedByName: input.preparedByName,
             lines: { create: totals.lines },
-            // Named one by one: a computed deduction also carries
-            // paymentSubmittedAt, which is for display and has no column.
             deductions: {
               create: totals.deductions.map(({ type, label, amount, sourcePaymentId }) => ({ type, label, amount, sourcePaymentId })),
             },

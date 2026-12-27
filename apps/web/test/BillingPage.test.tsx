@@ -1837,7 +1837,7 @@ describe('BillingPage', () => {
         return jsonResponse(200, {
           ...previewWithRoomCharge,
           deductions: applied
-            ? [{ type: 'DOWNPAYMENT', label: 'Payment received (Cash)', amount: 500, sourcePaymentId: 'payment_1', paymentSubmittedAt: '2026-11-10T00:00:00.000Z' }]
+            ? [{ type: 'DOWNPAYMENT', label: 'Payment received (Cash) 11/10/2026', amount: 500, sourcePaymentId: 'payment_1' }]
             : [],
           totalDeductions: applied ? 500 : 0,
           totalAmountDue: applied ? 1700 : 2200,

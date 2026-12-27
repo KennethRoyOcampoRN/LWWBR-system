@@ -1486,10 +1486,22 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
     expect(res.body.totalAmountDue).toBe(1500);
     // outstandingBalance: 2000 charged, 500 effective (CASH only) paid.
     expect(res.body.outstandingBalance).toBe(1500);
-    // Spec.md §13 decision 26 (2026-11-15): the derived deduction
-    // carries when the payment behind it was actually taken, not just
-    // its method — "Payment received (Cash)" alone doesn't say that.
-    expect(res.body.deductions[0].paymentSubmittedAt).toBe('2026-11-06T00:00:00.000Z');
+    // It says when, on Manila's date (decision 98).
+    expect(res.body.deductions[0].label).toBe('Payment received (Cash) 11/6/2026');
+  });
+
+  it('tells payments apart by date, with the time only for those sharing one', async () => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.booking.findFirst.mockResolvedValue(booking);
+    mockPrisma.setting.findUnique.mockResolvedValue(resortIdentitySetting);
+    mockPrisma.folioCharge.findMany.mockResolvedValue([{ id: 'charge_1', description: 'Room', qty: 1, unitPrice: 2000, status: 'POSTED' }]);
+    const paid = (id: string, submittedAt: string) => ({ id, amount: '500.00', method: 'CASH', status: 'PENDING', submittedAt: new Date(submittedAt), settlements: [] });
+    // The first is still Dec 26 in UTC but Dec 27 in Manila.
+    mockPrisma.payment.findMany.mockResolvedValue([paid('a', '2026-12-26T16:05:09Z'), paid('b', '2026-12-27T06:30:00Z'), paid('c', '2026-12-28T01:00:00Z')]);
+    const res = await request(createApp()).post('/api/v1/bookings/booking_1/receipts/preview').set('Cookie', authCookie()).send({ preparedByName: 'yssa' });
+    expect(res.body.deductions.map((d: { label: string }) => d.label)).toEqual([
+      'Payment received (Cash) 12/27/2026 12:05 AM', 'Payment received (Cash) 12/27/2026 02:30 PM', 'Payment received (Cash) 12/28/2026',
+    ]);
   });
 
   // Spec.md §13 decision 26 (2026-11-15): the client's own finding —

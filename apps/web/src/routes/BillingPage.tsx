@@ -66,16 +66,6 @@ interface ComputedLine {
 
 interface ComputedDeduction extends DraftDeduction {
   amount: number;
-  // Spec.md §13 decision 26 (2026-11-15): when this deduction is a
-  // server-derived DOWNPAYMENT, when the payment behind it was taken
-  // — undefined/null for a cashier-typed deduction, which has no
-  // payment to date. "Payment received (Cash)" alone doesn't say when.
-  // Optional (not just nullable) so the local draft array — which is
-  // DraftDeduction, never actually a ComputedDeduction, and has no
-  // server round-trip to supply this — still satisfies the type when
-  // read by the same deductionColumns/DataTable the server-sourced
-  // rows above also use.
-  paymentSubmittedAt?: string | null;
 }
 
 // Spec.md §13 decision 26 (2026-11-15): unapplied payment credit —
@@ -2244,14 +2234,6 @@ export function BillingPage() {
                         <li key={i} className="flex items-center justify-between gap-2">
                           <span>
                             {d.label}
-                            {/* Spec.md §13 decision 26: the date the
-                                payment behind this was actually taken
-                                — the label alone doesn't say when. */}
-                            {d.paymentSubmittedAt && (
-                              <span className="ml-2 text-ink-secondary">
-                                ({new Date(d.paymentSubmittedAt).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila' })})
-                              </span>
-                            )}
                             <span className="ml-2 rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-ink-secondary">
                               Payment already recorded
                             </span>
@@ -3257,9 +3239,9 @@ function IssuedReceiptView({
               <>
                 <span className="font-medium">Deductions:</span>
                 {receipt.deductions.map((d, i) => (
-                  <div key={i} className="flex justify-between pl-2">
+                  <div key={i} className="flex justify-between gap-2 pl-2">
                     <span>{d.label}</span>
-                    <span>-{formatPeso(d.amount)}</span>
+                    <span className="shrink-0">-{formatPeso(d.amount)}</span>
                   </div>
                 ))}
               </>

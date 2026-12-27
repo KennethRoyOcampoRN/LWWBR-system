@@ -9939,3 +9939,6 @@ starting the day this goes live.
 
 **Guest details on the receipt take less space (97).** No database change. Same labels, in
 two columns with single spacing. Receipts already issued print this way too when opened again.
+
+**Payments on a receipt print their date (98).** No database change. It applies to receipts
+issued from now on, and is the date the payment was recorded.
