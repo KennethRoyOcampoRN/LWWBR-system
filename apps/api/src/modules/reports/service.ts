@@ -1137,7 +1137,8 @@ async function buildReceiptsDetailReport(query: ReportQuery, actor: ReportActor)
       { key: 'guestName', label: 'Guest' },
       { key: 'bookingReferenceNo', label: 'Booking reference' },
       { key: 'grandTotal', label: 'Grand total' },
-      { key: 'downpayment', label: RECEIPT_DEDUCTION_TYPE_LABELS.DOWNPAYMENT },
+      // Deposits, balances and full payments alike.
+      { key: 'downpayment', label: 'Payments on receipt' },
       { key: 'discountPromo', label: RECEIPT_DEDUCTION_TYPE_LABELS.DISCOUNT_PROMO },
       { key: 'discountSenior', label: RECEIPT_DEDUCTION_TYPE_LABELS.DISCOUNT_SENIOR },
       { key: 'discountPwd', label: RECEIPT_DEDUCTION_TYPE_LABELS.DISCOUNT_PWD },
@@ -1153,11 +1154,49 @@ async function buildReceiptsDetailReport(query: ReportQuery, actor: ReportActor)
   };
 }
 
-interface ReceiptsSummaryRow {
+// What receipts add up to, in the owner's words (decision 100). The printed
+// receipt calls everything that lowers the bill a deduction. A report can't:
+// a discount is money given away and a payment is money that came in. Every
+// row reconciles: charges - corrections - discounts - payments = owed.
+interface ReceiptMoney {
+  charges: number;
+  corrections: number;
+  discounts: number;
+  paymentsOnReceipts: number;
+  owedWhenIssued: number;
+}
+const NO_MONEY: ReceiptMoney = { charges: 0, corrections: 0, discounts: 0, paymentsOnReceipts: 0, owedWhenIssued: 0 };
+const RECEIPT_MONEY_COLUMNS: { key: keyof ReceiptMoney; label: string }[] = [
+  { key: 'charges', label: 'Charges' },
+  { key: 'corrections', label: 'Corrections' },
+  { key: 'discounts', label: 'Discounts' },
+  { key: 'paymentsOnReceipts', label: 'Payments on receipts' },
+  // As of each receipt's issue, not today.
+  { key: 'owedWhenIssued', label: 'Owed when issued' },
+];
+// Every type is named, so a new one can't land in a column by accident.
+const DEDUCTION_COLUMN: Record<ReceiptDeductionTypeKey, 'corrections' | 'discounts' | 'paymentsOnReceipts'> = {
+  DOWNPAYMENT: 'paymentsOnReceipts',
+  DISCOUNT_PROMO: 'discounts',
+  DISCOUNT_SENIOR: 'discounts',
+  DISCOUNT_PWD: 'discounts',
+  REFUND_CORRECTION: 'corrections',
+};
+
+function addReceiptMoney(row: ReceiptMoney, receipt: { grandTotal: unknown; totalAmountDue: unknown; deductions: { type: ReceiptDeductionTypeKey; amount: unknown }[] }) {
+  row.charges = roundMoney(row.charges + Number(receipt.grandTotal));
+  for (const deduction of receipt.deductions) {
+    const column = DEDUCTION_COLUMN[deduction.type];
+    row[column] = roundMoney(row[column] + Number(deduction.amount));
+  }
+  row.owedWhenIssued = roundMoney(row.owedWhenIssued + Number(receipt.totalAmountDue));
+}
+
+const totalReceiptMoney = (rows: ReceiptMoney[]) =>
+  Object.fromEntries(RECEIPT_MONEY_COLUMNS.map(({ key }) => [key, sumMoney(rows.map((row) => row[key]))])) as unknown as ReceiptMoney;
+
+interface ReceiptsSummaryRow extends ReceiptMoney {
   period: string;
-  grossTotal: number;
-  totalDeductions: number;
-  netTotal: number;
   receiptCount: number;
   voidedCount: number;
 }
@@ -1200,7 +1239,7 @@ async function buildReceiptsSummaryReport(query: ReportQuery, actor: ReportActor
 
   const byPeriod = new Map<string, ReceiptsSummaryRow>();
   for (const period of periods) {
-    byPeriod.set(period, { period, grossTotal: 0, totalDeductions: 0, netTotal: 0, receiptCount: 0, voidedCount: 0 });
+    byPeriod.set(period, { period, ...NO_MONEY, receiptCount: 0, voidedCount: 0 });
   }
 
   for (const receipt of receipts) {
@@ -1214,20 +1253,15 @@ async function buildReceiptsSummaryReport(query: ReportQuery, actor: ReportActor
 
     if (receipt.status === 'VOIDED') {
       bucket.voidedCount += 1;
-      continue; // never contributes to gross/deductions/net — see this function's own header comment
+      continue; // never contributes to the money columns — see this function's own header comment
     }
-    const deductionsTotal = sumMoney(receipt.deductions.map((deduction) => Number(deduction.amount)));
-    bucket.grossTotal = roundMoney(bucket.grossTotal + Number(receipt.grandTotal));
-    bucket.totalDeductions = roundMoney(bucket.totalDeductions + deductionsTotal);
-    bucket.netTotal = roundMoney(bucket.netTotal + Number(receipt.totalAmountDue));
+    addReceiptMoney(bucket, receipt);
     bucket.receiptCount += 1;
   }
 
   const rows = periods.map((period) => byPeriod.get(period)!);
   const grandTotal = {
-    grossTotal: sumMoney(rows.map((row) => row.grossTotal)),
-    totalDeductions: sumMoney(rows.map((row) => row.totalDeductions)),
-    netTotal: sumMoney(rows.map((row) => row.netTotal)),
+    ...totalReceiptMoney(rows),
     receiptCount: rows.reduce((sum, row) => sum + row.receiptCount, 0),
     voidedCount: rows.reduce((sum, row) => sum + row.voidedCount, 0),
   };
@@ -1237,32 +1271,24 @@ async function buildReceiptsSummaryReport(query: ReportQuery, actor: ReportActor
     rows: rows as unknown as Record<string, unknown>[],
     csvColumns: [
       { key: 'period', label: granularity === 'day' ? 'Date' : 'Month' },
-      { key: 'grossTotal', label: 'Gross' },
-      { key: 'totalDeductions', label: 'Deductions' },
-      { key: 'netTotal', label: 'Net' },
+      ...RECEIPT_MONEY_COLUMNS,
       { key: 'receiptCount', label: 'Receipts issued' },
-      { key: 'voidedCount', label: 'Voided' },
+      { key: 'voidedCount', label: 'Receipts voided' },
     ],
   };
 }
 
-interface ReceiptsByCashierRow {
+interface ReceiptsByCashierRow extends ReceiptMoney {
   cashierId: string;
   cashierName: string;
   issuedCount: number;
-  grossTotal: number;
-  totalDeductions: number;
-  netTotal: number;
   voidedCount: number;
 }
 
-// Client-confirmed use #3, shift reconciliation — grouped by the
-// issuing user (Receipt.issuedById), not by shift directly: Receipt has
-// no Shift FK, and the shift roster UI is itself dormant (spec.md §13
-// decision 9); a cashier reconciling one shift filters this report's
-// own from/to range to that shift's hours instead. Same voided
-// handling as receipts-summary: voidedCount is its own column, never
-// folded into gross/deductions/net.
+// Client-confirmed use #3, grouped by who issued each receipt. It can't check
+// a cash drawer: a payment counts under whoever issued the receipt, not
+// whoever took the money (decision 100). Same voided handling as
+// receipts-summary: its own count, never folded into the money columns.
 async function buildReceiptsByCashierReport(query: ReportQuery, actor: ReportActor): Promise<ReportResult> {
   if (actor.permissions['report:view'] === 'DEPARTMENT') {
     throw new ApiError(403, 'FORBIDDEN', 'Receipts by cashier is a property-wide report; your report access is department-scoped.');
@@ -1287,30 +1313,23 @@ async function buildReceiptsByCashierReport(query: ReportQuery, actor: ReportAct
       cashierId: receipt.issuedById,
       cashierName: receipt.issuedBy.fullName,
       issuedCount: 0,
-      grossTotal: 0,
-      totalDeductions: 0,
-      netTotal: 0,
+      ...NO_MONEY,
       voidedCount: 0,
     };
     if (receipt.status === 'VOIDED') {
       existing.voidedCount += 1;
     } else {
-      const deductionsTotal = sumMoney(receipt.deductions.map((deduction) => Number(deduction.amount)));
       existing.issuedCount += 1;
-      existing.grossTotal = roundMoney(existing.grossTotal + Number(receipt.grandTotal));
-      existing.totalDeductions = roundMoney(existing.totalDeductions + deductionsTotal);
-      existing.netTotal = roundMoney(existing.netTotal + Number(receipt.totalAmountDue));
+      addReceiptMoney(existing, receipt);
     }
     byCashier.set(receipt.issuedById, existing);
   }
 
-  const rows = [...byCashier.values()].sort((a, b) => b.grossTotal - a.grossTotal);
+  const rows = [...byCashier.values()].sort((a, b) => b.charges - a.charges);
   const summary = {
     byCashier: rows,
     grandTotal: {
-      grossTotal: sumMoney(rows.map((row) => row.grossTotal)),
-      totalDeductions: sumMoney(rows.map((row) => row.totalDeductions)),
-      netTotal: sumMoney(rows.map((row) => row.netTotal)),
+      ...totalReceiptMoney(rows),
       issuedCount: rows.reduce((sum, row) => sum + row.issuedCount, 0),
       voidedCount: rows.reduce((sum, row) => sum + row.voidedCount, 0),
     },
@@ -1320,12 +1339,10 @@ async function buildReceiptsByCashierReport(query: ReportQuery, actor: ReportAct
     summary,
     rows: rows as unknown as Record<string, unknown>[],
     csvColumns: [
-      { key: 'cashierName', label: 'Cashier' },
+      { key: 'cashierName', label: 'Issued by' },
       { key: 'issuedCount', label: 'Receipts issued' },
-      { key: 'grossTotal', label: 'Gross' },
-      { key: 'totalDeductions', label: 'Deductions' },
-      { key: 'netTotal', label: 'Net' },
-      { key: 'voidedCount', label: 'Voided' },
+      ...RECEIPT_MONEY_COLUMNS,
+      { key: 'voidedCount', label: 'Receipts voided' },
     ],
   };
 }

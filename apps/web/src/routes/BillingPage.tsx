@@ -965,11 +965,8 @@ export function BillingPage() {
   // 18's entire backend half reachable — recording a payment here is
   // the only way the balance ever moves, a DOWNPAYMENT deduction is
   // ever derived, or Receipt.outstandingBalance is ever anything but
-  // the full amount. void runPreview() afterward so a CASH payment's
-  // effect on the balance/derived deduction shows immediately, exactly
-  // the "effective on record" decision 18 itself describes — a non-
-  // cash payment still shows up in the list below, just marked as
-  // awaiting verification rather than moving anything yet.
+  // the full amount. void runPreview() afterward so its effect
+  // on the balance and the receipt draft shows immediately.
   function changePaymentForm(change: Partial<typeof EMPTY_PAYMENT_FORM>) {
     setPaymentForm((f) => ({ ...f, ...change }));
     // A confirmation only covers the refund it was shown for.

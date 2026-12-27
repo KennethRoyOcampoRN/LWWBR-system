@@ -1053,6 +1053,7 @@ describe('GET /api/v1/reports/receipts-detail, receipts-summary, receipts-by-cas
       expect(res.status).toBe(200);
       expect(res.headers['content-type']).toContain('text/csv');
       expect(res.text).toContain('Billing No.');
+      expect(res.text).toContain('Grand total,Payments on receipt,Discount (promo)');
       expect(res.text).toContain('83887-08242026-01');
     });
   });
@@ -1082,7 +1083,7 @@ describe('GET /api/v1/reports/receipts-detail, receipts-summary, receipts-by-cas
       const day24 = rows.find((r: { period: string }) => r.period === '2026-08-24');
       const day25 = rows.find((r: { period: string }) => r.period === '2026-08-25');
       expect(day24.receiptCount).toBe(1);
-      expect(day24.grossTotal).toBe(1000);
+      expect(day24.charges).toBe(1000);
       expect(day25.receiptCount).toBe(0);
     });
 
@@ -1105,7 +1106,7 @@ describe('GET /api/v1/reports/receipts-detail, receipts-summary, receipts-by-cas
       expect(monthRes.body.report.rows[0].period).toBe('2026-08');
     });
 
-    it('excludes a voided receipt from gross/deductions/net but counts it in voidedCount', async () => {
+    it('excludes a voided receipt from the money columns but counts it in voidedCount', async () => {
       mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_MANAGER'));
       mockPrisma.receipt.findMany.mockResolvedValue([
         {
@@ -1132,10 +1133,30 @@ describe('GET /api/v1/reports/receipts-detail, receipts-summary, receipts-by-cas
       const day24 = res.body.report.rows.find((r: { period: string }) => r.period === '2026-08-24');
       expect(day24.receiptCount).toBe(1);
       expect(day24.voidedCount).toBe(1);
-      expect(day24.grossTotal).toBe(2200);
-      expect(day24.totalDeductions).toBe(1100);
-      expect(day24.netTotal).toBe(1100);
+      expect(day24).toMatchObject({ charges: 2200, paymentsOnReceipts: 1100, owedWhenIssued: 1100 });
       expect(res.body.report.summary.grandTotal.voidedCount).toBe(1);
+    });
+
+    // The client's own question: "why is 185000 part of deduction, it is payment".
+    it.each(['receipts-summary', 'receipts-by-cashier'])('%s keeps payments, discounts and corrections apart, and they add up', async (key) => {
+      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_MANAGER'));
+      const receipt = (grandTotal: string, totalAmountDue: string, deductions: { type: string; amount: string }[]) => ({
+        issuedById: 'u1', issuedBy: { id: 'u1', fullName: 'Yssa' }, issuedAt: new Date('2026-08-24T09:00:00+08:00'), status: 'ISSUED', grandTotal, totalAmountDue, deductions,
+      });
+      mockPrisma.receipt.findMany.mockResolvedValue([
+        receipt('228700.00', '43700.00', [{ type: 'DOWNPAYMENT', amount: '90000.00' }, { type: 'DOWNPAYMENT', amount: '95000.00' }]),
+        receipt('10000.00', '6200.10', [
+          { type: 'DISCOUNT_PROMO', amount: '1000.00' },
+          { type: 'DISCOUNT_SENIOR', amount: '2000.00' },
+          { type: 'DISCOUNT_PWD', amount: '499.90' },
+          { type: 'REFUND_CORRECTION', amount: '300.00' },
+        ]),
+      ]);
+      const res = await request(createApp()).get(`/api/v1/reports/${key}?from=2026-08-24&to=2026-08-24`).set('Cookie', authCookie());
+      const expected = { charges: 238700, corrections: 300, discounts: 3499.9, paymentsOnReceipts: 185000, owedWhenIssued: 49900.1 };
+      expect(res.body.report.rows).toMatchObject([expected]);
+      expect(res.body.report.summary.grandTotal).toMatchObject(expected);
+      expect(expected.charges - expected.corrections - expected.discounts - expected.paymentsOnReceipts).toBeCloseTo(expected.owedWhenIssued, 2);
     });
 
     it('exports receipts-summary as CSV', async () => {
@@ -1148,7 +1169,7 @@ describe('GET /api/v1/reports/receipts-detail, receipts-summary, receipts-by-cas
 
       expect(res.status).toBe(200);
       expect(res.headers['content-type']).toContain('text/csv');
-      expect(res.text).toContain('Date,Gross,Deductions,Net,Receipts issued,Voided');
+      expect(res.text).toContain('Date,Charges,Corrections,Discounts,Payments on receipts,Owed when issued,Receipts issued,Receipts voided');
     });
   });
 
@@ -1195,12 +1216,14 @@ describe('GET /api/v1/reports/receipts-detail, receipts-summary, receipts-by-cas
       const yssa = rows.find((r: { cashierName: string }) => r.cashierName === 'Yssa');
       expect(yssa.issuedCount).toBe(1);
       expect(yssa.voidedCount).toBe(1);
-      expect(yssa.grossTotal).toBe(2200); // the voided 800 never counted
-      expect(yssa.netTotal).toBe(1100);
+      expect(yssa.charges).toBe(2200); // the voided 800 never counted
+      expect(yssa.paymentsOnReceipts).toBe(1100);
+      expect(yssa.discounts).toBe(0);
+      expect(yssa.owedWhenIssued).toBe(1100);
       const ana = rows.find((r: { cashierName: string }) => r.cashierName === 'Ana');
       expect(ana.issuedCount).toBe(1);
       expect(ana.voidedCount).toBe(0);
-      expect(summary.grandTotal.grossTotal).toBe(2700);
+      expect(summary.grandTotal.charges).toBe(2700);
       expect(summary.grandTotal.voidedCount).toBe(1);
     });
 
@@ -1214,7 +1237,7 @@ describe('GET /api/v1/reports/receipts-detail, receipts-summary, receipts-by-cas
 
       expect(res.status).toBe(200);
       expect(res.headers['content-type']).toContain('text/csv');
-      expect(res.text).toContain('Cashier,Receipts issued,Gross,Deductions,Net,Voided');
+      expect(res.text).toContain('Issued by,Receipts issued,Charges,Corrections,Discounts,Payments on receipts,Owed when issued,Receipts voided');
     });
   });
 

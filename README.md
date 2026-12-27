@@ -9979,3 +9979,9 @@ DELETE FROM "Permission" WHERE key = 'payment:verify';
 ```
 
 5. Deploy the API and web app together, and reload every open page.
+
+**Receipt reports name each figure for what it is (100).** No database change. "Gross,
+Deductions, Net" are now Charges, Corrections, Discounts, Payments on receipts and Owed when
+issued, for past dates too. "By cashier" is now "by who issued them". The CSV headers changed
+as well, so any spreadsheet that reads the old ones needs updating. The printed receipt is
+unchanged.

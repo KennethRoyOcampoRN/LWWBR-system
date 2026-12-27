@@ -195,10 +195,11 @@ interface VoidTotal {
 // Which date and whose name a receipt report goes by. They differ on purpose,
 // so each says so: nobody should try to make the two void counts match.
 const BY_ISSUE = 'By the date each receipt was issued. A receipt voided later still counts under its issue date.';
+const ON_RECEIPTS = 'Payments are those shown on the receipts, not money collected that day.';
 const REPORT_BASIS: Partial<Record<ReportKey, string>> = {
   'receipts-detail': BY_ISSUE,
-  'receipts-summary': BY_ISSUE,
-  'receipts-by-cashier': `${BY_ISSUE} Voids are counted under whoever issued the receipt.`,
+  'receipts-summary': `${BY_ISSUE} ${ON_RECEIPTS}`,
+  'receipts-by-cashier': `${BY_ISSUE} Voids and payments are counted under whoever issued the receipt, even if someone else took the payment. ${ON_RECEIPTS}`,
   'receipts-voids': 'By the date each receipt was voided, and who voided it. The other receipt reports go by the date of issue, so their void counts can differ.',
   deletions: 'By the date each was deleted or marked no-show, and who did it. The amounts are what was recorded at that moment. What happened on the number since is looked up now.',
 };
