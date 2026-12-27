@@ -139,7 +139,7 @@ describe.skipIf(!url)('Stock history, on Postgres', () => {
     const { exportStockMovements } = await import('../../../src/modules/stock/service.js');
     const range = { from: '2027-03-01', to: '2027-03-31' };
     expect((await exportStockMovements({ kind: 'totals', ...range })).split('\r\n')).toEqual([
-      'Item,Unit,Starting quantity,Used,Received,Corrected up,Corrected down,Net', `${name} (deleted),pcs,0,60,100,5,5,40`, '',
+      '\uFEFFItem,Unit,Starting quantity,Used,Received,Corrected up,Corrected down,Net', `${name} (deleted),pcs,0,60,100,5,5,40`, '',
     ]);
     const rows = (await exportStockMovements({ kind: 'movements', ...range })).trim().split('\r\n');
     expect(rows).toHaveLength(64);

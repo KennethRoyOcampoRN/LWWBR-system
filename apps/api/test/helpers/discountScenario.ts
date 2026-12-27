@@ -20,6 +20,6 @@ export async function checkDiscountReachesBalance(call: Call, bookingId: string)
   expect(await draft()).toMatchObject({ amountDue: 0, outstandingBalance: 0 });
 
   // Voiding takes the discount back with everything else.
-  await call('post', `/receipts/${receipt.id}/void`, { voidReason: 'x' });
+  await call('post', `/receipts/${receipt.id}/void`, { reason: 'WRONG_DISCOUNT' });
   expect(await draft()).toMatchObject({ discountsTotal: 0, amountDue: 5000 });
 }

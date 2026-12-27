@@ -34,7 +34,7 @@ export async function checkVoidReleasesPayment(call: Call, bookingId: string) {
   expect(refused.status).toBe(409);
   expect(refused.body.error.message).toBe(`This payment is on receipt ${first.body.receipt.billingNumberFull}. Void that receipt first, then delete the payment.`);
 
-  expect((await call('post', `/receipts/${first.body.receipt.id}/void`, { voidReason: 'Guest moved room' })).status).toBe(200);
+  expect((await call('post', `/receipts/${first.body.receipt.id}/void`, { reason: 'ROOMS_CHANGED' })).status).toBe(200);
   expect(await draft()).toMatchObject({ grandTotal: 26000, totalDeductions: 12000, totalAmountDue: 14000 });
 
   const second = await call('post', `${booking}/receipts`, { preparedByName: 'yssa' });
@@ -43,7 +43,7 @@ export async function checkVoidReleasesPayment(call: Call, bookingId: string) {
   // The standing receipt still holds the payment.
   expect((await call('delete', payment)).status).toBe(409);
 
-  await call('post', `/receipts/${second.body.receipt.id}/void`, { voidReason: 'Payment typed wrong' });
+  await call('post', `/receipts/${second.body.receipt.id}/void`, { reason: 'WRONG_PAYMENT' });
   expect((await call('delete', payment)).status).toBe(204);
   expect(await draft()).toMatchObject({ totalDeductions: 0, totalAmountDue: 26000 });
 }

@@ -98,7 +98,7 @@ const ACTIONS: [name: string, run: (ui: Ui) => Promise<void>, success: string, s
   ['exclusive: change the guests', async (ui) => { await click(ui, 'Manage rooms'); fill('Guests in total, children included', '30'); await click(ui, 'Save guests'); }, '30 guests saved.', /^Manage rooms/, true, true],
   ['exclusive: assign rooms', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Select all 1 Ready rooms'); await click(ui, 'Assign rooms'); }, 'R02 assigned.', /^Manage rooms/, true, true],
   ['exclusive: move a guest', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Move'); await ui.selectOptions(await screen.findByLabelText('Move to (Ready only)'), 'r2'); await click(ui, 'Move guest'); }, 'Moved from R01 to R02.', /^Manage rooms/, true, true],
-  ['void a receipt', async (ui) => { await click(ui, 'Void'); fill('Reason', 'r'); await click(ui, 'Confirm void'); }, 'Voided. Its charges are back under Next receipt, and its payments can be used again.', /^X-00/],
+  ['void a receipt', async (ui) => { await click(ui, 'Void'); await ui.click(screen.getByRole('radio', { name: 'Wrong price or charge' })); await click(ui, 'Confirm void'); }, 'Voided. Its charges are back under Next receipt, and its payments can be used again.', /^X-00/],
   ['check the guest in', (ui) => click(ui, 'Check in guest'), 'The guest is checked in.', /^(Ana|Has this)/],
 ];
 
@@ -362,7 +362,7 @@ describe('panels, the strip and reissuing (decisions 87 to 90)', () => {
     expect(screen.getByRole('link', { name: 'Open the bill for R05' })).toHaveAttribute('href', '/billing/b2');
     // Up to date, so there is nothing to reissue.
     expect(screen.queryByRole('button', { name: 'Void and reissue' })).not.toBeInTheDocument();
-    fill('Reason', 'wrong guest');
+    await ui.click(screen.getByRole('radio', { name: 'Guest cancelled' }));
     await click(ui, 'Confirm void');
     // Still there after the form has closed, when it has to be typed.
     expect(await screen.findByText(/^Voided\..*Type again: Senior, ₱1,000\.00.*R05 \(cancelled\)/)).toHaveAttribute('role', 'status');

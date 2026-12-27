@@ -1568,7 +1568,7 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
           try {
             await tx.receipt.update({
               where: { id: replaces.id, status: { not: 'VOIDED' } },
-              data: { status: 'VOIDED', voidedById: actor.id, voidedAt: new Date(), voidReason: `Reissued as ${formatBillingNumber(scope, seq)} to show what the guest has paid` },
+              data: { status: 'VOIDED', voidedById: actor.id, voidedAt: new Date(), voidReasonKey: 'REISSUED_FOR_PAYMENT', voidReason: `Reissued as ${formatBillingNumber(scope, seq)} to show what the guest has paid` },
             });
           } catch (err) {
             if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') throw new ApiError(409, 'ALREADY_VOIDED', 'This receipt is already voided.');
@@ -1867,10 +1867,17 @@ export async function voidReceipt(id: string, input: VoidReceiptInput, actor: Bi
   if (existing.status === 'VOIDED') {
     throw new ApiError(409, 'ALREADY_VOIDED', 'This receipt is already voided.');
   }
-  const receipt = await prisma.receipt.update({
-    where: { id },
-    data: { status: 'VOIDED', voidedById: actor.id, voidedAt: new Date(), voidReason: input.voidReason },
-    include: RECEIPT_INCLUDE,
-  });
+  // Only the first of two people voiding at once is recorded, so the reason
+  // and name on it are never overwritten.
+  const receipt = await prisma.receipt
+    .update({
+      where: { id, status: { not: 'VOIDED' } },
+      data: { status: 'VOIDED', voidedById: actor.id, voidedAt: new Date(), voidReasonKey: input.reason, voidReason: input.note || null },
+      include: RECEIPT_INCLUDE,
+    })
+    .catch((err: unknown) => {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') throw new ApiError(409, 'ALREADY_VOIDED', 'This receipt is already voided.');
+      throw err;
+    });
   return receiptToJson(receipt);
 }

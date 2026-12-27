@@ -1573,10 +1573,18 @@ describe('BillingPage', () => {
     // now — no "Past receipts" button to click first.
     await waitFor(() => expect(screen.getAllByText('83887-11042026-01').length).toBeGreaterThan(0));
     await user.click(screen.getAllByRole('button', { name: 'Void' })[0]!);
-    await user.type(screen.getByLabelText('Reason'), 'Issued with the wrong billing number');
+    // Nothing chosen beforehand, and what Void and reissue records isn't offered.
+    for (const radio of screen.getAllByRole('radio', { name: /Wrong|Guest cancelled|Room cancelled|Other/ })) expect(radio).not.toBeChecked();
+    expect(screen.queryByRole('radio', { name: /Reissued/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirm void' })).toBeDisabled();
+    await user.click(screen.getByRole('radio', { name: 'Other' }));
+    expect(screen.getByRole('button', { name: 'Confirm void' })).toBeDisabled();
+    await user.type(screen.getByLabelText('Note'), 'Torn copy');
+    expect(screen.getByRole('button', { name: 'Confirm void' })).toBeEnabled();
+    await user.click(screen.getByRole('radio', { name: 'Wrong booking number' }));
     await user.click(screen.getByRole('button', { name: 'Confirm void' }));
 
-    await waitFor(() => expect(voidedBody).toEqual({ voidReason: 'Issued with the wrong billing number' }));
+    await waitFor(() => expect(voidedBody).toEqual({ reason: 'WRONG_BOOKING_NUMBER', note: 'Torn copy' }));
     await waitFor(() => expect(screen.getAllByText('Voided').length).toBeGreaterThan(0));
     expect(screen.queryByRole('button', { name: 'Void' })).not.toBeInTheDocument();
   });

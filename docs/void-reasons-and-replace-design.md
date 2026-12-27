@@ -1,8 +1,10 @@
 # Void reasons and replacing a booking: design
 
-Status: **proposed, not built.** Questions are in section 9.
+Status: section 2 and the voids report are **built** (spec.md §13 decision 95). The deletion
+log (section 4) is **waiting for approval**. Delete and the popup follow it. Questions are in
+section 9.
 
-## 1. What was checked
+## 1. What was checked, before any of this was built
 
 | Question | Answer |
 |---|---|
@@ -11,11 +13,11 @@ Status: **proposed, not built.** Questions are in section 9.
 | Does cancelling refuse when a receipt exists? | **No.** It goes through and says nothing, and the receipt stays valid. |
 | Can a checked-in booking be cancelled? | **No.** Checked in leads only to checked out. |
 | What happens today with a number already in use? | If both are billed per room, **the second is added with no warning** and they share a bill. It is refused only when one is exclusive. |
-| Is there an honest reason to use a number twice? | **Yes.** A group can arrive in more than one entry under one number. See section 4. |
+| Is there an honest reason to use a number twice? | **Yes.** A group can arrive in more than one entry under one number. See section 6. |
 | Is creating a booking one step in the database? | **No.** The booking, the room statuses and the charges are saved one after another. Cancelling is the same. Replace needs both rebuilt as one step. |
 | Who can void? | System Admin, Resort Manager, Ops Safety Supervisor and Cashier. **Admin Head and Admin Staff can enter and check in bookings but can't void.** |
 
-## 2. The void reasons
+## 2. The void reasons (approved by the client)
 
 | Shown to the cashier | Stored as | When |
 |---|---|---|
@@ -57,14 +59,116 @@ A new report, **Receipts: voids**, for a range of dates:
 - **Counted on the day of the void**, by the person who voided. The existing reports
   count by issue date, so the numbers can differ. Each will say which it uses.
 - "Amount voided" is what the receipts were for, not money lost: most are issued again.
+- The client filters in Excel, so the CSV has every column above, plus the booking number.
 - The receipts detail report gains Reason and Note columns.
 - Same access as the other receipt reports.
 
-## 4. A number already in use: what the popup asks
+## 4. The deletion log
 
-**There have to be two ways forward, not one.** The second half of a group arriving
-under the same number is normal, and today it just works. If the only choices were
-Replace and Go back, that cashier would be pushed into cancelling the first half.
+This is the control that replaces everything stricter. A cashier can take ₱5,000, record it,
+delete the booking and keep the cash. The client has accepted that, and wants managers to
+see it.
+
+### What is written
+
+One row per deletion, in its own table, saved in the same step as the deletion. There is no
+deletion without a row. The app has no way to change or remove one.
+
+| Written on the row | Example |
+|---|---|
+| What was deleted | Booking, or one payment (see "The ways around it") |
+| How | Deleted, or replaced |
+| Booking number, guest | 11111, Ana Cruz |
+| State, and stay | Booked, not arrived. Dec 27 to Dec 29 |
+| Rooms | R01, R02, R03 |
+| Entered by, and when | M. Santos, Dec 27, 9:14 AM |
+| Every charge | Overnight R01, ₱9,000.00, and so on |
+| **Total charged** | ₱27,000.00 |
+| **Every payment** | ₱5,000.00, Cash, Downpayment, recorded by J. Santos, Dec 27, 8:40 PM |
+| **Total paid, and how much was cash** | ₱5,000.00, of which cash ₱5,000.00 |
+| Receipts already voided | 11111-12272026-01, ₱27,000.00 |
+| Meals not billed, items on loan, key deposit | None |
+| **Reason, note** | Wrong booking number |
+| **Deleted by, and when** | J. Santos, Dec 27, 9:14 PM |
+
+- **Copied, not linked.** Names, rooms and amounts are written as they were. Renaming a guest,
+  a room or a member of staff later changes nothing here.
+- **A refund counts against the total paid.** A rejected payment is listed but not counted.
+- **Soft delete.** The booking is marked deleted and disappears from every cashier screen, and
+  its payments leave the manager's pending list. Its charges and payments stay in the database
+  exactly as they were.
+- **The reason is from the same list as voids**, without "Reissued". Other needs a note.
+
+### What the manager sees
+
+A new report, **Deleted bookings**, next to the voids report and with the same access:
+
+    Deleted bookings, Dec 1 to Dec 31        By the date of deletion, and who deleted
+
+    WITH PAYMENTS: 2 deletions, ₱8,000.00 paid, ₱8,000.00 of it cash
+
+      ₱5,000.00 cash     deleted by J. Santos, Dec 27, 9:14 PM
+      11111, Ana Cruz    R01, R02, R03    charged ₱27,000.00
+      Wrong booking number
+      ENTERED AGAIN      no booking 11111 since
+
+      ₱3,000.00 cash     deleted by M. Santos, Dec 20, 2:05 PM
+      22222, Ben Reyes   R05              charged ₱4,500.00
+      Room cancelled or changed
+      Entered again      ₱3,000.00 paid on 22222 since
+
+    By person     Deletions with payments     Paid     Of it cash
+
+    NO PAYMENTS: 6 deletions                                          (one line each)
+
+- **Deletions with payments come first**, in their own section, with the amount in red as the
+  largest thing on the row. Empty ones are a plain list below.
+- **"Entered again" is what separates a correction from missing money.** Both look the same
+  when deleted: a payment disappears. A correction is followed by the same number with the
+  payment recorded again. It is looked up when the report is opened, never stored on the row,
+  and it is a hint: a number typed wrong comes back under a different one.
+- **In the CSV**, one row per deletion: Deleted at, Deleted by, What, How, Booking number,
+  Guest, State, Rooms, Arrival, Departure, Total charged, Total paid, Cash, Other methods, Each
+  payment, Reason, Note, Entered at, Entered by, Voided receipts, Entered again.
+
+### The ways around it
+
+Checked in the code. A log of deleted bookings alone would miss the first two.
+
+| Route | Today | Proposed |
+|---|---|---|
+| **Delete only the payment**, then the now empty booking | Payment history has a Delete button for cashiers. It asks for no reason. The only trace is a raw line in the audit extract. | **The same log**, with a reason, as "one payment", in the With payments section. The booking's own row also lists payments deleted from it earlier. |
+| **Cancel or mark no-show** instead of deleting | The booking leaves the cashier's list with its payment. No report shows it. | **Delete replaces Cancel booking**, so there is one action to learn and one log. **No-show is logged too**, and stays a no-show. |
+| Record a refund that never happened | Listed for a manager to verify, like any payment. | No change. |
+| Never record the payment | Nothing in any system shows it. | Can't be solved here. |
+
+## 5. Deleting a booking
+
+Where Cancel booking is now, at the top of the bill, before or after check-in:
+
+    Delete booking 11111, Ana Cruz?
+
+    R01, R02 and R03 will be released.
+    ₱27,000.00 of charges and ₱5,000.00 of payments (cash) will leave your screens.
+    This is recorded with your name for the manager.
+
+    Why?   [the reasons]      Note (optional)
+
+    [Keep booking]   [Delete booking]
+
+- **A receipt still standing is the one hard stop.** It must be voided first, with a reason.
+  "Void receipt…" is offered there. Someone who can't void is told: "Ask a cashier or manager
+  to void it."
+- **A room that has already checked out is a warning**: "R03 has already stayed and checked
+  out." Its room status is left alone, since someone else may be in it by now.
+- **After check-in it asks if the rooms need cleaning.** Yes makes them Dirty with a
+  housekeeping ticket, no makes them Ready.
+- **Meals not billed and items on loan are named**, because nothing will bill or chase them
+  afterwards.
+- **Other bookings under the number are not touched**, and are named.
+- Afterwards the page offers "Enter 11111 again".
+
+## 6. A number already in use: the popup
 
     11111 is already in use
 
@@ -73,123 +177,70 @@ Replace and Go back, that cashier would be pushed into cancelling the first half
     Rooms       R01, R02, R03
     Dates       Dec 27 to Dec 29
     Charges     ₱27,000.00
-    Payments    ₱5,000.00
+    Payments    ₱5,000.00, cash
     Receipt     None
 
-    You are entering: Ana Cruz, R01 and R02, Dec 27 to Dec 29
+    You are entering: Ben Reyes, R01 and R02, Mar 3 to Mar 5
+
+    ! Different guest: this booking is for Ana Cruz. You are entering Ben Reyes.
+    ! Different dates: Dec 27 to Dec 29, and Mar 3 to Mar 5. This number may have been
+      used before for someone else.
 
     [Go back]   [Add to this bill]   [Replace this booking…]
 
+- **The warnings inform. They don't block.** No tick box, and no button is turned off by one.
+- **Names** are compared ignoring capitals and spaces. **Dates** warn when the two stays don't
+  touch: one ending the day the other starts counts as together.
 - **Go back** has the focus. Enter and Escape both go back. Nothing typed is lost.
 - **Add to this bill** is what happens silently today: both stand, on one bill.
-- It also shows meals not billed yet, items on loan, a key deposit and prices agreed by
-  hand, when there are any.
-- **More than one booking under the number**: each is listed, each with its own Replace.
-- It appears on both forms that take a number: pre-arrival on Cashier, and Check in on
-  Units.
+- **Replace** opens section 5's confirmation, with the reason and what will be lost, and what is
+  being entered below it. One more click does both.
+- More than one booking under the number: each is listed, each with its own Replace.
+- It appears on both forms that take a number: pre-arrival on Cashier, and Check in on Units.
 
-| What the number already has | What happens |
-|---|---|
-| Only cancelled bookings or no-shows | No question. It is entered (decision 94). |
-| A booking not yet arrived, or checked in | The popup. |
-| A stay with any room already checked out | The popup **without Replace**. That stay happened. Add to the bill, or go back and use another number. |
-| An exclusive booking, or an exclusive one being entered over rooms | **Refused with an explanation, as now.** To correct an exclusive booking: cancel it, then enter it again. |
+| What the number already has | Add to this bill | Replace |
+|---|---|---|
+| Only deleted, cancelled or no-show bookings | No popup. It is entered (decision 94). | |
+| A booking, checked in or not | Yes | Yes |
+| A stay with a room checked out | Yes, with the dates warning | Yes, with the warning in section 5 |
+| Any of these, with a receipt standing | Yes | **After the receipt is voided** |
+| Exclusive on either side | **Refused with the explanation, as now.** The two can't share a bill. | Yes, if nothing else is under the number: only one booking is left. |
 
-## 5. Replacing
+## 7. Replacing
 
-**Step 1. Which is it?** Neither is chosen beforehand:
+**Replace is delete and enter, in one step.** It writes the same log row, marked as replaced,
+then creates the new booking. Both happen or neither.
 
-- **Same guest, entered wrong.** Payments, meals and other extras move to the new
-  booking. Rooms are priced again.
-- **That guest cancelled.** Everything stays behind and the deposit is forfeited, as in
-  decision 94.
-
-This matters because of the money. The client's forfeit rule is for a cancellation. A
-guest whose number was mistyped hasn't cancelled, and without this question their
-₱5,000 would vanish from the bill and be asked for again.
-
-**Step 2. What will happen**, in amounts, above the button:
-
-    Ana Cruz's booking will be cancelled.
-    R03 will be released. R01 and R02 go to the new booking.
-    ₱27,000.00 of room charges will be removed. The new ones come to ₱18,000.00.
-    ₱5,000.00 of payments will move to the new booking.
-
-    [Go back]   [Replace Ana Cruz's booking]
-
-**If the guest names differ**, a line in red says so: "This booking is for **Ana Cruz**.
-You are entering **Ben Reyes**." The button stays off until the cashier ticks "Ana Cruz
-is not staying under this number". Names are compared ignoring capitals and spaces, so a
-spelling correction also asks. That is a small cost for the case this must catch.
-
-## 6. When a receipt has been issued
-
-- The popup shows its number and amount, and **Replace is off**: "Receipt 11111-12272026-01
-  must be voided first. The guest may be holding it."
-- **Void receipt…** opens the ordinary void form there: take back the copy, choose a
-  reason, see what is lost (decision 91). Nothing is chosen for the cashier.
-- Then the popup reads the booking again and Replace becomes available. It is a second,
-  separate click.
-- Stopping in between leaves the receipt void and the booking untouched, and the popup
-  says so.
-- A receipt that also covers another booking of the group names that booking.
-- **Someone who can't void** is told: "Ask a cashier or manager to void it."
-
-## 7. Cancelling, outside the popup
-
-- **Receipt issued**: same rule. Void it first, with a reason, then cancel.
-- **After check-in**: becomes possible, as the client asked. It asks whether the rooms were
-  used. Used rooms go to Dirty with a housekeeping ticket, unused ones to Ready. Not
-  possible once a room of the booking has checked out.
-- **The form says what is lost**: "₱5,000.00 of payments will be forfeited." The buttons are
-  "Cancel this booking" and "Keep booking".
-- **The reason is saved.** The form asks for one today and it is thrown away. It becomes
-  the same kind of list, using the four that fit (wrong number, guest cancelled, room
-  changed, wrong details) plus Other. The voids report gets a second table, bookings
-  cancelled by reason.
-- **Afterwards** the page stops asking for payment and offers "Enter 11111 again".
+**Nothing is carried over.** No payment, deposit or charge moves. The cashier enters again
+whatever applies, and the confirmation says so: "₱5,000.00 of payments will not be moved.
+Record again what still applies."
 
 ## 8. How it is made safe
 
-- **One database step**: cancel the old, release rooms, create the new, take rooms, post
-  charges, move payments. Any failure, such as a room with no price, undoes all of it.
-  Notices to other screens go out only once it is saved.
-- **Rooms being kept never pass through Ready**, so nobody can take one in between.
-- **What was shown is what is replaced.** The server gets the booking's id and a
-  fingerprint of what the popup showed. If a payment, charge or receipt was added since,
-  nothing happens and the popup asks again with the new figures.
-- **The server decides, not the popup.** A receipt still standing, a room checked out or an
-  exclusive booking is refused there too.
+- **One database step** each for delete and replace: write the log, mark the old one deleted,
+  release rooms, and for replace create the new booking, take its rooms and post its charges.
+  Any failure undoes all of it. Notices to other screens go out only once it is saved.
+- **In a replace, a room being kept never passes through Ready**, so nobody can take it in
+  between. With a separate delete, rooms are free until the booking is entered again.
+- **What was shown is what is deleted.** The server gets the booking's id and a fingerprint of
+  what was on screen. If a payment, charge or receipt was added since, nothing happens and it
+  asks again with the new figures.
+- **The server decides, not the popup.** A standing receipt is refused there too, and a number
+  in use can't be entered without an answer to the question.
 - **Two people entering one number at once**: the second gets the question.
-- **Nothing is deleted.** The old booking is kept as cancelled, with its reason, who
-  replaced it, and a link to the new one.
 
-**Database**: a reason on receipts and on bookings, and "replaced by" on bookings. All
-empty for existing rows.
+**Build order**: (1) void reasons and the voids report, built; (2) delete, with the log and its
+report; (3) the popup, using the same delete. Then stop.
 
-**Build order**: (1) void reasons and the report; (2) cancelling; (3) the popup and
-Replace. Each can be deployed alone. Reasons first, since history starts the day they do.
-
-**Tests that matter most**, on Postgres: a failure halfway leaves the old booking exactly
-as it was; a payment added while the popup is open stops the replace; a standing receipt
-stops it even when the popup is skipped; moved payments count once; a group's second half
-can still be added; decision 94's tests still pass.
+**Tests that matter most**, on Postgres: no deletion without its row, and no row when the
+deletion fails; the row unchanged after the guest, room and staff are renamed; a payment
+deleted by itself is logged; a payment added while the popup is open stops it; a standing
+receipt stops it even when the popup is skipped; a replace that fails halfway leaves the old
+booking exactly as it was; a warning never blocks; decision 94's tests still pass.
 
 ## 9. Questions
 
-For the client:
-
-1. **Is the list of void reasons right?** Anything missing that staff would click often?
-2. **When the same guest was entered wrong, does the money already paid move to the new
-   booking?** Proposed: yes.
-3. **What does "wrong input" usually look like?** If a guest still in the resort was entered
-   under someone else's number, neither Replace nor Add is right: what is needed is to
-   **change that booking's number**. The app can't do that today. Proposed: ask first, and
-   design it separately if it happens.
-
-For the reviewer:
-
-4. **Should Admin Head and Admin Staff be able to void receipts?** They can enter bookings,
-   so they will meet this popup. Proposed: no change. They ask a cashier or manager.
-5. **Is "Add to this bill" agreed?** The client didn't mention it, but without it a group's
-   second half can't be entered.
+1. **Is the log's shape right?**
+2. **Deleting a single payment: log it, and ask for a reason?** Proposed: yes to both. It is the
+   easiest way around the log.
+3. **Delete in place of Cancel booking, and no-show logged too?** Proposed: yes to both.

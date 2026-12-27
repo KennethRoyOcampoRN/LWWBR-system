@@ -55,6 +55,24 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
     await checkVoidReleasesPayment(as(cashierId), await bookingCharged(26000));
   });
 
+  it('records one reason and one name when two people void at once, and reports it', async () => {
+    const bookingId = await bookingCharged(9000);
+    const { body } = await as(cashierId)('post', `/bookings/${bookingId}/receipts`, { preparedByName: 'y' });
+    const { id, billingNumberFull } = body.receipt;
+    const voids = await Promise.all([
+      as(cashierId)('post', `/receipts/${id}/void`, { reason: 'GUEST_CANCELLED', note: 'Called at noon' }),
+      as(managerId)('post', `/receipts/${id}/void`, { reason: 'WRONG_CHARGE' }),
+    ]);
+    expect(voids.map((v) => v.status).sort()).toEqual([200, 409]);
+    const cashierWon = voids[0].status === 200;
+
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
+    const report = await as(cashierId)('get', `/reports/receipts-voids?from=${today}&to=${today}`);
+    expect(report.body.report.rows.filter((r: { billingNumberFull: string }) => r.billingNumberFull === billingNumberFull)).toMatchObject([
+      { amount: 9000, voidedByName: cashierWon ? 'Test CASHIER' : 'Test RESORT_MANAGER', reason: cashierWon ? 'Guest cancelled' : 'Wrong price or charge', note: cashierWon ? 'Called at noon' : '' },
+    ]);
+  });
+
   it('reissuing voids the old receipt, takes the next number, and is audited', async () => {
     const bookingId = await bookingCharged(26000);
     await checkReissue(as(cashierId), bookingId);

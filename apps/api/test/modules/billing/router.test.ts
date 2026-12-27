@@ -1844,16 +1844,30 @@ describe('Receipt read/void', () => {
     const res = await request(createApp())
       .post('/api/v1/receipts/receipt_1/void')
       .set('Cookie', authCookie())
-      .send({ voidReason: 'Printed wrong amount' });
+      .send({ reason: 'WRONG_CHARGE' });
     expect(res.status).toBe(200);
+    expect(mockPrisma.receipt.update.mock.calls.at(-1)![0].data).toMatchObject({ voidReasonKey: 'WRONG_CHARGE', voidReason: null });
     expect(res.body.receipt.status).toBe('VOIDED');
 
     mockPrisma.receipt.findFirst.mockResolvedValue({ id: 'receipt_1', status: 'VOIDED' });
     const res2 = await request(createApp())
       .post('/api/v1/receipts/receipt_1/void')
       .set('Cookie', authCookie())
-      .send({ voidReason: 'again' });
+      .send({ reason: 'WRONG_CHARGE' });
     expect(res2.status).toBe(409);
+  });
+
+  it.each([
+    ['no reason', { note: 'Typed only' }],
+    ['the old free text', { voidReason: 'Printed wrong amount' }],
+    ['Other without a note', { reason: 'OTHER', note: '  ' }],
+    ['the reason only a reissue records', { reason: 'REISSUED_FOR_PAYMENT' }],
+  ])('refuses to void with %s', async (_, body) => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+    mockPrisma.receipt.update.mockClear();
+    const res = await request(createApp()).post('/api/v1/receipts/receipt_1/void').set('Cookie', authCookie()).send(body);
+    expect(res.status).toBe(422);
+    expect(mockPrisma.receipt.update).not.toHaveBeenCalled();
   });
 });
 

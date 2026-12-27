@@ -69,7 +69,7 @@ export async function checkPaymentVerification(cashier: Call, manager: Call, boo
     expect(refused.body.error.message).toContain(`This payment is on receipt ${receipt.billingNumberFull}. Void that receipt first`);
   }
   expect((await draft()).outstandingBalance).toBe(0);
-  await cashier('post', `/receipts/${receipt.id}/void`, { voidReason: 'x' });
+  await cashier('post', `/receipts/${receipt.id}/void`, { reason: 'WRONG_DISCOUNT' });
   expect((await manager('post', `/payments/${last}/status`, { toStatus: 'REJECTED', rejectionReason: 'x' })).status).toBe(200);
   expect((await draft()).outstandingBalance).toBe(1000);
 }

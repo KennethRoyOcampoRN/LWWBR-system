@@ -9919,3 +9919,10 @@ a bill. Sort that out before deploying.
 of a pre-arrival booking doesn't come, cancel the booking and enter the number again with
 the rooms that did. The deposit stays with the cancelled booking. A number whose exclusive
 stay has checked out can no longer be used for another kind of booking, or the reverse.
+
+**Void reasons, and a report of them (95).** **Database change:** run `npx prisma db push`
+before deploying. It adds one empty column (`Receipt.voidReasonKey`) and changes no existing
+row. Deploy the API and web app together: a page left open from before can't void until it is
+reloaded. Counting starts the day this goes live, and earlier voids show as "Before reasons
+were recorded". The report is under Reports, "Receipts — voids by reason". Every CSV export
+now opens in Excel with "ñ" and "₱" intact.

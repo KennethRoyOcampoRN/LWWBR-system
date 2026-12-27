@@ -437,4 +437,30 @@ describe('ReportsPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Reports' })).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: 'Export CSV' })).not.toBeInTheDocument();
   });
+
+  it('shows voids by reason and by person, and says which date it goes by', async () => {
+    const user = userEvent.setup();
+    const columns = [{ key: 'billingNumberFull', label: 'Receipt' }, { key: 'amount', label: 'Amount voided' }, { key: 'reason', label: 'Reason' }];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: managerUser });
+      const key = /reports\/([a-z-]+)\?/.exec(url)?.[1];
+      if (key === 'receipts-voids') {
+        return jsonResponse(200, { report: { key, from: 'a', to: 'b', csvColumns: columns, rows: [{ billingNumberFull: 'X-01', amount: 9000, reason: 'Wrong payment' }],
+          summary: { byReason: [{ name: 'Wrong payment', count: 1, amount: 9000 }], byPerson: [{ name: 'J. Santos', count: 1, amount: 9000 }], total: { count: 1, amount: 9000 } } } });
+      }
+      if (key === 'receipts-summary') return jsonResponse(200, { report: { key, from: 'a', to: 'b', csvColumns: columns, rows: [], summary: {} } });
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'nf' } });
+    }));
+    render(<App />);
+    await user.selectOptions(await screen.findByLabelText('Report'), 'receipts-voids');
+    await user.click(screen.getByRole('button', { name: 'Run report' }));
+    expect(await screen.findByRole('row', { name: 'Wrong payment 1 ₱9,000.00' })).toBeInTheDocument();
+    expect(screen.getByRole('row', { name: 'J. Santos 1 ₱9,000.00' })).toBeInTheDocument();
+    expect(screen.getByText(/By the date each receipt was voided, and who voided it/)).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Report'), 'receipts-summary');
+    await user.click(screen.getByRole('button', { name: 'Run report' }));
+    expect(await screen.findByText(/By the date each receipt was issued/)).toBeInTheDocument();
+  });
 });

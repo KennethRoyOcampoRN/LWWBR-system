@@ -42,7 +42,7 @@ export async function checkReissue(call: Call, bookingId: string) {
   // The old one stays, void, with its own number and what it printed.
   expect(await find(old.id)).toMatchObject({
     status: 'VOIDED', billingNumberFull: old.billingNumberFull, billingSeq: 1, totalAmountDue: 13000, outOfDate: null,
-    voidReason: `Reissued as ${next.billingNumberFull} to show what the guest has paid`,
+    voidReasonKey: 'REISSUED_FOR_PAYMENT', voidReason: `Reissued as ${next.billingNumberFull} to show what the guest has paid`,
   });
   expect((await find(next.id)).outOfDate).toBeNull();
   const again = await call('post', `/receipts/${old.id}/reissue`, { ...by, confirm: true });

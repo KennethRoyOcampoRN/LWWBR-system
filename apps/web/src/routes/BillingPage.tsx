@@ -35,6 +35,7 @@ import { PageHeader } from '../components/PageHeader.js';
 import { OpenedForm, PanelButton } from '../components/PanelButton.js';
 import { PaymentKindPicker, PaymentKindTag } from '../components/PaymentKind.js';
 import { describeVoidCost, OutOfDateNotice, ReissueConfirm, VoidCostNotice, type ReceiptOutOfDate, type ReissueProposal, type VoidCost } from '../components/ReissueReceipt.js';
+import { isReasonGiven, NO_REASON_YET, VoidReason } from '../components/VoidReason.js';
 import { StatusBadge } from '../components/StatusBadge.js';
 import { CAPTION, NUMERIC_HERO } from '../components/typography.js';
 import { useAuth } from '../context/AuthContext.js';
@@ -463,7 +464,7 @@ export function BillingPage() {
   // every other void/revert in this file.
   const [receipts, setReceipts] = useState<IssuedReceipt[]>([]);
   const [voidingReceiptId, setVoidingReceiptId] = useState<string | null>(null);
-  const [receiptVoidReason, setReceiptVoidReason] = useState('');
+  const [voidAnswer, setVoidAnswer] = useState(NO_REASON_YET);
   const [voidingReceipt, setVoidingReceipt] = useState(false);
   // What the server says the replacement for an out-of-date receipt will show.
   const [reissuing, setReissuing] = useState<{ id: string; proposal: ReissueProposal } | null>(null);
@@ -1359,12 +1360,12 @@ export function BillingPage() {
   // exclusion reads straight off a non-voided ReceiptLine, so nothing
   // special-case is needed here beyond refetching both lists).
   async function handleVoidReceipt() {
-    if (!voidingReceiptId || !receiptVoidReason.trim()) return;
+    if (!voidingReceiptId || !isReasonGiven(voidAnswer)) return;
     const receipt = receipts.find((x) => x.id === voidingReceiptId);
     setVoidingReceipt(true);
     setResult(null);
     try {
-      await api.post(`/receipts/${voidingReceiptId}/void`, { voidReason: receiptVoidReason.trim() });
+      await api.post(`/receipts/${voidingReceiptId}/void`, { reason: voidAnswer.reason, note: voidAnswer.note.trim() || undefined });
       setVoidingReceiptId(null);
       say(
         `receipt:${voidingReceiptId}`,
@@ -3005,7 +3006,7 @@ export function BillingPage() {
                           variant="secondary"
                           onClick={() => {
                             setVoidingReceiptId(r.id);
-                            setReceiptVoidReason('');
+                            setVoidAnswer(NO_REASON_YET);
                             setResult(null);
                           }}
                         >
@@ -3029,14 +3030,8 @@ export function BillingPage() {
                             void reissue(r.id);
                           }}
                         />
-                        <Field label="Reason" hint="Required. It is saved with your name.">
-                          <input
-                            className={INPUT_CLASSES}
-                            value={receiptVoidReason}
-                            onChange={(e) => setReceiptVoidReason(e.target.value)}
-                          />
-                        </Field>
-                        <Button type="button" onClick={() => void handleVoidReceipt()} disabled={voidingReceipt || !receiptVoidReason.trim()}>
+                        <VoidReason value={voidAnswer} onChange={setVoidAnswer} />
+                        <Button type="button" onClick={() => void handleVoidReceipt()} disabled={voidingReceipt || !isReasonGiven(voidAnswer)}>
                           {voidingReceipt ? 'Voiding…' : 'Confirm void'}
                         </Button>
                         <Button type="button" variant="secondary" onClick={() => setVoidingReceiptId(null)}>

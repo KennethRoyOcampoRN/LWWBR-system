@@ -5,6 +5,7 @@ import {
   PAYMENT_METHOD_KEYS,
   PAYMENT_STATUS_KEYS,
   RECEIPT_DEDUCTION_TYPE_KEYS,
+  VOID_REASONS_TO_CHOOSE,
 } from '@lwwbr/shared';
 import { z } from 'zod';
 import { guestContactSchema } from '../bookings/guestContact.js';
@@ -318,9 +319,12 @@ export type ReissueReceiptInput = z.infer<typeof reissueReceiptSchema>;
 // A mistaken receipt is voided (status: VOIDED), never deleted, same
 // append-only reasoning as FolioCharge's own POSTED/VOIDED (see
 // Receipt's own schema.prisma comment for why it has no deletedAt).
-export const voidReceiptSchema = z.object({
-  voidReason: z.string().trim().min(1).max(500),
-});
+export const voidReceiptSchema = z
+  .object({
+    reason: z.enum(VOID_REASONS_TO_CHOOSE),
+    note: z.string().trim().max(500).optional(),
+  })
+  .refine((v) => v.reason !== 'OTHER' || Boolean(v.note), { path: ['note'], message: 'Write what the reason is.' });
 export type VoidReceiptInput = z.infer<typeof voidReceiptSchema>;
 
 // How an exclusive booking's extra guests are charged: the plan's own steps,

@@ -6,15 +6,22 @@
 // CSV library.
 function csvField(value: unknown): string {
   if (value === null || value === undefined) return '';
-  const str = String(value);
+  let str = String(value);
+  // Typed text starting like a formula would be run by Excel when a manager
+  // opens the file. A phone number such as +63 917 is left as it is.
+  if (typeof value === 'string' && (/^[=@]/.test(str) || (/^[+-]/.test(str) && !/^[+-][\d\s().-]*$/.test(str)))) str = `'${str}`;
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
 }
 
+// Excel reads a CSV as UTF-8 only when it starts with this mark. Without it,
+// "Peña" and "₱" come out as garbage.
+const EXCEL_UTF8 = '\uFEFF';
+
 export function toCsv(columns: { key: string; label: string }[], rows: Record<string, unknown>[]): string {
   const header = columns.map((c) => csvField(c.label)).join(',');
   const lines = rows.map((row) => columns.map((c) => csvField(row[c.key])).join(','));
-  return [header, ...lines].join('\r\n') + '\r\n';
+  return EXCEL_UTF8 + [header, ...lines].join('\r\n') + '\r\n';
 }

@@ -64,6 +64,46 @@ export const RECEIPT_STATUS_LABELS: Record<ReceiptStatusKey, string> = {
   VOIDED: 'Voided',
 };
 
+// Why a receipt was voided (decision 95). Chosen, not typed, so reports can
+// count it. Adding a reason is safe. Never change what an existing one means:
+// voids already recorded under it would change meaning too. To retire one,
+// leave it here and drop it from VOID_REASONS_TO_CHOOSE.
+export const VOID_REASON_KEYS = [
+  'WRONG_BOOKING_NUMBER',
+  'GUEST_CANCELLED',
+  'ROOMS_CHANGED',
+  'WRONG_CHARGE',
+  'WRONG_DISCOUNT',
+  'WRONG_PAYMENT',
+  'WRONG_DETAILS',
+  'OTHER',
+  'REISSUED_FOR_PAYMENT',
+] as const;
+export type VoidReasonKey = (typeof VOID_REASON_KEYS)[number];
+export const VOID_REASON_LABELS: Record<VoidReasonKey, string> = {
+  WRONG_BOOKING_NUMBER: 'Wrong booking number',
+  GUEST_CANCELLED: 'Guest cancelled',
+  ROOMS_CHANGED: 'Room cancelled or changed',
+  WRONG_CHARGE: 'Wrong price or charge',
+  WRONG_DISCOUNT: 'Wrong or missing discount',
+  WRONG_PAYMENT: 'Wrong payment',
+  WRONG_DETAILS: 'Wrong name, dates or details',
+  OTHER: 'Other',
+  REISSUED_FOR_PAYMENT: 'Reissued to show payment',
+};
+// What a person can choose. "Reissued" is recorded only by Void and reissue,
+// so it always means that button was used.
+export const VOID_REASONS_TO_CHOOSE = [
+  'WRONG_BOOKING_NUMBER',
+  'GUEST_CANCELLED',
+  'ROOMS_CHANGED',
+  'WRONG_CHARGE',
+  'WRONG_DISCOUNT',
+  'WRONG_PAYMENT',
+  'WRONG_DETAILS',
+  'OTHER',
+] as const satisfies readonly VoidReasonKey[];
+
 // Client decision, 2026-11-04 (the sample receipt's own "Deductions"
 // block — see spec.md §13 decision 13 and Receipt's own schema.prisma
 // comment): Downpayment, a discount (promo/senior/PWD), and a refund/

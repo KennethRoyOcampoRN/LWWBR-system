@@ -3,6 +3,8 @@ import {
   BOOKABLE_UNIT_KINDS,
   RECEIPT_DEDUCTION_TYPE_LABELS,
   UNIT_KIND_GROUP_LABELS,
+  VOID_REASON_KEYS,
+  VOID_REASON_LABELS,
   unitKindGroup,
   canViewAmenityUtilisationReport,
   type AmenityRequestStatusKey,
@@ -13,6 +15,7 @@ import {
   type ReceiptDeductionTypeKey,
   type RoleKey,
   type UnitStatusKey,
+  type VoidReasonKey,
   type WorkOrderStatusKey,
   type WorkOrderTypeKey,
 } from '@lwwbr/shared';
@@ -989,6 +992,9 @@ interface ReceiptsDetailRow {
   totalAmountDue: number;
   issuedByName: string;
   status: string;
+  // Blank unless voided (decision 95).
+  voidReason: string;
+  voidNote: string;
   // Spec.md §13 decision 17: an owner reading this report, not a
   // cashier looking at the Folio table, is who the audit trail
   // (FolioChargeOverride) is actually for — see this function's own
@@ -1097,6 +1103,8 @@ async function buildReceiptsDetailReport(query: ReportQuery, actor: ReportActor)
     ...overrideColumns(receipt),
     issuedByName: receipt.issuedBy.fullName,
     status: receipt.status,
+    voidReason: receipt.status === 'VOIDED' ? voidReasonLabel(receipt.voidReasonKey) : '',
+    voidNote: receipt.voidReason ?? '',
   }));
 
   // Revenue totals exclude voided receipts — a voided receipt's
@@ -1133,6 +1141,8 @@ async function buildReceiptsDetailReport(query: ReportQuery, actor: ReportActor)
       { key: 'overrideDetail', label: 'Override detail (was / now / reason / by)' },
       { key: 'issuedByName', label: 'Issued by' },
       { key: 'status', label: 'Status' },
+      { key: 'voidReason', label: 'Void reason' },
+      { key: 'voidNote', label: 'Void note' },
     ],
   };
 }
@@ -1314,6 +1324,80 @@ async function buildReceiptsByCashierReport(query: ReportQuery, actor: ReportAct
   };
 }
 
+// A void from before reasons were chosen has text but no reason. It is
+// labelled as that, never guessed from the text (decision 95).
+const NO_VOID_REASON = 'Before reasons were recorded';
+const voidReasonLabel = (key: VoidReasonKey | null) => (key ? VOID_REASON_LABELS[key] : NO_VOID_REASON);
+
+interface VoidTotal {
+  name: string;
+  count: number;
+  amount: number;
+}
+
+// Counted on the day of the void and by who voided, unlike the other receipt
+// reports, which go by the day of issue and who issued (decision 95).
+async function buildReceiptVoidsReport(query: ReportQuery, actor: ReportActor): Promise<ReportResult> {
+  if (actor.permissions['report:view'] === 'DEPARTMENT') {
+    throw new ApiError(403, 'FORBIDDEN', 'Voids by reason is a property-wide report; your report access is department-scoped.');
+  }
+  const from = resolveDate(query.from);
+  const to = resolveDate(query.to);
+  if (from > to) {
+    throw new ApiError(422, 'VALIDATION_ERROR', 'from must not be after to');
+  }
+
+  const receipts = await prisma.receipt.findMany({
+    where: { status: 'VOIDED', voidedAt: { gte: from, lt: addDays(to, 1) } },
+    include: { issuedBy: { select: { fullName: true } }, voidedBy: { select: { fullName: true } } },
+    orderBy: [{ voidedAt: 'asc' }],
+  });
+
+  const rows = receipts.map((r) => ({
+    voidedAt: r.voidedAt ? manilaDateTimeLabel(r.voidedAt) : '',
+    billingNumberFull: r.billingNumberFull,
+    bookingReferenceNo: r.externalBookingRef,
+    guestName: r.guestName,
+    amount: Number(r.grandTotal),
+    reason: voidReasonLabel(r.voidReasonKey),
+    note: r.voidReason ?? '',
+    voidedByName: r.voidedBy?.fullName ?? '',
+    issuedAt: manilaDateTimeLabel(r.issuedAt),
+    issuedByName: r.issuedBy.fullName,
+  }));
+
+  const totalsBy = (names: string[]): VoidTotal[] =>
+    names.map((name, i) => ({ name, i })).reduce<VoidTotal[]>((totals, { name, i }) => {
+      let total = totals.find((t) => t.name === name);
+      if (!total) totals.push((total = { name, count: 0, amount: 0 }));
+      total.count += 1;
+      total.amount = roundMoney(total.amount + rows[i]!.amount);
+      return totals;
+    }, []);
+  const reasonOrder = [...VOID_REASON_KEYS.map(voidReasonLabel), NO_VOID_REASON];
+
+  return {
+    summary: {
+      byReason: totalsBy(rows.map((r) => r.reason)).sort((a, b) => reasonOrder.indexOf(a.name) - reasonOrder.indexOf(b.name)),
+      byPerson: totalsBy(rows.map((r) => r.voidedByName)).sort((a, b) => b.count - a.count),
+      total: { count: rows.length, amount: sumMoney(rows.map((r) => r.amount)) },
+    },
+    rows,
+    csvColumns: [
+      { key: 'voidedAt', label: 'Voided at' },
+      { key: 'billingNumberFull', label: 'Receipt' },
+      { key: 'bookingReferenceNo', label: 'Booking number' },
+      { key: 'guestName', label: 'Guest' },
+      { key: 'amount', label: 'Amount voided' },
+      { key: 'reason', label: 'Reason' },
+      { key: 'note', label: 'Note' },
+      { key: 'voidedByName', label: 'Voided by' },
+      { key: 'issuedAt', label: 'Issued at' },
+      { key: 'issuedByName', label: 'Issued by' },
+    ],
+  };
+}
+
 export async function getReport(key: string, query: ReportQuery, actor: ReportActor): Promise<ReportResult> {
   if (key === 'occupancy') return buildOccupancyReport(query, actor);
   if (key === 'work-orders') return buildWorkOrderReport(query, actor);
@@ -1325,6 +1409,7 @@ export async function getReport(key: string, query: ReportQuery, actor: ReportAc
   if (key === 'receipts-detail') return buildReceiptsDetailReport(query, actor);
   if (key === 'receipts-summary') return buildReceiptsSummaryReport(query, actor);
   if (key === 'receipts-by-cashier') return buildReceiptsByCashierReport(query, actor);
+  if (key === 'receipts-voids') return buildReceiptVoidsReport(query, actor);
   throw new ApiError(404, 'NOT_FOUND', `Unknown report key: ${key}`);
 }
 

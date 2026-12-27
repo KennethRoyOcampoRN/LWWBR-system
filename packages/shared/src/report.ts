@@ -23,6 +23,7 @@ export const REPORT_KEYS = [
   'receipts-detail',
   'receipts-summary',
   'receipts-by-cashier',
+  'receipts-voids',
 ] as const;
 
 export type ReportKey = (typeof REPORT_KEYS)[number];
@@ -38,4 +39,5 @@ export const REPORT_LABELS: Record<ReportKey, string> = {
   'receipts-detail': 'Receipts — detail (accounting record)',
   'receipts-summary': 'Receipts — revenue summary',
   'receipts-by-cashier': 'Receipts — by cashier (shift reconciliation)',
+  'receipts-voids': 'Receipts — voids by reason',
 };

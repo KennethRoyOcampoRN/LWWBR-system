@@ -1217,4 +1217,53 @@ describe('GET /api/v1/reports/receipts-detail, receipts-summary, receipts-by-cas
       expect(res.text).toContain('Cashier,Receipts issued,Gross,Deductions,Net,Voided');
     });
   });
+
+  describe('receipts-voids', () => {
+    const voided = (over: object) => ({
+      billingNumberFull: 'X-01', externalBookingRef: '11111', guestName: 'Ana Peña', grandTotal: '9000.00', status: 'VOIDED',
+      issuedAt: new Date('2026-08-20T10:00:00+08:00'), voidedAt: new Date('2026-08-24T09:14:00+08:00'),
+      issuedBy: { fullName: 'Yssa' }, voidedBy: { fullName: 'Ben' }, voidReasonKey: 'WRONG_CHARGE', voidReason: null, ...over,
+    });
+
+    it('counts by reason and person on the day of the void, and never guesses an old reason', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
+      mockPrisma.receipt.findMany.mockResolvedValue([
+        voided({ voidReasonKey: null, voidReason: 'Reissued as X-02 to show what the guest has paid', grandTotal: '500.50' }),
+        voided({ voidReasonKey: 'REISSUED_FOR_PAYMENT', voidedBy: { fullName: 'Yssa' } }),
+        voided({}),
+        voided({ voidReason: 'Rate was for weekday' }),
+      ]);
+      const res = await request(createApp()).get('/api/v1/reports/receipts-voids?from=2026-08-24&to=2026-08-25').set('Cookie', authCookie());
+      expect(res.status).toBe(200);
+      expect(mockPrisma.receipt.findMany.mock.calls.at(-1)![0].where).toEqual({
+        status: 'VOIDED',
+        voidedAt: { gte: expect.any(Date), lt: expect.any(Date) },
+      });
+      expect(res.body.report.summary).toEqual({
+        byReason: [
+          { name: 'Wrong price or charge', count: 2, amount: 18000 },
+          { name: 'Reissued to show payment', count: 1, amount: 9000 },
+          { name: 'Before reasons were recorded', count: 1, amount: 500.5 },
+        ],
+        byPerson: [{ name: 'Ben', count: 3, amount: 18500.5 }, { name: 'Yssa', count: 1, amount: 9000 }],
+        total: { count: 4, amount: 27500.5 },
+      });
+    });
+
+    it('exports everything needed to filter in Excel', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_MANAGER'));
+      mockPrisma.receipt.findMany.mockResolvedValue([voided({ voidReason: '=1+1, twice' })]);
+      const res = await request(createApp()).get('/api/v1/reports/receipts-voids/export?from=2026-08-24&to=2026-08-25&format=csv').set('Cookie', authCookie());
+      expect(res.text).toBe(
+        '\uFEFFVoided at,Receipt,Booking number,Guest,Amount voided,Reason,Note,Voided by,Issued at,Issued by\r\n' +
+          `2026-08-24 09:14:00,X-01,11111,Ana Peña,9000,Wrong price or charge,"'=1+1, twice",Ben,2026-08-20 10:00:00,Yssa\r\n`,
+      );
+    });
+
+    it('is refused with department-only report access, like the other receipt reports', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('POC_HOUSEKEEPING'));
+      const res = await request(createApp()).get('/api/v1/reports/receipts-voids?from=2026-08-24&to=2026-08-25').set('Cookie', authCookie());
+      expect(res.status).toBe(403);
+    });
+  });
 });

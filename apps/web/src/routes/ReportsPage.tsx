@@ -151,6 +151,27 @@ interface AuditExtractSummary {
   topActors: { actorId: string | null; actorName: string; count: number }[];
 }
 
+interface ReceiptVoidsSummary {
+  byReason: VoidTotal[];
+  byPerson: VoidTotal[];
+  total: { count: number; amount: number };
+}
+interface VoidTotal {
+  name: string;
+  count: number;
+  amount: number;
+}
+
+// Which date and whose name a receipt report goes by. They differ on purpose,
+// so each says so: nobody should try to make the two void counts match.
+const BY_ISSUE = 'By the date each receipt was issued. A receipt voided later still counts under its issue date.';
+const REPORT_BASIS: Partial<Record<ReportKey, string>> = {
+  'receipts-detail': BY_ISSUE,
+  'receipts-summary': BY_ISSUE,
+  'receipts-by-cashier': `${BY_ISSUE} Voids are counted under whoever issued the receipt.`,
+  'receipts-voids': 'By the date each receipt was voided, and who voided it. The other receipt reports go by the date of issue, so their void counts can differ.',
+};
+
 // Build plan stage 5 (spec.md §13 decision 13, 2026-11-04): the three
 // new receipts report keys don't get their own bespoke summary view in
 // this pass — that's a reasonable follow-up slice, not something this
@@ -169,7 +190,8 @@ type SpecificReportKey =
   | 'maintenance-log'
   | 'fnb-orders'
   | 'amenity-utilisation'
-  | 'audit-extract';
+  | 'audit-extract'
+  | 'receipts-voids';
 
 interface GenericReportResponse {
   // Excludes the literal keys above so this stays a true discriminated
@@ -198,6 +220,7 @@ type ReportResponse =
       rows: AmenityUtilisationRow[];
     }
   | { key: 'audit-extract'; from: string; to: string; summary: AuditExtractSummary; rows: AuditExtractRow[] }
+  | { key: 'receipts-voids'; from: string; to: string; summary: ReceiptVoidsSummary; rows: Record<string, unknown>[]; csvColumns: { key: string; label: string }[] }
   | GenericReportResponse;
 
 const SPECIFIC_REPORT_KEYS = [
@@ -208,6 +231,7 @@ const SPECIFIC_REPORT_KEYS = [
   'fnb-orders',
   'amenity-utilisation',
   'audit-extract',
+  'receipts-voids',
 ] as const;
 
 function todayIso(): string {
@@ -401,6 +425,7 @@ export function ReportsPage() {
       {report?.key === 'fnb-orders' && <FnbOrderReportView report={report} />}
       {report?.key === 'amenity-utilisation' && <AmenityUtilisationReportView report={report} />}
       {report?.key === 'audit-extract' && <AuditExtractReportView report={report} />}
+      {report?.key === 'receipts-voids' && <ReceiptVoidsReportView report={report} />}
       {report && isGenericReport(report) && <GenericReportView report={report} />}
     </div>
   );
@@ -414,7 +439,7 @@ function isGenericReport(report: ReportResponse): report is GenericReportRespons
   return !(SPECIFIC_REPORT_KEYS as readonly string[]).includes(report.key);
 }
 
-function GenericReportView({ report }: { report: GenericReportResponse }) {
+function GenericReportView({ report }: { report: Pick<GenericReportResponse, 'key' | 'rows' | 'csvColumns'> | Extract<ReportResponse, { key: 'receipts-voids' }> }) {
   const columns: DataTableColumn<Record<string, unknown>>[] = report.csvColumns.map((col) => ({
     key: col.key,
     header: col.label,
@@ -427,12 +452,64 @@ function GenericReportView({ report }: { report: GenericReportResponse }) {
 
   return (
     <div className="flex flex-col gap-4">
+      {REPORT_BASIS[report.key] && <p className="text-sm text-ink-secondary">{REPORT_BASIS[report.key]}</p>}
       <DataTable
         columns={columns}
         rows={rowsWithKey}
         rowKey={(row) => row.__rowKey as string}
         emptyMessage="No data in range."
       />
+    </div>
+  );
+}
+
+function VoidTotals({ title, totals, total }: { title: string; totals: VoidTotal[]; total: { count: number; amount: number } }) {
+  return (
+    <div className="min-w-0 flex-1">
+      <h2 className={`mb-2 ${SECTION_TITLE}`}>{title}</h2>
+      <table className="w-full divide-y divide-gray-200 text-sm">
+        <thead>
+          <tr className="text-left text-xs font-medium uppercase text-ink-muted">
+            <th className="py-2 pr-4">{title === 'By reason' ? 'Reason' : 'Voided by'}</th>
+            <th className="py-2 pr-4 text-right">Voids</th>
+            <th className="py-2 text-right">Amount voided</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-100">
+          {totals.map((t) => (
+            <tr key={t.name}>
+              <td className="py-2 pr-4">{t.name}</td>
+              <td className="py-2 pr-4 text-right tabular-nums">{t.count}</td>
+              <td className="py-2 text-right tabular-nums">{formatPeso(t.amount)}</td>
+            </tr>
+          ))}
+          <tr className="font-semibold">
+            <td className="py-2 pr-4">Total</td>
+            <td className="py-2 pr-4 text-right tabular-nums">{total.count}</td>
+            <td className="py-2 text-right tabular-nums">{formatPeso(total.amount)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// Decision 95.
+function ReceiptVoidsReportView({ report }: { report: Extract<ReportResponse, { key: 'receipts-voids' }> }) {
+  const { byReason, byPerson, total } = report.summary;
+  const amount = (row: Record<string, unknown>) => ({ ...row, amount: formatPeso(Number(row.amount)) });
+  return (
+    <div className="flex flex-col gap-6">
+      {total.count > 0 && (
+        <>
+          <div className="flex flex-col gap-6 lg:flex-row lg:gap-12">
+            <VoidTotals title="By reason" totals={byReason} total={total} />
+            <VoidTotals title="By person" totals={byPerson} total={total} />
+          </div>
+          <p className="text-sm text-ink-secondary">"Amount voided" is what the receipts were for. It isn't money lost: most are issued again.</p>
+        </>
+      )}
+      <GenericReportView report={{ ...report, rows: report.rows.map(amount) }} />
     </div>
   );
 }
