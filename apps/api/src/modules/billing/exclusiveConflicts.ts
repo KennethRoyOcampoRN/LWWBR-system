@@ -32,25 +32,65 @@ function heldUntil(from: string, to: string, today: string): string {
   return planned <= today ? addDays(today, 1) : planned;
 }
 
+interface ExclusiveStay {
+  guestName: string;
+  referenceNo: string;
+  from: string;
+  to: string;
+}
+
+// Exclusive bookings holding any night from `from` up to `to`.
+async function findExclusiveStays(stay: { bookingId?: string; from: string; to: string }): Promise<ExclusiveStay[]> {
+  const today = manilaDateKey(new Date());
+  const bookings = await prisma.booking.findMany({
+    where: { ...LIVE_BOOKING, ratePlan: { kind: 'EXCLUSIVE' } },
+    orderBy: { arrivalDate: 'asc' },
+  });
+  return bookings
+    .filter((b) => b.id !== stay.bookingId && b.departureDate)
+    .map((b) => ({ guestName: b.guestName, referenceNo: b.referenceNo, from: manilaDateKey(b.arrivalDate), to: manilaDateKey(b.departureDate!) }))
+    .filter((e) => e.from < stay.to && heldUntil(e.from, e.to, today) > stay.from);
+}
+
+// The other direction (decision 81): an ordinary guest about to take a room
+// on nights already sold to someone as the whole resort. Confirmed, not
+// refused, for the same reason: only the resort can say who may stay. The
+// same day twice is a day tour, which takes its own day.
+export async function findSoldNights(stay: { bookingId?: string; from: string; to: string }): Promise<ExclusiveStay[]> {
+  const today = manilaDateKey(new Date());
+  const from = stay.from < today ? today : stay.from;
+  const to = stay.to === stay.from ? addDays(stay.from, 1) : stay.to;
+  return to <= from ? [] : findExclusiveStays({ ...stay, from, to });
+}
+
+export async function requireResortNotSold(stay: { bookingId?: string; from: string; to: string }, confirm: boolean) {
+  const sold = confirm ? [] : await findSoldNights(stay);
+  if (sold.length > 0) throw new ApiError(409, 'RESORT_SOLD', `${describeSold(sold)} Confirm to give this guest a room anyway.`, { sold });
+}
+
+export function describeSold(sold: ExclusiveStay[]): string {
+  return sold.map((e) => `${e.guestName} (${e.referenceNo}) has the whole resort, ${formatNight(e.from)} to ${formatNight(e.to)}.`).join(' ');
+}
+
+// A walk-up has no checkout date, so only tonight can be checked. An
+// exclusive booking soon after is said, not asked: the guest may be gone.
+const SOON_DAYS = 14;
+export async function findResortSoldSoon(): Promise<ExclusiveStay | undefined> {
+  const tomorrow = addDays(manilaDateKey(new Date()), 1);
+  return (await findExclusiveStays({ from: tomorrow, to: addDays(tomorrow, SOON_DAYS) })).find((e) => e.from >= tomorrow);
+}
+
 export async function findRoomConflicts(stay: { bookingId?: string; from: string; to: string }): Promise<RoomConflict[]> {
   const today = manilaDateKey(new Date());
   // Nights already over can't clash with anything.
   const start = stay.from < today ? today : stay.from;
   if (stay.to <= start) return [];
-  const others = await prisma.booking.findMany({
-    where: { ...LIVE_BOOKING, ratePlan: { kind: 'EXCLUSIVE' } },
-    orderBy: { arrivalDate: 'asc' },
-  });
-  const clash = others.find((b) => {
-    if (b.id === stay.bookingId || !b.departureDate) return false;
-    const from = manilaDateKey(b.arrivalDate);
-    return from < stay.to && heldUntil(from, manilaDateKey(b.departureDate), today) > start;
-  });
+  const [clash] = await findExclusiveStays({ ...stay, from: start });
   if (clash) {
     throw new ApiError(
       409,
       'EXCLUSIVE_ALREADY_BOOKED',
-      `${clash.guestName} (${clash.referenceNo}) already has the whole resort, ${formatNight(manilaDateKey(clash.arrivalDate))} to ${formatNight(manilaDateKey(clash.departureDate!))}. Two exclusive bookings can't share a night. Change or cancel that one first.`,
+      `${clash.guestName} (${clash.referenceNo}) already has the whole resort, ${formatNight(clash.from)} to ${formatNight(clash.to)}. Two exclusive bookings can't share a night. Change or cancel that one first.`,
     );
   }
 

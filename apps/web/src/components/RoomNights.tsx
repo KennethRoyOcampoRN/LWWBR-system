@@ -278,6 +278,9 @@ export function ChangeCheckoutDate({
 }) {
   const [date, setDate] = useState(currentCheckOut);
   const [proposal, setProposal] = useState<CheckoutChangeProposal | null>(null);
+  // Someone else has the whole resort on the new nights, and nothing is
+  // charged yet, so there are no amounts to show (decision 81).
+  const [soldMessage, setSoldMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -297,11 +300,14 @@ export function ChangeCheckoutDate({
         { checkOutDate: date, confirm },
       );
       setProposal(null);
+      setSoldMessage(null);
       setDone([describeOutcome(res.outcome), ...res.roomChargeNotices.map((n) => n.message)].join(' '));
       onChanged(res.roomChargeNotices);
     } catch (err) {
       if (err instanceof ApiRequestError && err.code === 'STAY_CHANGE' && err.details) setProposal(err.details as CheckoutChangeProposal);
+      else if (err instanceof ApiRequestError && err.code === 'RESORT_SOLD') setSoldMessage(err.message);
       else {
+        setSoldMessage(null);
         setProposal(null);
         setError(err instanceof ApiRequestError ? err.message : 'The server could not be reached, so the checkout date may not have changed. Check it above before trying again.');
       }
@@ -321,12 +327,13 @@ export function ChangeCheckoutDate({
             onChange={(e) => {
               setDate(e.target.value);
               setProposal(null);
+              setSoldMessage(null);
               setError(null);
               setDone(null);
             }}
           />
         </Field>
-        {!proposal && (
+        {!proposal && !soldMessage && (
           <>
             <Button variant="secondary" disabled={saving} onClick={() => void submit(false)}>
               {saving ? 'Checking…' : 'Change date'}
@@ -341,6 +348,19 @@ export function ChangeCheckoutDate({
         <p role="status" className="rounded-lg border border-gray-300 bg-gray-50 p-3 text-sm font-medium text-ink">
           {done}
         </p>
+      )}
+      {soldMessage && (
+        <div role="alert" className="flex flex-col gap-2 rounded-lg border border-warning-600/40 bg-warning-50 p-3 text-sm text-ink">
+          <p className="font-medium">{soldMessage}</p>
+          <div className="flex gap-2">
+            <Button disabled={saving} onClick={() => void submit(true)}>
+              {saving ? 'Saving…' : 'Change date anyway'}
+            </Button>
+            <Button variant="secondary" onClick={onClose}>
+              Cancel
+            </Button>
+          </div>
+        </div>
       )}
       {proposal && (
         <div role="alert" className="flex flex-col gap-2 rounded-lg border border-warning-600/40 bg-warning-50 p-3 text-sm text-ink">

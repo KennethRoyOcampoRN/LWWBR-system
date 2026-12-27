@@ -341,4 +341,36 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
       view.unmount();
     }
   });
+
+  // Decision 81.
+  it('asks before an ordinary booking on nights somebody has the whole resort', async () => {
+    const user = userEvent.setup();
+    const posted: { confirm?: boolean }[] = [];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+      if (url.includes('/bookings/search')) return jsonResponse(200, { bookings: [] });
+      if (url.endsWith('/units')) return jsonResponse(200, { units: [readyUnit] });
+      if (url.includes('/rate-plans/for-new-booking')) return jsonResponse(200, { ratePlans: [], suggestedRatePlanId: null });
+      if (url.endsWith('/bookings/pre-arrival')) {
+        posted.push(JSON.parse(init!.body as string));
+        return posted.length === 1
+          ? jsonResponse(409, { error: { code: 'RESORT_SOLD', message: 'Santos (X-1) has the whole resort.', details: { sold: [] } } })
+          : jsonResponse(201, { booking: { id: 'booking_1' }, roomChargeNotices: [] });
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    }));
+    window.history.pushState({}, '', '/cashier');
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'New pre-arrival booking' }));
+    await user.type(screen.getByLabelText('Guest name'), 'Jane');
+    await user.type(screen.getByLabelText('Booking ID (from the external booking website)'), 'EXT-200');
+    await user.type(screen.getByLabelText('Check-in date'), '2026-11-10');
+    await user.type(screen.getByLabelText('Check-out date'), '2026-11-12');
+    await user.click(await screen.findByLabelText('R01 — Room 1'));
+    await user.click(screen.getByRole('button', { name: 'Create booking' }));
+    expect(await screen.findByText('Santos (X-1) has the whole resort.')).toHaveAttribute('role', 'alert');
+    await user.click(screen.getByRole('button', { name: 'Book anyway' }));
+    await waitFor(() => expect(posted.map((p) => p.confirm ?? false)).toEqual([false, true]));
+  });
 });

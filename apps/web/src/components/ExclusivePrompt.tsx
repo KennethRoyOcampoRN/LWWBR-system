@@ -37,8 +37,12 @@ export interface ExclusiveQuestion {
   notes: string[];
 }
 
+// RESORT_SOLD is the other direction (decision 81): an ordinary guest on nights
+// somebody has the whole resort.
+const QUESTION_CODES = ['EXCLUSIVE_CHANGE', 'EXCLUSIVE_CONFIRM', 'RESORT_SOLD'];
+
 export function exclusiveQuestion(err: unknown, answered: ExclusiveAnswer): ExclusiveQuestion | null {
-  if (!(err instanceof ApiRequestError) || (err.code !== 'EXCLUSIVE_CHANGE' && err.code !== 'EXCLUSIVE_CONFIRM')) return null;
+  if (!(err instanceof ApiRequestError) || !QUESTION_CODES.includes(err.code)) return null;
   const details = (err.details ?? {}) as Partial<ExclusiveQuestion>;
   return {
     message: err.message,

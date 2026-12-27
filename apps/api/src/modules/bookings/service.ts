@@ -9,7 +9,7 @@ import {
 } from '@lwwbr/shared';
 import { getRealtimeAdapter } from '../../adapters/realtime/index.js';
 import { ApiError } from '../../lib/apiError.js';
-import { manilaDateKey, resolveManilaDate, startOfManilaDay } from '../../lib/manilaDate.js';
+import { formatNight, manilaDateKey, resolveManilaDate, startOfManilaDay } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
 // First real cross-module import in this codebase — see
 // applyAutomaticUnitStatusChange's own doc comment in units/service.ts
@@ -22,7 +22,7 @@ import { applyAutomaticUnitStatusChange } from '../units/service.js';
 // does — one computation, not two independently-maintained ones.
 import { inRoomTransaction } from '../billing/chargeSync.js';
 import { exclusiveRoomStay, planExclusiveChange, type ExclusiveChangeInput, type ExclusiveChangePlan } from '../billing/exclusiveChanges.js';
-import { findRoomConflicts, requireNoSharedNumber } from '../billing/exclusiveConflicts.js';
+import { findResortSoldSoon, findRoomConflicts, requireNoSharedNumber, requireResortNotSold } from '../billing/exclusiveConflicts.js';
 import { asNotice, emptyFolio, isExclusivePlan, loadExclusiveFolio, planNewExclusive, requireExclusiveFolio, sleepsOf, syncExclusive } from '../billing/exclusiveNights.js';
 import { describeRoomMove, planRoomMove, requireNightsPriceable } from '../billing/roomNights.js';
 import type { RoomChargeNotice } from '../billing/roomPricing.js';
@@ -89,7 +89,7 @@ async function tryAutoPostRoomCharge(
   try {
     const { warning } = await postFolioCharge(
       bookingId,
-      { source: 'ROOM', sourceId: room.bookingUnitId, ratePlanId, chargeType, confirmRatePlanMismatch: false },
+      { source: 'ROOM', sourceId: room.bookingUnitId, ratePlanId, chargeType, confirmRatePlanMismatch: false, confirmResortSold: false },
       { id: actor.id },
     );
     return warning ? { unitCode: room.unitCode, message: warning } : null;
@@ -292,6 +292,11 @@ export async function checkInBooking(input: CheckInBookingInput, actor: BookingA
     }
   }
 
+  // Tonight only: a walk-up has no checkout date (decision 81).
+  const today = manilaDateKey(new Date());
+  const firstNight = input.checkInDate > today ? input.checkInDate : today;
+  await requireResortNotSold({ from: firstNight, to: firstNight }, input.confirmResortSold);
+
   // type/source are constants, not collected by the new form — see the
   // Prisma schema's own comment on Booking for why they're kept rather
   // than dropped (a later milestone may still want them).
@@ -330,6 +335,11 @@ export async function checkInBooking(input: CheckInBookingInput, actor: BookingA
       const notice = await tryAutoPostRoomCharge(booking.id, { bookingUnitId: bu.id, unitCode }, input.ratePlanId, input.chargeType, actor);
       if (notice) roomChargeNotices.push(notice);
     }
+  }
+
+  const soldSoon = input.chargeType === 'DAY_TOUR' ? undefined : await findResortSoldSoon();
+  if (soldSoon) {
+    roomChargeNotices.push({ unitCode: 'Whole resort', message: `booked by ${soldSoon.guestName} (${soldSoon.referenceNo}) from ${formatNight(soldSoon.from)}. This guest should check out by then.` });
   }
 
   await prisma.checkInRecord.create({
@@ -486,6 +496,8 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
       );
     }
   }
+
+  await requireResortNotSold({ from: input.checkInDate, to: input.checkOutDate }, input.confirm);
 
   const booking = await prisma.booking.create({
     data: {
@@ -1167,6 +1179,7 @@ export async function addUnitToBooking(bookingId: string, input: AddUnitToBookin
   const unit = await requireAvailableUnitForNewAssignment(input.unitId);
   const now = new Date();
   const { occupiedFrom, occupiedTo } = resolveAddedRoomStay(booking, input.chargeType, now);
+  await requireResortNotSold({ bookingId, from: manilaDateKey(occupiedFrom), to: manilaDateKey(occupiedTo ?? occupiedFrom) }, input.confirmResortSold);
   const bookingUnit = await prisma.bookingUnit.create({
     data: { bookingId, unitId: unit.id, occupiedFrom, occupiedTo, pax: input.pax ?? null },
   });

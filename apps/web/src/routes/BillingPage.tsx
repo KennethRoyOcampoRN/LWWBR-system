@@ -483,6 +483,25 @@ export function BillingPage() {
   const roomOf = (bookingUnitId: string) => (booking === 'loading' || booking === 'error' ? undefined : booking.units.find((u) => u.id === bookingUnitId));
   const atRoom = (bookingUnitId: string) => `room:${roomOf(bookingUnitId)?.unitId}`;
   const [roomActionBusy, setRoomActionBusy] = useState(false);
+  // An ordinary guest on nights somebody has the whole resort (decision 81).
+  const [resortSold, setResortSold] = useState<{ at: string; message: string; proceed: () => void } | null>(null);
+  const askIfSold = (at: string, err: unknown, proceed: () => void) => {
+    if (!(err instanceof ApiRequestError) || err.code !== 'RESORT_SOLD') return false;
+    setResortSold({ at, message: err.message, proceed });
+    return true;
+  };
+  const soldQuestionAt = (at: string, label: string) =>
+    resortSold?.at === at && (
+      <div role="alert" className="flex w-full flex-col gap-2 rounded-lg border border-warning-600/40 bg-warning-50 p-3 text-sm text-ink">
+        <p className="font-medium">{resortSold.message}</p>
+        <div className="flex gap-2">
+          <Button onClick={resortSold.proceed}>{label}</Button>
+          <Button variant="secondary" onClick={() => setResortSold(null)}>
+            Cancel
+          </Button>
+        </div>
+      </div>
+    );
   // Item 2's fix: a walk-up room (occupiedTo still null — never
   // priced) needs the cashier to supply a checkout date before it can
   // be charged. Keyed by BookingUnit id, one per room row.
@@ -557,6 +576,8 @@ export function BillingPage() {
   // tour" — the cashier's own explicit choice, never inferred from
   // dates. Submitted with both the preview request and the real charge.
   const [roomChargeTypes, setRoomChargeTypes] = useState<Record<string, ChargeTypeKey>>({});
+  // The question was about the choices as they stood then.
+  useEffect(() => setResortSold(null), [addUnitId, addUnitPax, addUnitChargeType, roomCheckOutDates, roomChargeTypes, selectedRatePlanId]);
   // Spec.md §13 decision 29: the client's own concern — a three-room
   // booking drifting across plans unnoticed. Set when postRoomCharge's
   // own POST 409s RATE_PLAN_MISMATCH; confirming retries the same call
@@ -1030,9 +1051,10 @@ export function BillingPage() {
   // specifically so it can offer a confirm, not just report a failure —
   // confirmed is set true only on the retry after the cashier accepts
   // the warning dialog below.
-  async function postRoomCharge(bookingUnitId: string, checkOutDate?: string, confirmed = false) {
+  async function postRoomCharge(bookingUnitId: string, checkOutDate?: string, confirmed = false, confirmResortSold = false) {
     if (!bookingId || !selectedRatePlanId) return;
     setResult(null);
+    setResortSold(null);
     try {
       await api.post(`/bookings/${bookingId}/folio-charges`, {
         source: 'ROOM',
@@ -1041,6 +1063,7 @@ export function BillingPage() {
         chargeType: roomChargeTypes[bookingUnitId] ?? 'OVERNIGHT',
         checkOutDate,
         confirmRatePlanMismatch: confirmed,
+        ...(confirmResortSold && { confirmResortSold }),
       });
       setPendingRatePlanMismatch(null);
       say(atRoom(bookingUnitId), `${roomOf(bookingUnitId)?.unit.code} is charged to the folio.`);
@@ -1051,6 +1074,7 @@ export function BillingPage() {
         setPendingRatePlanMismatch({ bookingUnitId, checkOutDate, message: err.message });
         return;
       }
+      if (askIfSold(atRoom(bookingUnitId), err, () => void postRoomCharge(bookingUnitId, checkOutDate, confirmed, true))) return;
       refuse(atRoom(bookingUnitId), err, 'Could not charge this room.');
     }
   }
@@ -1148,15 +1172,17 @@ export function BillingPage() {
     }
   }
 
-  async function handleAddUnit() {
+  async function handleAddUnit(confirmResortSold = false) {
     if (!bookingId || !addUnitId) return;
     setRoomActionBusy(true);
     setResult(null);
+    setResortSold(null);
     try {
       const { roomChargeNotices: notices } = await api.post<{ roomChargeNotices: RoomChargeNotice[] }>(`/bookings/${bookingId}/add-unit`, {
         unitId: addUnitId,
         pax: addUnitPax ? Number(addUnitPax) : undefined,
         chargeType: addedRoomChargeType,
+        ...(confirmResortSold && { confirmResortSold }),
       });
       setRoomChargeNotices(notices);
       say('addRoom', [`${readyUnits.find((u) => u.id === addUnitId)?.code ?? 'The room'} is now on this booking.`, ...notices.map((n) => n.message)].join(' '));
@@ -1168,6 +1194,7 @@ export function BillingPage() {
       refetchRatePlanOptions();
       void runPreview();
     } catch (err) {
+      if (askIfSold('addRoom', err, () => void handleAddUnit(true))) return;
       refuse('addRoom', err, 'Could not add this room.');
     } finally {
       setRoomActionBusy(false);
@@ -2488,6 +2515,7 @@ export function BillingPage() {
                           </div>
                         </div>
                         {resultAt(`room:${bu.unitId}`)}
+                        {soldQuestionAt(`room:${bu.unitId}`, 'Charge room anyway')}
                         {changingCheckoutFor === bu.id && bookingId && checkOutKey && (
                           <ChangeCheckoutDate
                             url={`/bookings/${bookingId}/units/${bu.id}`}
@@ -2651,6 +2679,7 @@ export function BillingPage() {
                     Assign room
                   </Button>
                   {resultAt('addRoom')}
+                  {soldQuestionAt('addRoom', 'Assign room anyway')}
                 </div>
               </Section>
             )}

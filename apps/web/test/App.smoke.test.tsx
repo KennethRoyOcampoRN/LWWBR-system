@@ -1114,6 +1114,38 @@ describe('App', () => {
       await waitFor(() => expect(unitsCallCount).toBeGreaterThan(callsBeforeSubmit));
     });
 
+    // Decision 81.
+    it('asks before a check-in on a night somebody has the whole resort, after the not-Ready question', async () => {
+      const user = userEvent.setup();
+      const bodies: { acknowledgeNotReady: boolean; confirmResortSold?: boolean }[] = [];
+      vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/auth/me')) return jsonResponse(200, { user: { ...currentUser, roles: ['ADMIN_STAFF'], permissions: { 'unit:read': 'ALL', 'booking:checkin': 'ALL' } } });
+        if (url.endsWith('/units')) return jsonResponse(200, { units: [readyUnit] });
+        if (url.endsWith('/unit-types')) return jsonResponse(200, { unitTypes: [{ id: 'type_1', name: 'Standard' }] });
+        if (url.endsWith('/bookings/checkin')) {
+          const body = JSON.parse(init!.body as string);
+          bodies.push(body);
+          if (!body.acknowledgeNotReady) return jsonResponse(409, { error: { code: 'UNIT_NOT_READY', message: 'm', details: { unitCode: 'R01', unitStatus: 'VACANT_DIRTY' } } });
+          if (!body.confirmResortSold) return jsonResponse(409, { error: { code: 'RESORT_SOLD', message: 'Santos (X-1) has the whole resort.' } });
+          return jsonResponse(201, { booking: { id: 'b1' }, roomChargeNotices: [] });
+        }
+        return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+      }));
+      render(<App />);
+      await user.click(await screen.findByRole('link', { name: 'Units' }));
+      await user.type(await screen.findByLabelText('Guest name'), 'Ana');
+      await user.type(screen.getByLabelText('Booking ID'), 'EXT-1');
+      await user.click(screen.getByLabelText('R01 — Room 1'));
+      await user.click(screen.getByRole('button', { name: 'Check in' }));
+      await user.click(await screen.findByRole('button', { name: 'Check in anyway' }));
+      expect(await screen.findByText('Santos (X-1) has the whole resort.')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Check in anyway' }));
+      expect(await screen.findByText(/Ana checked in/)).toBeInTheDocument();
+      expect(screen.queryByText('Santos (X-1) has the whole resort.')).toBeNull();
+      expect(bodies.map((b) => [b.acknowledgeNotReady, !!b.confirmResortSold])).toEqual([[false, false], [true, false], [true, true]]);
+    });
+
     // Spec.md §13 decision 53 (2026-12-21), item 1: the walk-up form's
     // own picker — appears once a room is selected (coverage/suggestion
     // depend on knowing which rooms), submitted with the check-in.

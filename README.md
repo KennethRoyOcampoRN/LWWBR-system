@@ -9776,5 +9776,13 @@ change its rate plan.
 Before the first booking, add an exclusive plan and check each room type's
 capacity in Setup: Rooms. Extra guests are counted against it.
 
-Not covered: making an ordinary booking on nights already sold exclusively
-gives no warning at that moment.
+**Warning on nights already sold (81).** Booking an ordinary guest, checking in
+a walk-up, adding a room, or setting a later checkout date now warns when
+someone has the whole resort on those nights. It names the guest, booking
+number and dates, and the cashier must confirm to go on. Day tours count too.
+A walk-up has no checkout date, so if the resort is sold within the next 14
+days the check-in goes through with a note saying from when. No database
+change.
+
+Also fixed: "Check in anyway" on a room that isn't Ready sent the check-in
+twice from one click.

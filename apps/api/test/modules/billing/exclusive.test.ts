@@ -436,3 +436,80 @@ describe('switching between room rates and the exclusive rate', () => {
     expect(res.body.notices.map((n: { message: string }) => n.message).join(' ')).toContain('Prices set by hand kept for Tue, Dec 22');
   });
 });
+
+// Decision 81. X-1 has the whole resort for the nights of Dec 22, 23 and 24.
+describe('an ordinary guest on nights already sold exclusively', () => {
+  const pre = (body: object) => call('post', '/bookings/pre-arrival', { guestName: 'Ana', externalBookingId: 'A-1', units: [{ unitId: 'R01' }], ratePlanId: 'std', ...body });
+  const walkIn = (body: object = {}) => call('post', '/bookings/checkin', { guestName: 'Ana', externalBookingId: 'A-1', checkInDate: '2026-12-22', units: [{ unitId: 'R01' }], ...body });
+  const SOLD = 'Family (X-1) has the whole resort, Tue, Dec 22 to Fri, Dec 25. Confirm to give this guest a room anyway.';
+  const ana = () => db.rows('booking').find((b) => b.referenceNo === 'A-1')!;
+  const bed = () => db.rows('bookingUnit').find((u) => u.bookingId === ana().id)!;
+
+  it('asks before a pre-arrival booking, on any shared night', async () => {
+    await book();
+    const dates = { checkInDate: '2026-12-24', checkOutDate: '2026-12-26' };
+    const asked = await pre(dates);
+    expect(asked.status).toBe(409);
+    expect(asked.body.error).toMatchObject({ code: 'RESORT_SOLD', message: SOLD });
+    expect(db.rows('booking')).toHaveLength(1);
+    expect((await pre({ ...dates, confirm: true })).status).toBe(201);
+  });
+
+  it.each([
+    ['arriving the day they leave', { checkInDate: '2026-12-25', checkOutDate: '2026-12-26' }, 201],
+    ['a day tour the day they leave', { checkInDate: '2026-12-25', checkOutDate: '2026-12-25', chargeType: 'DAY_TOUR' }, 201],
+    ['a day tour during their stay', { checkInDate: '2026-12-23', checkOutDate: '2026-12-23', chargeType: 'DAY_TOUR' }, 409],
+  ])('%s', async (_name, dates, status) => {
+    await book();
+    expect((await pre(dates)).status).toBe(status);
+  });
+
+  it('says nothing once the exclusive booking is cancelled', async () => {
+    await book();
+    db.rows('booking')[0]!.status = 'CANCELLED';
+    expect((await pre({ checkInDate: '2026-12-23', checkOutDate: '2026-12-24' })).status).toBe(201);
+  });
+
+  it('asks before a walk-up tonight, day tours included', async () => {
+    await book();
+    expect((await walkIn()).body.error).toMatchObject({ code: 'RESORT_SOLD', message: SOLD });
+    expect((await walkIn({ chargeType: 'DAY_TOUR' })).body.error.code).toBe('RESORT_SOLD');
+    expect(db.rows('booking')).toHaveLength(1);
+    expect((await walkIn({ confirmResortSold: true })).status).toBe(201);
+  });
+
+  it('tells a walk-up when the resort is sold soon, without stopping the check-in', async () => {
+    await book({ checkInDate: '2026-12-28', checkOutDate: '2026-12-30' });
+    const res = await walkIn();
+    expect(res.status).toBe(201);
+    expect(res.body.roomChargeNotices).toEqual([{ unitCode: 'Whole resort', message: 'booked by Family (X-1) from Mon, Dec 28. This guest should check out by then.' }]);
+  });
+
+  it('asks when a walk-up is given a checkout date that reaches sold nights', async () => {
+    await book({ checkInDate: '2026-12-24', checkOutDate: '2026-12-26' });
+    await walkIn({ ratePlanId: 'std', units: [{ unitId: 'R01', pax: 2 }] });
+    const charge = (body: object) => call('post', `/bookings/${ana().id}/folio-charges`, { source: 'ROOM', sourceId: bed().id, ratePlanId: 'std', ...body });
+    expect((await charge({ checkOutDate: '2026-12-25' })).body.error.code).toBe('RESORT_SOLD');
+    expect(bed().occupiedTo ?? null).toBeNull();
+    // The same through Change checkout date, with nothing charged yet.
+    const date = (body: object) => call('patch', `/bookings/${ana().id}/units/${bed().id}/checkout-date`, body);
+    expect((await date({ checkOutDate: '2026-12-25' })).body.error.code).toBe('RESORT_SOLD');
+    expect((await charge({ checkOutDate: '2026-12-24' })).status).toBe(201);
+
+    // Now charged: one question, with the amounts and who has the resort.
+    const asked = await date({ checkOutDate: '2026-12-25' });
+    expect(asked.body.error).toMatchObject({ code: 'STAY_CHANGE', details: { notes: ['Family (X-1) has the whole resort, Thu, Dec 24 to Sat, Dec 26.'] } });
+    expect((await date({ checkOutDate: '2026-12-25', confirm: true })).status).toBe(200);
+    // Shortening again takes no new night.
+    expect((await date({ checkOutDate: '2026-12-24' })).body.error.details.notes).toEqual([]);
+  });
+
+  it('asks before another room is added on sold nights', async () => {
+    await book();
+    await pre({ checkInDate: '2026-12-24', checkOutDate: '2026-12-26', confirm: true });
+    const add = (body: object = {}) => call('post', `/bookings/${ana().id}/add-unit`, { unitId: 'R02', ...body });
+    expect((await add()).body.error.code).toBe('RESORT_SOLD');
+    expect(db.rows('bookingUnit')).toHaveLength(1);
+    expect((await add({ confirmResortSold: true })).status).toBeLessThan(300);
+  });
+});

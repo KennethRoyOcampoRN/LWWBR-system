@@ -1031,6 +1031,9 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
   const [paxByUnitId, setPaxByUnitId] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [notReadyWarning, setNotReadyWarning] = useState<{ unitCode: string; unitStatus: string } | null>(null);
+  // Somebody has the whole resort tonight (decision 81). Keeps the answer to
+  // the not-Ready question, which the server asks first.
+  const [resortSold, setResortSold] = useState<{ message: string; acknowledgeNotReady: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [chargeNotices, setChargeNotices] = useState<{ unitCode: string; message: string }[]>([]);
@@ -1078,11 +1081,14 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
     };
   }, [selectedUnitIds, checkInDate, chargeType]);
 
+  // The question was about the check-in as it was typed then.
+  useEffect(() => setResortSold(null), [selectedUnitIds, checkInDate, chargeType]);
+
   function toggleUnit(id: string) {
     setSelectedUnitIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
-  async function submit(acknowledgeNotReady: boolean) {
+  async function submit(acknowledgeNotReady: boolean, confirmResortSold = false) {
     setSubmitting(true);
     setError(null);
     try {
@@ -1092,10 +1098,12 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
         checkInDate,
         units: selectedUnitIds.map((unitId) => ({ unitId, pax: paxByUnitId[unitId] ? Number(paxByUnitId[unitId]) : undefined })),
         acknowledgeNotReady,
+        ...(confirmResortSold && { confirmResortSold }),
         ratePlanId: ratePlanId || undefined,
         chargeType,
       });
       setSuccess(`${guestName.trim()} checked in — Booking ID ${externalBookingId.trim()}.`);
+      setResortSold(null);
       setNotReadyWarning(null);
       setGuestName('');
       setExternalBookingId('');
@@ -1114,6 +1122,9 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
       if (err instanceof ApiRequestError && err.code === 'UNIT_NOT_READY') {
         const details = err.details as { unitCode?: string; unitStatus?: string } | undefined;
         setNotReadyWarning({ unitCode: details?.unitCode ?? 'The unit', unitStatus: details?.unitStatus ?? 'not ready' });
+      } else if (err instanceof ApiRequestError && err.code === 'RESORT_SOLD') {
+        setNotReadyWarning(null);
+        setResortSold({ message: err.message, acknowledgeNotReady });
       } else {
         setError(err instanceof ApiRequestError ? err.message : 'Could not check in this guest.');
       }
@@ -1265,6 +1276,7 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
               real check-ins happen while the room is still being finished — this is a warning, not a hard block.
             </p>
             <button
+              type="button"
               onClick={() => void submit(true)}
               disabled={submitting}
               className="w-fit rounded border border-amber-600 bg-amber-100 px-3 py-1.5 text-sm font-medium text-amber-900 disabled:opacity-50"
@@ -1294,7 +1306,26 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
           </ul>
         )}
 
-        {!notReadyWarning && (
+        {resortSold && (
+          <div role="alert" className="flex flex-col gap-2 rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+            <p>{resortSold.message}</p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => void submit(resortSold.acknowledgeNotReady, true)}
+                disabled={submitting}
+                className="w-fit rounded border border-amber-600 bg-amber-100 px-3 py-1.5 text-sm font-medium text-amber-900 disabled:opacity-50"
+              >
+                {submitting ? 'Checking in…' : 'Check in anyway'}
+              </button>
+              <button type="button" onClick={() => setResortSold(null)} disabled={submitting} className="text-sm hover:underline disabled:opacity-50">
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!notReadyWarning && !resortSold && (
           <button
             type="submit"
             disabled={submitting}
