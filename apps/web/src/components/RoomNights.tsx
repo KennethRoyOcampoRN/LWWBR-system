@@ -60,7 +60,8 @@ export function RoomNights({
   bookingId: string;
   view: RoomNightsView;
   ratePlans: { id: string; name: string }[];
-  onChanged: () => void;
+  // What was changed, in words.
+  onChanged: (message: string) => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   if (view.problem) {
@@ -121,9 +122,9 @@ export function RoomNights({
               url={`/bookings/${bookingId}/units/${view.bookingUnitId}/nights/${date}`}
               night={night}
               ratePlans={ratePlans}
-              onSaved={() => {
+              onSaved={(what) => {
                 setEditing(null);
-                onChanged();
+                onChanged(`${formatNight(date)}: ${what}`);
               }}
             />
           )}
@@ -142,7 +143,7 @@ function NightEditor({
   url: string;
   night: RoomNight | null;
   ratePlans: { id: string; name: string }[];
-  onSaved: () => void;
+  onSaved: (what: string) => void;
 }) {
   const [planId, setPlanId] = useState(night?.isPicked ? (night.ratePlanId ?? '') : '');
   const [price, setPrice] = useState('');
@@ -150,12 +151,12 @@ function NightEditor({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  async function save(body: object) {
+  async function save(body: object, what: string) {
     setSaving(true);
     setError(null);
     try {
       await api.patch(url, body);
-      onSaved();
+      onSaved(what);
     } catch (err) {
       setError(err instanceof ApiRequestError ? err.message : 'Could not change this night.');
       setSaving(false);
@@ -176,11 +177,11 @@ function NightEditor({
             ))}
           </select>
         </Field>
-        <Button variant="secondary" disabled={saving || !planId} onClick={() => void save({ kind: 'PLAN', ratePlanId: planId })}>
+        <Button variant="secondary" disabled={saving || !planId} onClick={() => void save({ kind: 'PLAN', ratePlanId: planId }, `now uses ${ratePlans.find((p) => p.id === planId)?.name}.`)}>
           Use this plan
         </Button>
         {(night?.isPicked || night?.isManual) && (
-          <Button variant="secondary" disabled={saving} onClick={() => void save({ kind: 'AUTO' })}>
+          <Button variant="secondary" disabled={saving} onClick={() => void save({ kind: 'AUTO' }, 'back to its automatic rate.')}>
             Use automatic rate
           </Button>
         )}
@@ -195,7 +196,7 @@ function NightEditor({
         <Button
           variant="secondary"
           disabled={saving || price === '' || !(typed >= 0) || !reason.trim()}
-          onClick={() => void save({ kind: 'PRICE', unitPrice: typed, reason: reason.trim() })}
+          onClick={() => void save({ kind: 'PRICE', unitPrice: typed, reason: reason.trim() }, `price set to ${formatPeso(typed)}.`)}
         >
           Set price
         </Button>

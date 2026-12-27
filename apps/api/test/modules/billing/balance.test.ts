@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakeBillingDb } from '../../helpers/fakeBillingDb.js';
+import { checkPaymentVerification } from '../../helpers/paymentVerificationScenario.js';
 import { checkVoidReleasesPayment } from '../../helpers/voidedReceiptScenario.js';
 
 const db = createFakeBillingDb();
@@ -325,5 +326,15 @@ describe("The guest's contact details (decision 70)", () => {
     expect((await save({ contactNo: '0917' }, 'user_2')).status).toBe(403);
     db.rows('booking')[0]!.deletedAt = new Date();
     expect((await save({ contactNo: '0917' })).status).toBe(404);
+  });
+});
+
+describe('Verifying a non-cash payment (decision 74)', () => {
+  it('counts for nothing until a manager verifies it, then pays like cash', async () => {
+    db.insert('user', { id: 'user_2', employeeCode: 'M', fullName: 'M', email: null, department: 'MANAGEMENT', isActive: true, mustChangePassword: false, roles: [{ role: { key: 'RESORT_MANAGER' } }] });
+    charge('c1', 5000);
+    const as = (userId: string) => (method: 'get' | 'post' | 'delete', path: string, body?: object) =>
+      request(createApp())[method](`/api/v1${path}`).set('Cookie', [`lwwbr_access=${signAccessToken(userId)}`]).send(body);
+    await checkPaymentVerification(as('user_1'), as('user_2'), 'b1');
   });
 });

@@ -5,7 +5,7 @@ interface Reply {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- response bodies differ per route
   body: any;
 }
-type Call = (method: 'get' | 'post' | 'delete', path: string, body?: object) => Promise<Reply>;
+export type Call = (method: 'get' | 'post' | 'delete', path: string, body?: object) => Promise<Reply>;
 
 // The client's own case (decision 66), run against both the in-memory
 // database and a real one. The booking must exist, with ₱26,000 of posted

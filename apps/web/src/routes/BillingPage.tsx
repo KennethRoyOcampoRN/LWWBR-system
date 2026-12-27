@@ -19,6 +19,7 @@ import {
 } from '@lwwbr/shared';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { ActionResultMessage, type ActionResult } from '../components/ActionResult.js';
 import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
@@ -417,14 +418,12 @@ export function BillingPage() {
   const [deductionForm, setDeductionForm] = useState(EMPTY_DEDUCTION_FORM);
   const [chargeForm, setChargeForm] = useState(EMPTY_CHARGE_FORM);
   const [postingCharge, setPostingCharge] = useState(false);
-  const [chargeError, setChargeError] = useState<string | null>(null);
   // Spec.md §13 decision 17: cashier-editable amounts. Keyed by charge
   // id so only one row's override form is open at a time, same shape as
   // showReasonFor's own single-open-form pattern below.
   const [overridingChargeId, setOverridingChargeId] = useState<string | null>(null);
   const [overrideUnitPrice, setOverrideUnitPrice] = useState('');
   const [overrideReason, setOverrideReason] = useState('');
-  const [overrideError, setOverrideError] = useState<string | null>(null);
   const [overriding, setOverriding] = useState(false);
   // Spec.md §13 decision 17: a draft deduction is edited in place behind
   // the same confirm-dialog-with-required-reason UX as a charge override,
@@ -450,7 +449,6 @@ export function BillingPage() {
   const [receipts, setReceipts] = useState<IssuedReceipt[]>([]);
   const [voidingReceiptId, setVoidingReceiptId] = useState<string | null>(null);
   const [receiptVoidReason, setReceiptVoidReason] = useState('');
-  const [receiptVoidError, setReceiptVoidError] = useState<string | null>(null);
   const [voidingReceipt, setVoidingReceipt] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [resolveReason, setResolveReason] = useState('');
@@ -465,7 +463,21 @@ export function BillingPage() {
   const [addUnitId, setAddUnitId] = useState('');
   const [addUnitPax, setAddUnitPax] = useState('');
   const [addUnitChargeType, setAddUnitChargeType] = useState<ChargeTypeKey | null>(null);
-  const [roomActionError, setRoomActionError] = useState<string | null>(null);
+  const [roomNightsError, setRoomNightsError] = useState<string | null>(null);
+  // Every action on this page ends in one of these two, beside its own
+  // button (decision 73).
+  const [result, setResult] = useState<ActionResult | null>(null);
+  const say = (at: string, text: string) => setResult({ at, ok: true, text });
+  const refuse = (at: string, err: unknown, what: string) =>
+    setResult({
+      at,
+      ok: false,
+      text: err instanceof ApiRequestError ? err.message : `${what} The server could not be reached, so check whether it went through before trying again.`,
+    });
+  const incomplete = (at: string, text: string) => setResult({ at, ok: false, text });
+  const resultAt = (at: string) => <ActionResultMessage result={result} at={at} />;
+  const roomOf = (bookingUnitId: string) => (booking === 'loading' || booking === 'error' ? undefined : booking.units.find((u) => u.id === bookingUnitId));
+  const atRoom = (bookingUnitId: string) => `room:${roomOf(bookingUnitId)?.unitId}`;
   const [roomActionBusy, setRoomActionBusy] = useState(false);
   // Item 2's fix: a walk-up room (occupiedTo still null — never
   // priced) needs the cashier to supply a checkout date before it can
@@ -664,8 +676,11 @@ export function BillingPage() {
       .catch(() => setChargesStale(true));
     api
       .get<{ rooms: RoomNightsView[] }>(`/bookings/${bookingId}/room-nights`)
-      .then((res) => setRoomNights(res.rooms))
-      .catch((err) => setRoomActionError(err instanceof ApiRequestError ? err.message : "Could not load the rooms' nights."));
+      .then((res) => {
+        setRoomNights(res.rooms);
+        setRoomNightsError(null);
+      })
+      .catch((err) => setRoomNightsError(err instanceof ApiRequestError ? err.message : "Could not load the rooms' nights."));
     api
       .get<{ charges: UnsettledFnbCharge[] }>(`/bookings/${bookingId}/unsettled-fnb-charges`)
       .then((res) => setUnsettledFnb(res.charges))
@@ -761,6 +776,7 @@ export function BillingPage() {
   async function switchRatePlan(newRatePlanId: string, allNights = false) {
     if (!bookingId) return;
     setSwitchingPlan(true);
+    setResult(null);
     setPlanSwitchError(null);
     setPlanSwitchSummary(null);
     setRoomChargeNotices([]);
@@ -833,13 +849,17 @@ export function BillingPage() {
   // keystroke (same reasoning as roomCheckOutDates' own typed-then-
   // submitted shape) so a half-typed number never fires a request.
   async function setRoomPax(bookingUnitId: string, pax: number | null) {
-    if (!bookingId) return;
+    const room = roomOf(bookingUnitId);
+    // Leaving the field without changing it is not an action.
+    if (!bookingId || !room || pax === room.pax) return;
+    setResult(null);
     try {
       await api.patch(`/bookings/${bookingId}/units/${bookingUnitId}/pax`, { pax });
+      say(atRoom(bookingUnitId), pax === null ? `${room.unit.code}: guest count cleared.` : `${room.unit.code}: ${pax} guest${pax === 1 ? '' : 's'} saved.`);
       refetchBooking();
       refetchFolio();
     } catch (err) {
-      setRoomActionError(err instanceof ApiRequestError ? err.message : 'Could not update the guest count.');
+      refuse(atRoom(bookingUnitId), err, 'Could not save the guest count.');
     }
   }
 
@@ -865,9 +885,11 @@ export function BillingPage() {
     if (!bookingId) return;
     const qty = Number(chargeForm.qty);
     const unitPrice = Number(chargeForm.unitPrice);
-    if (!chargeForm.description.trim() || !Number.isInteger(qty) || qty < 1 || !(unitPrice >= 0)) return;
+    if (!chargeForm.description.trim()) return incomplete('addCharge', 'Enter a description.');
+    if (!Number.isInteger(qty) || qty < 1) return incomplete('addCharge', 'Enter a whole number of 1 or more for the quantity.');
+    if (chargeForm.unitPrice === '' || !(unitPrice >= 0)) return incomplete('addCharge', 'Enter a price.');
     setPostingCharge(true);
-    setChargeError(null);
+    setResult(null);
     try {
       await api.post(`/bookings/${bookingId}/folio-charges`, {
         source: chargeForm.source,
@@ -875,11 +897,12 @@ export function BillingPage() {
         qty,
         unitPrice,
       });
+      say('addCharge', `${chargeForm.description.trim()} added: ${qty} × ${formatPeso(unitPrice)} = ${formatPeso(qty * unitPrice)}.`);
       setChargeForm(EMPTY_CHARGE_FORM);
       refetchFolio();
       void runPreview();
     } catch (err) {
-      setChargeError(err instanceof ApiRequestError ? err.message : 'Could not post this charge.');
+      refuse('addCharge', err, 'Could not add this charge.');
     } finally {
       setPostingCharge(false);
     }
@@ -903,8 +926,13 @@ export function BillingPage() {
   async function handleSubmitPayment(confirmRefundOverCredit = false) {
     if (!bookingId) return;
     const amount = Number(paymentForm.amount);
-    if (!(amount > 0)) return;
+    if (!(amount > 0)) {
+      setRecordedPayment(null);
+      setPaymentError('Enter an amount greater than zero.');
+      return;
+    }
     setPostingPayment(true);
+    setResult(null);
     setPaymentError(null);
     setRecordedPayment(null);
     setRefundWarning(null);
@@ -935,22 +963,23 @@ export function BillingPage() {
   // message names the real fix, voiding that receipt, rather than the
   // UI silently allowing something that would desync an issued
   // document's own totals).
-  async function handleDeletePayment(paymentId: string) {
+  async function handleDeletePayment(payment: PaymentRow) {
     if (!window.confirm('Delete this payment record?')) return;
-    setPaymentError(null);
+    setResult(null);
     try {
-      await api.delete(`/payments/${paymentId}`);
+      await api.delete(`/payments/${payment.id}`);
       setRecordedPayment(null);
+      say('paymentHistory', `${formatPeso(payment.amount)} ${PAYMENT_METHOD_LABELS[payment.method]} ${payment.kind === 'REFUND' ? 'refund' : 'payment'} deleted.`);
       refetchPayments();
       void runPreview();
     } catch (err) {
-      setPaymentError(err instanceof ApiRequestError ? err.message : 'Could not delete this payment.');
+      refuse('paymentHistory', err, 'Could not delete this payment.');
     }
   }
 
   async function pullInFnbCharge(charge: UnsettledFnbCharge) {
     if (!bookingId) return;
-    setChargeError(null);
+    setResult(null);
     try {
       await api.post(`/bookings/${bookingId}/folio-charges`, {
         source: 'FNB',
@@ -959,29 +988,30 @@ export function BillingPage() {
         qty: 1,
         unitPrice: charge.subtotal,
       });
+      say('restaurant', `Order ${charge.referenceNo} added to the folio: ${formatPeso(charge.subtotal)}.`);
       refetchFolio();
       void runPreview();
     } catch (err) {
-      setChargeError(err instanceof ApiRequestError ? err.message : 'Could not add this charge to the folio.');
+      refuse('restaurant', err, 'Could not add this order to the folio.');
     }
   }
 
   // Bug caught in review, 2026-11-06 (spec.md §13 decision 16): this
-  // used to set chargeError, rendered down in the Folio section — but
+  // used to report its error down in the Folio section — but
   // this action's own trigger button lives in the Rooms section, which
-  // renders roomActionError. A 422 from this call was being caught and
+  // is where the cashier is looking. A 422 from this call was being caught and
   // shown where the cashier wasn't looking, so the button looked dead.
   //
   // Spec.md §13 decision 29 (2026-11-15): description is no longer a
   // parameter here — the server builds it, naming the selected plan.
   // ratePlanId is the cashier's current picker selection; a
-  // RATE_PLAN_MISMATCH 409 is caught here (not left to roomActionError)
+  // RATE_PLAN_MISMATCH 409 is caught here (not left to refuse)
   // specifically so it can offer a confirm, not just report a failure —
   // confirmed is set true only on the retry after the cashier accepts
   // the warning dialog below.
   async function postRoomCharge(bookingUnitId: string, checkOutDate?: string, confirmed = false) {
     if (!bookingId || !selectedRatePlanId) return;
-    setRoomActionError(null);
+    setResult(null);
     try {
       await api.post(`/bookings/${bookingId}/folio-charges`, {
         source: 'ROOM',
@@ -992,6 +1022,7 @@ export function BillingPage() {
         confirmRatePlanMismatch: confirmed,
       });
       setPendingRatePlanMismatch(null);
+      say(atRoom(bookingUnitId), `${roomOf(bookingUnitId)?.unit.code} is charged to the folio.`);
       refetchFolio();
       void runPreview();
     } catch (err) {
@@ -999,7 +1030,7 @@ export function BillingPage() {
         setPendingRatePlanMismatch({ bookingUnitId, checkOutDate, message: err.message });
         return;
       }
-      setRoomActionError(err instanceof ApiRequestError ? err.message : 'Could not post the room charge.');
+      refuse(atRoom(bookingUnitId), err, 'Could not charge this room.');
     }
   }
 
@@ -1007,13 +1038,14 @@ export function BillingPage() {
   // rates is two charges, and taking one off would half-bill it.
   async function revertRoomCharge(bookingUnitId: string) {
     if (!window.confirm("Remove this room's charges from the folio?")) return;
-    setRoomActionError(null);
+    setResult(null);
     try {
       await api.delete(`/bookings/${bookingId}/units/${bookingUnitId}/room-charges`);
+      say(atRoom(bookingUnitId), `${roomOf(bookingUnitId)?.unit.code}'s charges are off the folio.`);
       refetchFolio();
       void runPreview();
     } catch (err) {
-      setRoomActionError(err instanceof ApiRequestError ? err.message : 'Could not revert this room charge.');
+      refuse(atRoom(bookingUnitId), err, "Could not take this room's charges off.");
     }
   }
 
@@ -1024,13 +1056,15 @@ export function BillingPage() {
       return;
     }
     setResolving(true);
+    setResult(null);
     try {
       await api.post(`/bookings/${bookingId}/resolve`, { toStatus, reason: resolveReason.trim() || undefined });
       setShowReasonFor(null);
       setResolveReason('');
+      say('summary', { CHECKED_IN: 'The guest is checked in.', CANCELLED: 'This booking is cancelled.', NO_SHOW: 'This booking is marked no-show.' }[toStatus]);
       refetchBooking();
     } catch (err) {
-      setRoomActionError(err instanceof ApiRequestError ? err.message : 'Could not resolve this booking.');
+      refuse('resolve', err, 'Could not update this booking.');
     } finally {
       setResolving(false);
     }
@@ -1045,7 +1079,7 @@ export function BillingPage() {
   async function handleMoveUnit(bu: BookingUnitRow, answer: { confirmSplit?: true; moveWithoutSplit?: true } = {}) {
     if (!bookingId || !moveToUnitId) return;
     setRoomActionBusy(true);
-    setRoomActionError(null);
+    setResult(null);
     try {
       const { roomChargeNotices: notices } = await api.post<{ roomChargeNotices: RoomChargeNotice[] }>(`/bookings/${bookingId}/move-unit`, {
         fromUnitId: bu.unitId,
@@ -1053,6 +1087,8 @@ export function BillingPage() {
         chargeType: roomChargeTypes[bu.id],
         ...answer,
       });
+      const to = readyUnits.find((u) => u.id === moveToUnitId)?.code ?? 'the new room';
+      say(`room:${moveToUnitId}`, [`Moved from ${bu.unit.code} to ${to}.`, ...notices.map((n) => `${n.unitCode}: ${n.message}`)].join(' '));
       closeMove();
       setRoomChargeNotices(notices);
       refetchBooking();
@@ -1069,7 +1105,7 @@ export function BillingPage() {
         setPendingMove({ kind: 'receipted', message: err.message });
         return;
       }
-      setRoomActionError(err instanceof ApiRequestError ? err.message : 'Could not move this room.');
+      refuse(`room:${bu.unitId}`, err, 'Could not move this guest.');
     } finally {
       setRoomActionBusy(false);
     }
@@ -1078,7 +1114,7 @@ export function BillingPage() {
   async function handleAddUnit() {
     if (!bookingId || !addUnitId) return;
     setRoomActionBusy(true);
-    setRoomActionError(null);
+    setResult(null);
     try {
       const { roomChargeNotices: notices } = await api.post<{ roomChargeNotices: RoomChargeNotice[] }>(`/bookings/${bookingId}/add-unit`, {
         unitId: addUnitId,
@@ -1086,6 +1122,7 @@ export function BillingPage() {
         chargeType: addedRoomChargeType,
       });
       setRoomChargeNotices(notices);
+      say('addRoom', [`${readyUnits.find((u) => u.id === addUnitId)?.code ?? 'The room'} is now on this booking.`, ...notices.map((n) => n.message)].join(' '));
       setAddUnitId('');
       setAddUnitPax('');
       refetchBooking();
@@ -1094,7 +1131,7 @@ export function BillingPage() {
       refetchRatePlanOptions();
       void runPreview();
     } catch (err) {
-      setRoomActionError(err instanceof ApiRequestError ? err.message : 'Could not add this room.');
+      refuse('addRoom', err, 'Could not add this room.');
     } finally {
       setRoomActionBusy(false);
     }
@@ -1109,12 +1146,15 @@ export function BillingPage() {
 
   function commitDeduction() {
     const amount = Number(deductionForm.amount);
-    if (!deductionForm.label.trim() || !(amount > 0)) return;
+    if (!deductionForm.label.trim()) return incomplete('discount', 'Enter a label.');
+    if (!(amount > 0)) return incomplete('discount', 'Enter an amount greater than zero.');
+    say('discount', `${deductionForm.label.trim()}: ${formatPeso(amount)} off this receipt. It is saved when the receipt is issued.`);
     changeDeductions([...deductions, { type: deductionForm.type, label: deductionForm.label.trim(), amount }]);
     setDeductionForm(EMPTY_DEDUCTION_FORM);
   }
 
   function removeDeduction(index: number) {
+    say('discount', `${deductions[index]?.label} removed from this receipt.`);
     changeDeductions(deductions.filter((_, i) => i !== index));
   }
 
@@ -1134,7 +1174,10 @@ export function BillingPage() {
   function commitEditDeduction() {
     if (editingDeductionIndex === null) return;
     const amount = Number(editDeductionAmount);
-    if (!editDeductionLabel.trim() || !(amount > 0) || !editDeductionReason.trim()) return;
+    if (!editDeductionLabel.trim()) return incomplete('editDiscount', 'Enter a label.');
+    if (!(amount > 0)) return incomplete('editDiscount', 'Enter an amount greater than zero.');
+    if (!editDeductionReason.trim()) return incomplete('editDiscount', 'Enter a reason.');
+    say('discount', `${editDeductionLabel.trim()} is now ${formatPeso(amount)} off this receipt. It is saved when the receipt is issued.`);
     changeDeductions(deductions.map((d, i) => (i === editingDeductionIndex ? { ...d, label: editDeductionLabel.trim(), amount } : d)));
     setEditingDeductionIndex(null);
   }
@@ -1143,30 +1186,33 @@ export function BillingPage() {
     setOverridingChargeId(charge.id);
     setOverrideUnitPrice(String(charge.unitPrice));
     setOverrideReason('');
-    setOverrideError(null);
+    setResult(null);
   }
 
   function cancelOverride() {
     setOverridingChargeId(null);
-    setOverrideError(null);
+    setResult(null);
   }
 
   async function handleOverride() {
     if (!overridingChargeId) return;
     const newUnitPrice = Number(overrideUnitPrice);
-    if (!(newUnitPrice >= 0) || !overrideReason.trim()) return;
+    if (overrideUnitPrice === '' || !(newUnitPrice >= 0)) return incomplete('override', 'Enter a price.');
+    if (!overrideReason.trim()) return incomplete('override', 'Enter a reason. The audit trail records it.');
+    const charge = folioCharges.find((c) => c.id === overridingChargeId);
     setOverriding(true);
-    setOverrideError(null);
+    setResult(null);
     try {
       await api.post(`/folio-charges/${overridingChargeId}/override`, {
         newUnitPrice,
         reason: overrideReason.trim(),
       });
       setOverridingChargeId(null);
+      say('currentCharges', `${charge?.description}: ${formatPeso(charge?.unitPrice ?? 0)} → ${formatPeso(newUnitPrice)} each.`);
       refetchFolio();
       void runPreview();
     } catch (err) {
-      setOverrideError(err instanceof ApiRequestError ? err.message : 'Could not override this charge.');
+      refuse('override', err, 'Could not change this price.');
     } finally {
       setOverriding(false);
     }
@@ -1174,13 +1220,14 @@ export function BillingPage() {
 
   async function handleUsePlanPrice(chargeId: string) {
     if (!window.confirm("Remove the manual price and charge the rate plan's price instead?")) return;
-    setChargeError(null);
+    setResult(null);
     try {
       await api.post(`/folio-charges/${chargeId}/use-plan-price`);
+      say('currentCharges', `${folioCharges.find((c) => c.id === chargeId)?.description} is back to its rate plan price.`);
       refetchFolio();
       void runPreview();
     } catch (err) {
-      setChargeError(err instanceof ApiRequestError ? err.message : 'Could not go back to the plan price.');
+      refuse('currentCharges', err, 'Could not go back to the plan price.');
     }
   }
 
@@ -1192,13 +1239,15 @@ export function BillingPage() {
   // extension still records the delete) — just not a form.
   async function handleDeleteCharge(chargeId: string) {
     if (!window.confirm('Delete this charge from the folio?')) return;
-    setChargeError(null);
+    const charge = folioCharges.find((c) => c.id === chargeId);
+    setResult(null);
     try {
       await api.delete(`/folio-charges/${chargeId}`);
+      say('currentCharges', `${charge?.description} (${formatPeso(charge?.amount ?? 0)}) deleted.`);
       refetchFolio();
       void runPreview();
     } catch (err) {
-      setChargeError(err instanceof ApiRequestError ? err.message : 'Could not delete this charge.');
+      refuse('currentCharges', err, 'Could not delete this charge.');
     }
   }
 
@@ -1206,13 +1255,13 @@ export function BillingPage() {
   // issuedReceipt state/early-return the just-issued view already uses,
   // "Start another receipt" doubling as "back to billing" either way.
   async function viewReceipt(id: string) {
-    setReceiptVoidError(null);
+    setResult(null);
     try {
       const res = await api.get<{ receipt: IssuedReceipt }>(`/receipts/${id}`);
       setIssuedReceipt(res.receipt);
       setViewedPastReceipt(true);
     } catch (err) {
-      setReceiptVoidError(err instanceof ApiRequestError ? err.message : 'Could not load this receipt.');
+      refuse(`receipt:${id}`, err, 'Could not open this receipt.');
     }
   }
 
@@ -1222,16 +1271,21 @@ export function BillingPage() {
   // special-case is needed here beyond refetching both lists).
   async function handleVoidReceipt() {
     if (!voidingReceiptId || !receiptVoidReason.trim()) return;
+    const receipt = receipts.find((x) => x.id === voidingReceiptId);
     setVoidingReceipt(true);
-    setReceiptVoidError(null);
+    setResult(null);
     try {
       await api.post(`/receipts/${voidingReceiptId}/void`, { voidReason: receiptVoidReason.trim() });
       setVoidingReceiptId(null);
+      say(
+        `receipt:${voidingReceiptId}`,
+        `Voided. Its charges are back in Current charges${receipt?.deductions.some((d) => d.type === 'DOWNPAYMENT') ? ', and its payments can be used again' : ''}.`,
+      );
       refetchReceipts();
       refetchFolio();
       void runPreview();
     } catch (err) {
-      setReceiptVoidError(err instanceof ApiRequestError ? err.message : 'Could not void this receipt.');
+      refuse(`receipt:${voidingReceiptId}`, err, 'Could not void this receipt.');
     } finally {
       setVoidingReceipt(false);
     }
@@ -1356,7 +1410,7 @@ export function BillingPage() {
       header: 'Actions',
       render: (p) =>
         Boolean(user?.permissions['payment:submit']) && (
-          <Button variant="secondary" onClick={() => void handleDeletePayment(p.id)}>
+          <Button variant="secondary" onClick={() => void handleDeletePayment(p)}>
             Delete
           </Button>
         ),
@@ -1440,11 +1494,7 @@ export function BillingPage() {
         <Card>
           <div className="flex flex-col gap-2">
             <p className="text-sm font-medium text-ink">Resolve this pre-arrival booking</p>
-            {roomActionError && (
-              <p role="alert" className="text-sm font-medium text-danger-600">
-                {roomActionError}
-              </p>
-            )}
+            {resultAt('resolve')}
             <div className="flex flex-wrap gap-2">
               <Button type="button" onClick={() => void handleResolve('CHECKED_IN')} disabled={resolving}>
                 Guest checked in
@@ -1537,6 +1587,7 @@ export function BillingPage() {
                     {BOOKING_STATUS_LABELS[booking.status]}
                   </StatusBadge>
                 </div>
+                {resultAt('summary')}
                 <GuestContactLines contact={guestContact} />
                 {/* Spec.md §13 decision 29 (2026-11-15): the client's own
                     words — "very noteworthy which is selected on the
@@ -1614,7 +1665,7 @@ export function BillingPage() {
                     actual new numbers are already live in the figures
                     below regardless of whether this is dismissed. */}
                 {planSwitchSummary && (
-                  <div className="flex flex-col gap-1 rounded-lg border border-brand-300 bg-brand-50 p-3 text-sm">
+                  <div role="status" className="flex flex-col gap-1 rounded-lg border border-brand-300 bg-brand-50 p-3 text-sm">
                     <div className="flex items-start justify-between gap-2">
                       <p className="font-medium text-ink">
                         {planSwitchSummary.changes.length === 0
@@ -1967,6 +2018,7 @@ export function BillingPage() {
                   <Button type="button" onClick={() => void handlePostCharge()} disabled={postingCharge}>
                     {postingCharge ? 'Posting…' : 'Post charge'}
                   </Button>
+                  {resultAt('addCharge')}
                 </div>
                 {/* Cashier-tab plan, Stage B (2026-11-05): the F&B
                     pull-in — unsettled charge-to-room orders across
@@ -1991,11 +2043,7 @@ export function BillingPage() {
                     ))}
                   </ul>
                 </div>
-                {chargeError && (
-                  <p role="alert" className="text-sm font-medium text-danger-600">
-                    {chargeError}
-                  </p>
-                )}
+                {resultAt('restaurant')}
               </Section>
             )}
 
@@ -2092,6 +2140,7 @@ export function BillingPage() {
                           Cancel
                         </Button>
                       </div>
+                      {resultAt('editDiscount')}
                     </div>
                   </div>
                 )}
@@ -2131,6 +2180,7 @@ export function BillingPage() {
                   <Button type="button" onClick={commitDeduction}>
                     Add deduction
                   </Button>
+                  {resultAt('discount')}
                 </div>
               </Section>
             )}
@@ -2344,6 +2394,7 @@ export function BillingPage() {
                             )}
                           </div>
                         </div>
+                        {resultAt(`room:${bu.unitId}`)}
                         {changingCheckoutFor === bu.id && bookingId && checkOutKey && (
                           <ChangeCheckoutDate
                             bookingId={bookingId}
@@ -2351,6 +2402,7 @@ export function BillingPage() {
                             currentCheckOut={checkOutKey}
                             onClose={() => setChangingCheckoutFor(null)}
                             onChanged={(notices) => {
+                              setResult(null);
                               setRoomChargeNotices(notices);
                               refetchBooking();
                               refetchFolio();
@@ -2363,7 +2415,8 @@ export function BillingPage() {
                             bookingId={bookingId}
                             view={view}
                             ratePlans={ratePlanOptions}
-                            onChanged={() => {
+                            onChanged={(message) => {
+                              say(`room:${bu.unitId}`, `${bu.unit.code}, ${message}`);
                               refetchFolio();
                               void runPreview();
                             }}
@@ -2447,9 +2500,9 @@ export function BillingPage() {
                     </div>
                   </div>
                 )}
-                {roomActionError && (
+                {roomNightsError && (
                   <p role="alert" className="text-sm font-medium text-danger-600">
-                    {roomActionError}
+                    {roomNightsError}
                   </p>
                 )}
                 <div className="flex flex-col gap-3">
@@ -2499,6 +2552,7 @@ export function BillingPage() {
                   <Button type="button" variant="secondary" onClick={() => void handleAddUnit()} disabled={roomActionBusy || !addUnitId}>
                     Assign room
                   </Button>
+                  {resultAt('addRoom')}
                 </div>
               </Section>
             )}
@@ -2551,6 +2605,7 @@ export function BillingPage() {
                 {(!paymentsStale || payments.length > 0) && (
                   <DataTable columns={paymentColumns} rows={payments} rowKey={(p) => p.id} emptyMessage="No payments recorded yet." />
                 )}
+                {resultAt('paymentHistory')}
               </Section>
             )}
 
@@ -2587,11 +2642,7 @@ export function BillingPage() {
                 emptyMessage="No charges posted yet."
                 renderMobileActions={folioRowActions}
               />
-              {chargeError && (
-                <p role="alert" className="text-sm font-medium text-danger-600">
-                  {chargeError}
-                </p>
-              )}
+              {resultAt('currentCharges')}
               {/* Spec.md §13 decision 17: the confirm-dialog-with-
                   required-reason UX for a cashier-editable amount. The
                   audit trail (FolioChargeOverride) is what substitutes
@@ -2624,11 +2675,7 @@ export function BillingPage() {
                       </Button>
                     </div>
                   </div>
-                  {overrideError && (
-                    <p role="alert" className="text-sm font-medium text-danger-600">
-                      {overrideError}
-                    </p>
-                  )}
+                  {resultAt('override')}
                 </div>
               )}
               {/* Spec.md §13 decision 26 (2026-11-15): the client's own
@@ -2742,11 +2789,6 @@ export function BillingPage() {
                 click. */}
             <div className="flex flex-col gap-4">
               <h2 className="text-base font-semibold text-ink">Receipts</h2>
-              {receiptVoidError && (
-                <p role="alert" className="text-sm font-medium text-danger-600">
-                  {receiptVoidError}
-                </p>
-              )}
               {receipts.length === 0 && <EmptyState message="No receipts issued yet." />}
               {receipts.map((r) => (
                 <Card key={r.id}>
@@ -2802,13 +2844,14 @@ export function BillingPage() {
                           onClick={() => {
                             setVoidingReceiptId(r.id);
                             setReceiptVoidReason('');
-                            setReceiptVoidError(null);
+                            setResult(null);
                           }}
                         >
                           Void
                         </Button>
                       )}
                     </div>
+                    {resultAt(`receipt:${r.id}`)}
                     {/* Spec.md §13 decision 20: voiding releases this
                         receipt's charges back to "Current charges" for
                         re-billing (decision 18's incremental exclusion

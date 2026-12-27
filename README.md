@@ -9710,3 +9710,12 @@ No database step for this one. Deploy the API and web app together.
 Manage rooms shows each room's checkout date and last night. "Change
 checkout date" always reports the result next to the button, including
 when the room already has that date or is not charged yet.
+
+### Every Billing action says what happened (spec.md §13 decisions 73, 74), 2026-12-27
+
+No database step for this one. Web app only.
+
+Every button on the Billing page now reports its result next to itself:
+what changed, why it was refused, or what is missing from the form.
+
+The Postgres billing tests now also cover payment verification.

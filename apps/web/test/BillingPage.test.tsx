@@ -673,7 +673,7 @@ describe('BillingPage', () => {
     await user.type(screen.getByLabelText('Guests in this room'), '4');
     await user.click(screen.getByRole('button', { name: 'Assign room' }));
     await waitFor(() => expect(body).toEqual({ unitId: 'unit_2', pax: 4, chargeType: 'DAY_TOUR' }));
-    expect(await screen.findByText(/Not charged yet — why\./)).toBeInTheDocument();
+    expect(await screen.findByText(/is now on this booking\. Not charged yet — why\./)).toBeInTheDocument();
   });
 
   // Decision 55.
