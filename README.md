@@ -9914,3 +9914,8 @@ ORDER BY b."referenceNo", b."arrivalDate";
 `paid` includes payments still waiting for verification. If one number shows two
 different guests or stays far apart, it was used twice, and those stays would now share
 a bill. Sort that out before deploying.
+
+**Cancelling and entering the same number again (94).** No database change. When a room
+of a pre-arrival booking doesn't come, cancel the booking and enter the number again with
+the rooms that did. The deposit stays with the cancelled booking. A number whose exclusive
+stay has checked out can no longer be used for another kind of booking, or the reverse.

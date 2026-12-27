@@ -160,4 +160,99 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
     expect((await call('patch', `${url}/exclusive/guests`, { guests: 12 })).status).toBe(200);
     expect(await lines()).toEqual([nightly, ['Extra guests, 11 and above', 3, 27000], ['Extra guests, 1–10', 3, 15000]]);
   });
+
+  // Decision 94, the client's own way to correct a booking when a room
+  // doesn't arrive: cancel it, then enter the same number again.
+  describe('cancelling and entering the same number again', () => {
+    async function setup() {
+      const { manilaDateKey, addDays } = await import('../../../src/lib/manilaDate.js');
+      const today = manilaDateKey(new Date());
+      const call = as(cashierId);
+      const type = await prisma.unitType.create({ data: { name: `Std ${randomUUID().slice(0, 6)}`, defaultCapacity: 2 } });
+      const rooms: string[] = [];
+      for (let i = 0; i < 3; i++) rooms.push((await prisma.unit.create({ data: { code: randomUUID().slice(0, 6), name: 'Room', type: 'ROOM', status: 'READY', capacity: 2, unitTypeId: type.id } })).id);
+      const perRoom = await prisma.ratePlan.create({ data: { name: 'Nightly', createdById: managerId, rates: { create: [{ unitTypeId: type.id, rate: 2000 }] } } });
+      const exclusive = await prisma.ratePlan.create({ data: { name: 'Whole resort', kind: 'EXCLUSIVE', exclusiveRate: 80000, includedGuests: 12, createdById: managerId } });
+      const number = randomUUID().slice(0, 8);
+      const enter = (unitIds: string[], isExclusive = false) =>
+        call('post', '/bookings/pre-arrival', {
+          guestName: 'Group', externalBookingId: number, checkInDate: today, checkOutDate: addDays(today, 2), units: isExclusive ? unitIds.map((unitId) => ({ unitId })) : unitIds.map((unitId) => ({ unitId, pax: 2 })),
+          ...(isExclusive ? { ratePlanId: exclusive.id, exclusiveGuests: 10 } : { ratePlanId: perRoom.id }),
+        });
+      const made = async (reply: ReturnType<Call>) => {
+        const { status, body } = await reply;
+        expect([status, body.error?.message, body.roomChargeNotices]).toEqual([201, undefined, []]);
+        return body.booking.id as string;
+      };
+      const close = async (id: string, toStatus: string) => expect((await call('post', `/bookings/${id}/resolve`, { toStatus })).status).toBe(200);
+      const bill = async (id: string) => (await call('post', `/bookings/${id}/receipts/preview`, {})).body;
+      const statuses = async () => (await prisma.unit.findMany({ where: { id: { in: rooms } } })).map((u) => u.status);
+      return { call, rooms, exclusive, enter, made, close, bill, statuses };
+    }
+
+    it.each(['CANCELLED', 'NO_SHOW'])('three rooms entered, then %s, then the two that arrived', async (closedAs) => {
+      const { call, rooms, enter, made, close, bill, statuses } = await setup();
+      const old = await made(enter(rooms));
+      expect(await bill(old)).toMatchObject({ chargesTotal: 12000 });
+      await call('post', `/bookings/${old}/payments`, { amount: 5000, method: 'CASH', kind: 'DOWNPAYMENT' });
+      const oldReceipt = (await call('post', `/bookings/${old}/receipts`, { preparedByName: 'y', applyAvailableCredit: true })).body.receipt;
+      expect(oldReceipt).toMatchObject({ grandTotal: 12000, totalAmountDue: 7000, billingSeq: 1 });
+
+      // Every room is Ready again, charged or not, and nothing holds it.
+      await close(old, closedAs);
+      expect(await statuses()).toEqual(['READY', 'READY', 'READY']);
+      expect(await prisma.bookingUnit.count({ where: { bookingId: old, releasedAt: null } })).toBe(0);
+
+      // The same number and the same rooms, starting clean.
+      const next = await made(enter(rooms.slice(0, 2)));
+      expect(await bill(next)).toMatchObject({ chargesTotal: 8000, paymentsTotal: 0, discountsTotal: 0, amountDue: 8000, availableCredit: [] });
+      // What was forfeited stays where it was, on its own.
+      expect(await bill(old)).toMatchObject({ chargesTotal: 12000, paymentsTotal: 5000, amountDue: 7000, lines: [] });
+      expect((await call('get', `/bookings/${next}/payments`)).body.payments).toEqual([]);
+
+      await close(next, 'CHECKED_IN');
+      const early = await as(managerId)('post', '/bookings/checkout', { unitIds: rooms.slice(0, 2) });
+      expect(early.body.error).toMatchObject({ code: 'OUTSTANDING_BALANCE', message: expect.stringContaining('₱8000.00') });
+      await call('post', `/bookings/${next}/payments`, { amount: 8000, method: 'CASH', kind: 'FULL' });
+      const { receipt } = (await call('post', `/bookings/${next}/receipts`, { preparedByName: 'y', applyAvailableCredit: true })).body;
+      expect(receipt).toMatchObject({ grandTotal: 8000, totalAmountDue: 0, outstandingBalance: 0, billingSeq: 2 });
+      expect(receipt.lines).toHaveLength(2);
+      expect((await as(managerId)('post', '/bookings/checkout', { unitIds: rooms.slice(0, 2) })).status).toBe(200);
+    });
+
+    it('works again after a second mistake', async () => {
+      const { rooms, enter, made, close, bill } = await setup();
+      await close(await made(enter(rooms)), 'CANCELLED');
+      await close(await made(enter(rooms.slice(0, 2))), 'CANCELLED');
+      expect(await bill(await made(enter(rooms.slice(0, 1))))).toMatchObject({ chargesTotal: 4000, amountDue: 4000 });
+    });
+
+    // The rule about sharing a number only ever refuses when one side is
+    // exclusive, so these are where a cancelled booking could block.
+    it.each(['CANCELLED', 'NO_SHOW'])('is not refused when the %s booking or the new one is exclusive', async (closedAs) => {
+      const { call, rooms, exclusive, enter, made, close, bill } = await setup();
+      await close(await made(enter(rooms.slice(0, 1), true)), closedAs);
+      const perRoom = await made(enter(rooms.slice(0, 2)));
+      expect(await bill(perRoom)).toMatchObject({ chargesTotal: 8000 });
+      await close(perRoom, closedAs);
+      const again = await made(enter([], true));
+      expect(await bill(again)).toMatchObject({ chargesTotal: 160000 });
+      await close(again, closedAs);
+      // Switching a live booking's plan asks the same question.
+      const last = await made(enter(rooms.slice(0, 1)));
+      expect((await call('delete', `/bookings/${last}/room-charges`)).status).toBe(200);
+      const switched = await call('patch', `/bookings/${last}/rate-plan`, { ratePlanId: exclusive.id, exclusiveGuests: 10, confirm: true });
+      expect([switched.status, switched.body.error?.message]).toEqual([200, undefined]);
+    });
+
+    it('is refused, with a way forward, when an exclusive stay under the number has checked out', async () => {
+      const { rooms, enter, made, close } = await setup();
+      const stay = await made(enter(rooms.slice(0, 1), true));
+      await close(stay, 'CHECKED_IN');
+      expect((await as(managerId)('post', '/bookings/checkout', { unitIds: [rooms[0]], confirmOutstandingBalance: true })).status).toBe(200);
+      const refused = await enter(rooms.slice(1, 2));
+      expect([refused.status, refused.body.error.code]).toEqual([409, 'EXCLUSIVE_BOOKING_EXISTS']);
+      expect(refused.body.error.message).toContain('needs its own number');
+    });
+  });
 });

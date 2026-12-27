@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import {
   BOOKING_STATUSES_NOT_BILLED,
+  type BookingStatusKey,
   PAYMENT_METHOD_LABELS,
   type ChargeTypeKey,
   type PaymentMethodKey,
@@ -78,7 +79,12 @@ async function requireBooking(bookingId: string) {
 // A room that has checked out stays on it, charges and payments both
 // (decision 93). Leaving it off dropped its charges but kept a payment for
 // them made on another room, which read as credit to give back.
-async function gatherBookingIdsForBilling(entryBooking: { id: string; referenceNo: string }): Promise<string[]> {
+//
+// A cancelled booking or a no-show is a bill of its own, from its own page
+// too. The number is often entered again with the rooms that did arrive
+// (decision 94), and one receipt must not hold both.
+async function gatherBookingIdsForBilling(entryBooking: { id: string; referenceNo: string; status: string }): Promise<string[]> {
+  if (BOOKING_STATUSES_NOT_BILLED.includes(entryBooking.status as BookingStatusKey)) return [entryBooking.id];
   const siblings = await prisma.booking.findMany({
     where: {
       referenceNo: entryBooking.referenceNo,
@@ -88,7 +94,7 @@ async function gatherBookingIdsForBilling(entryBooking: { id: string; referenceN
     select: { id: true },
   });
   const ids = new Set(siblings.map((b) => b.id));
-  ids.add(entryBooking.id); // always include the entry point, even if its own status is excluded
+  ids.add(entryBooking.id);
   return [...ids];
 }
 
@@ -268,7 +274,7 @@ async function requireRoomBilling(booking: { ratePlanId: string | null }) {
 // plans is still worth a warning here (spec.md §13 decision 29). Overnight
 // stays mix plans by design and have no such check.
 async function chargeDayTour(
-  booking: { id: string; referenceNo: string },
+  booking: { id: string; referenceNo: string; status: string },
   bookingUnitId: string,
   ratePlanId: string,
   confirmMismatch: boolean,
@@ -727,7 +733,7 @@ export async function submitPayment(bookingId: string, input: SubmitPaymentInput
 // Refunding more than the guest has in credit leaves them owing, which is
 // sometimes meant (the charge is removed next) and sometimes a typing
 // slip, so it needs a confirmation with the numbers.
-async function assertRefundWithinCredit(booking: { id: string; referenceNo: string }, amount: number) {
+async function assertRefundWithinCredit(booking: { id: string; referenceNo: string; status: string }, amount: number) {
   const { outstandingBalance: owingBefore, pendingRefundsTotal } = await computeFolioBalance(await gatherBookingIdsForBilling(booking));
   const owingAfter = roundMoney(owingBefore + amount);
   if (owingAfter <= 0) return;
@@ -1157,7 +1163,7 @@ async function computeFolioBalance(bookingIds: string[], except?: string): Promi
 // (checkOutUnits included) already has one in hand from its own query,
 // and re-fetching it here would be a redundant round trip this
 // function has no reason to make.
-export async function getFolioOutstandingBalance(entryBooking: { id: string; referenceNo: string }): Promise<number> {
+export async function getFolioOutstandingBalance(entryBooking: { id: string; referenceNo: string; status: string }): Promise<number> {
   const bookingIds = await gatherBookingIdsForBilling(entryBooking);
   return (await computeFolioBalance(bookingIds)).outstandingBalance;
 }
