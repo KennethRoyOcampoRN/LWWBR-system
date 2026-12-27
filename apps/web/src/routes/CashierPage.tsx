@@ -21,6 +21,7 @@ import { StatusBadge } from '../components/StatusBadge.js';
 import { useAuth } from '../context/AuthContext.js';
 import { BOOKING_STATUS_BADGE_VARIANT, BOOKING_STATUS_LABELS } from '../lib/bookingStyle.js';
 import { api, ApiRequestError } from '../lib/api.js';
+import { todayInManila } from '../lib/today.js';
 
 // Spec.md §13 decision 53 (2026-12-21): shared shape between this
 // form's own rate-plan picker and BillingPage.tsx's — a plan is never
@@ -51,10 +52,11 @@ interface ReadyUnit {
   status: string;
 }
 
-const EMPTY_PRE_ARRIVAL_FORM = {
+const emptyPreArrivalForm = () => ({
   guestName: '',
   externalBookingId: '',
-  checkInDate: '',
+  // Entered the day the guest arrives (decision 83).
+  checkInDate: todayInManila(),
   checkOutDate: '',
   notes: '',
   // Optional here: the billing card asks again, and fills in from these
@@ -62,7 +64,7 @@ const EMPTY_PRE_ARRIVAL_FORM = {
   contactNo: '',
   email: '',
   address: '',
-};
+});
 
 // Same limit createPreArrivalBookingSchema enforces.
 const MAX_ROOMS = 10;
@@ -191,7 +193,7 @@ export function CashierPage() {
 // page.
 function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
   const navigate = useNavigate();
-  const [form, setForm] = useState(EMPTY_PRE_ARRIVAL_FORM);
+  const [form, setForm] = useState(emptyPreArrivalForm);
   const [readyUnits, setReadyUnits] = useState<ReadyUnit[]>([]);
   // Selected rooms, in the order picked: unit id → guest count as typed.
   const [rooms, setRooms] = useState<{ unitId: string; pax: string }[]>([]);
@@ -302,7 +304,7 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
         ratePlanId: ratePlanId || undefined,
         chargeType,
       });
-      setForm(EMPTY_PRE_ARRIVAL_FORM);
+      setForm(emptyPreArrivalForm());
       setRooms([]);
       setPickedRatePlanId(null);
       chargeTypeTouched.current = false;
@@ -362,6 +364,7 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
             <input
               required
               type="date"
+              max={todayInManila()}
               className={INPUT_CLASSES}
               value={form.checkInDate}
               onChange={(e) => setForm((f) => ({ ...f, checkInDate: e.target.value }))}
@@ -382,7 +385,7 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
             </legend>
             {isExclusive && (
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
-                <span>Rooms can wait until arrival. Extra guests are charged once rooms are assigned.</span>
+                <span>Rooms can be assigned later. Extra guests are charged once rooms are assigned.</span>
                 {readyUnits.length > 0 && (
                   <button
                     type="button"

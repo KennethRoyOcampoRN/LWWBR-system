@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
@@ -98,7 +98,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
     await user.type(screen.getByLabelText('Guest name'), 'Jane Dela Cruz');
     await user.type(screen.getByLabelText('Contact No. (optional)'), '0917');
     await user.type(screen.getByLabelText('Booking ID (from the external booking website)'), 'EXT-200');
-    await user.type(screen.getByLabelText('Check-in date'), '2026-11-10');
+    fireEvent.change(screen.getByLabelText('Check-in date'), { target: { value: '2026-11-10' } });
     await user.type(screen.getByLabelText('Check-out date'), '2026-11-12');
     await user.click(await screen.findByLabelText('R01 — Room 1'));
     await user.click(screen.getByRole('button', { name: 'Create booking' }));
@@ -150,7 +150,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
 
     await user.type(screen.getByLabelText('Guest name'), 'Jane Dela Cruz');
     await user.type(screen.getByLabelText('Booking ID (from the external booking website)'), 'EXT-200');
-    await user.type(screen.getByLabelText('Check-in date'), '2026-11-10');
+    fireEvent.change(screen.getByLabelText('Check-in date'), { target: { value: '2026-11-10' } });
     await user.type(screen.getByLabelText('Check-out date'), '2026-11-12');
     await user.click(await screen.findByLabelText('R01 — Room 1'));
 
@@ -209,7 +209,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
     await user.click(await screen.findByRole('button', { name: 'New pre-arrival booking' }));
     await user.type(screen.getByLabelText('Guest name'), 'Jane');
     await user.type(screen.getByLabelText('Booking ID (from the external booking website)'), 'EXT-200');
-    await user.type(screen.getByLabelText('Check-in date'), '2026-11-10');
+    fireEvent.change(screen.getByLabelText('Check-in date'), { target: { value: '2026-11-10' } });
     await user.type(screen.getByLabelText('Check-out date'), '2026-11-12');
 
     await user.click(screen.getByRole('button', { name: 'Create booking' }));
@@ -256,7 +256,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
     await user.click(await screen.findByRole('button', { name: 'New pre-arrival booking' }));
     await user.type(screen.getByLabelText('Guest name'), 'Jane');
     await user.type(screen.getByLabelText('Booking ID (from the external booking website)'), 'EXT-200');
-    await user.type(screen.getByLabelText('Check-in date'), '2026-11-10');
+    fireEvent.change(screen.getByLabelText('Check-in date'), { target: { value: '2026-11-10' } });
     await user.type(screen.getByLabelText('Check-out date'), '2026-11-12');
     await user.click(await screen.findByLabelText('R01 — Room 1'));
     await user.type(screen.getByLabelText('Guests in R01'), '4');
@@ -296,7 +296,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
     await waitFor(() => expect(screen.getByRole('button', { name: 'New pre-arrival booking' })).toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: 'New pre-arrival booking' }));
 
-    await user.type(screen.getByLabelText('Check-in date'), '2026-11-10');
+    fireEvent.change(screen.getByLabelText('Check-in date'), { target: { value: '2026-11-10' } });
     await user.type(screen.getByLabelText('Check-out date'), '2026-11-10');
 
     await waitFor(() => expect((screen.getByLabelText('Overnight / Day tour') as HTMLSelectElement).value).toBe('DAY_TOUR'));
@@ -342,5 +342,22 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
       else expect(link).not.toBeInTheDocument();
       view.unmount();
     }
+  });
+
+  // Decision 83.
+  it('starts the check-in date on today and does not offer a later one', async () => {
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
+      if (url.includes('/bookings/search')) return jsonResponse(200, { bookings: [] });
+      if (url.endsWith('/units')) return jsonResponse(200, { units: [readyUnit] });
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
+    }));
+    window.history.pushState({}, '', '/cashier');
+    render(<App />);
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'New pre-arrival booking' }));
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+    expect(screen.getByLabelText('Check-in date')).toHaveValue(today);
+    expect(screen.getByLabelText('Check-in date')).toHaveAttribute('max', today);
   });
 });

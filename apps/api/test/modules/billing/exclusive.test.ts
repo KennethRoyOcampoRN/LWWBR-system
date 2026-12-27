@@ -115,13 +115,35 @@ describe('other bookings on the same nights', () => {
   });
 });
 
+// Decision 83. "Today" is Dec 22.
+describe('a guest who has not arrived yet', () => {
+  const send = (path: string, checkInDate: string, more: object) => call('post', path, { guestName: 'Ana', externalBookingId: 'A-1', checkInDate, units: [{ unitId: 'R01' }], ...more });
+  it.each([
+    ['a room booking', (d: string) => send('/bookings/pre-arrival', d, { checkOutDate: '2026-12-26' })],
+    ['an exclusive booking', (d: string) => book({ checkInDate: d })],
+    ['a walk-up', (d: string) => send('/bookings/checkin', d, {})],
+  ])('%s is refused for tomorrow, and taken when entered late', async (_name, make) => {
+    const early = await make('2026-12-23');
+    expect(early.status).toBe(422);
+    expect(early.body.error).toMatchObject({ code: 'NOT_ARRIVED_YET', message: 'The check-in date is Wed, Dec 23. A booking is entered here on the day the guest arrives, not before.' });
+    expect(db.rows('booking')).toHaveLength(0);
+    expect(db.rows('unit').every((u) => u.status === 'READY')).toBe(true);
+    expect((await make('2026-12-21')).status).toBe(201);
+  });
+
+  it('goes by the date in Manila, not UTC', async () => {
+    vi.setSystemTime(new Date('2026-12-22T17:00:00Z')); // already Dec 23 there
+    expect((await book({ checkInDate: '2026-12-23' })).status).toBe(201);
+  });
+});
+
 describe('one booking number', () => {
   it('refuses another booking under an exclusive number, and the reverse', async () => {
     await book();
     const late = await call('post', '/bookings/checkin', { guestName: 'Late', externalBookingId: 'X-1', checkInDate: '2026-12-22', ...rooms('R01') });
     expect(late.body.error).toMatchObject({ code: 'EXCLUSIVE_BOOKING_EXISTS' });
     other({ from: '2027-01-01', to: '2027-01-02', status: 'CONFIRMED' });
-    expect((await book({ externalBookingId: 'REF-o1', checkInDate: '2027-02-01', checkOutDate: '2027-02-02' })).body.error.code).toBe('BOOKING_NUMBER_IN_USE');
+    expect((await book({ externalBookingId: 'REF-o1' })).body.error.code).toBe('BOOKING_NUMBER_IN_USE');
   });
 });
 

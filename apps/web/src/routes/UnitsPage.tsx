@@ -36,6 +36,7 @@ import { StatusBadge } from '../components/StatusBadge.js';
 import { BODY, CAPTION, PAGE_TITLE, SECTION_TITLE } from '../components/typography.js';
 import { useAuth } from '../context/AuthContext.js';
 import { api, ApiRequestError } from '../lib/api.js';
+import { todayInManila } from '../lib/today.js';
 import { BOOKING_STATUS_BADGE_VARIANT, BOOKING_STATUS_LABELS, BOOKING_TYPE_LABELS } from '../lib/bookingStyle.js';
 import { subscribeToUnitStatusChanges, type RealtimeConnectionStatus } from '../lib/realtime.js';
 import { UNIT_STATUS_CLASSES, UNIT_STATUS_LABELS } from '../lib/unitStatusStyle.js';
@@ -999,13 +1000,6 @@ function isGuestAccommodation(unit: UnitRow): boolean {
   return isBookableUnitKind(unit.type);
 }
 
-// "YYYY-MM-DD" for today in Asia/Manila, as a default for the date
-// picker — 'en-CA' formats a plain date as ISO order, no locale parsing
-// needed to build the string back up.
-function todayInManila(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
-}
-
 // New feature, 2026-08-24 (client decision, live-testing feedback):
 // "this app's job is monitoring the resort's current, live state, not
 // managing reservations... every guest ... already arrives with a real
@@ -1172,6 +1166,7 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
           <input
             required
             type="date"
+            max={todayInManila()}
             className="rounded border border-gray-300 px-2 py-1"
             value={checkInDate}
             onChange={(e) => setCheckInDate(e.target.value)}

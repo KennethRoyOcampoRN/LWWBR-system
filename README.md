@@ -9783,3 +9783,9 @@ change.
 
 Also fixed: "Check in anyway" on a room that isn't Ready sent the check-in
 twice from one click.
+
+**Entered on arrival (83).** Guests are only billed when they arrive, so the
+pre-arrival and check-in forms no longer take a check-in date after today. A
+past date still works, for an arrival typed in late. Bookings already entered
+for a later date are left as they are: check whether any are holding a room,
+and cancel those from Billing. No database change.

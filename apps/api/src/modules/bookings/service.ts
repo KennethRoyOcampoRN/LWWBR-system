@@ -9,7 +9,7 @@ import {
 } from '@lwwbr/shared';
 import { getRealtimeAdapter } from '../../adapters/realtime/index.js';
 import { ApiError } from '../../lib/apiError.js';
-import { manilaDateKey, resolveManilaDate, startOfManilaDay } from '../../lib/manilaDate.js';
+import { formatNight, manilaDateKey, resolveManilaDate, startOfManilaDay } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
 // First real cross-module import in this codebase — see
 // applyAutomaticUnitStatusChange's own doc comment in units/service.ts
@@ -225,6 +225,15 @@ export async function findOccupiedUnitsForReferenceNo(referenceNo: string) {
   }));
 }
 
+// Guests are billed when they arrive, never before (spec.md §13 decision 83).
+// A booking for a later day would hold a room, and count as an arrival, today.
+// An earlier date is fine: that is an arrival typed in late.
+function requireArrived(checkInDate: string) {
+  if (checkInDate > manilaDateKey(new Date())) {
+    throw new ApiError(422, 'NOT_ARRIVED_YET', `The check-in date is ${formatNight(checkInDate)}. A booking is entered here on the day the guest arrives, not before.`);
+  }
+}
+
 // The new, and now only, guest-arrival entry point (client decision,
 // 2026-08-24): "every guest ... already arrives with a real external
 // booking ID — there is no scenario where a reservation needs to be
@@ -235,6 +244,7 @@ export async function findOccupiedUnitsForReferenceNo(referenceNo: string) {
 // writing anything (all-or-nothing for a multi-unit check-in), same
 // pattern as the original check-in slice.
 export async function checkInBooking(input: CheckInBookingInput, actor: BookingActor) {
+  requireArrived(input.checkInDate);
   const unitIds = input.units.map((u) => u.unitId);
   if (new Set(unitIds).size !== unitIds.length) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'The same unit was selected more than once.');
@@ -439,6 +449,7 @@ const ACTIVE_BOOKING_UNIT_WHERE = { releasedAt: null } as const;
 // Everything is validated before anything is written: one unavailable
 // room, or one room the plan has no rate for, refuses the whole group.
 export async function createPreArrivalBooking(input: CreatePreArrivalBookingInput, actor: BookingActor) {
+  requireArrived(input.checkInDate);
   const chosenPlan = input.ratePlanId ? await prisma.ratePlan.findFirst({ where: { id: input.ratePlanId, deletedAt: null, isActive: true } }) : null;
   if (isExclusivePlan(chosenPlan)) return createExclusiveBooking(input, chosenPlan!, actor);
   if (input.exclusiveGuests !== undefined) throw new ApiError(422, 'VALIDATION_ERROR', 'A guest count for the whole booking is only for an exclusive rate plan. Count guests per room instead.');

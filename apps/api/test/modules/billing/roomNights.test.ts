@@ -868,6 +868,8 @@ describe('what changing a checkout date reports (decision 72)', () => {
 });
 
 describe('creating a group booking', () => {
+  // The day the group arrives (decision 83).
+  beforeEach(() => void vi.setSystemTime(new Date('2026-12-24T04:00:00Z')));
   const book = (body: object = {}) =>
     call('post', '/bookings/pre-arrival', {
       guestName: 'G', externalBookingId: 'E', checkInDate: '2026-12-24', checkOutDate: '2026-12-26', ratePlanId: 'standard',
