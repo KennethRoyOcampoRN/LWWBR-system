@@ -243,3 +243,196 @@ describe('changing an exclusive stay', () => {
     expect(exclusive.nights[0]).toMatchObject({ status: 'uncharged', unitPrice: 80000, extraGuests: 14, bandPrice: 9000 });
   });
 });
+
+// Guests arrive on the 22nd; "now" moves on during the stay.
+describe('rooms and guests changing during an exclusive stay', () => {
+  const id = () => db.rows('booking').find((b) => b.referenceNo === 'X-1')!.id as string;
+  const assign = (unitIds: string[], body: object = {}) => call('post', `/bookings/${id()}/exclusive/rooms`, { unitIds, ...body });
+  const guests = (count: number, body: object = {}) => call('patch', `/bookings/${id()}/exclusive/guests`, { guests: count, ...body });
+  const move = (fromUnitId: string, toUnitId: string, exclusive?: object) => call('post', `/bookings/${id()}/move-unit`, { fromUnitId, toUnitId, exclusive });
+  const checkOut = (unitIds: string[], exclusive?: object) => call('post', '/bookings/checkout', { unitIds, exclusive, confirmOutstandingBalance: true });
+  const arrive = () => call('post', `/bookings/${id()}/resolve`, { toStatus: 'CHECKED_IN' });
+  const receiptEverything = () => {
+    db.insert('receipt', { id: 'r1', bookingId: id(), status: 'ISSUED' });
+    db.rows('folioCharge').forEach((c, i) => db.insert('receiptLine', { id: `l${i}`, receiptId: 'r1', sourceChargeId: c.id }));
+  };
+  const on = (date: string) => vi.setSystemTime(new Date(`${date}T04:00:00Z`));
+
+  describe('assigning rooms on arrival', () => {
+    beforeEach(async () => void (await book()));
+
+    it('works out the extra guests, shows the numbers, then charges them for the whole stay', async () => {
+      const asked = await assign(['R01', 'R02'], { guests: 22 });
+      expect(asked.status).toBe(409);
+      expect(asked.body.error).toMatchObject({
+        code: 'EXCLUSIVE_CHANGE',
+        details: { oldCapacity: null, newCapacity: 8, before: [], after: [{ description: 'Extra guests, 11–20', qty: 3, amount: 27000 }], oldAmount: 240000, newAmount: 267000, canKeep: false },
+      });
+      expect(db.rows('bookingUnit')).toHaveLength(0);
+      expect((await assign(['R01', 'R02'], { guests: 22, confirm: true })).status).toBe(200);
+      expect(lines()).toEqual([['Exclusive use — Weekdays', 3, 80000], ['Extra guests, 11–20', 3, 9000]]);
+      expect(db.rows('unit').filter((u) => u.status === 'OCCUPIED').map((u) => u.id)).toEqual(['R01', 'R02']);
+    });
+
+    it('checks the resort again: someone given a room since is named before anything is written', async () => {
+      other({ from: '2026-12-23', to: '2026-12-24', status: 'CONFIRMED' });
+      const res = await assign(['R03', 'R01', 'R02'], { guests: 10 }); // within capacity: only the conflict is left to ask
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toContain('R09 (Guest o1, Wed, Dec 23 to Thu, Dec 24)');
+      expect(res.body.error.details.conflicts).toHaveLength(1);
+      expect(db.rows('bookingUnit')).toHaveLength(1);
+      expect((await assign(['R03', 'R01', 'R02'], { guests: 10, confirm: true })).status).toBe(200);
+      expect(db.rows('booking')[0]).toMatchObject({ exclusiveGuests: 10 });
+    });
+
+    it('asks how many guests there are if it was not told, even when confirmed', async () => {
+      expect((await assign(['R03'], { confirm: true })).body.error).toMatchObject({ code: 'EXCLUSIVE_CHANGE', details: { guests: 22 } });
+    });
+
+    it('still bills extra guests when the nightly price is already on a receipt, without touching it', async () => {
+      receiptEverything();
+      await assign(['R01', 'R02'], { guests: 22, confirm: true });
+      expect(lines()).toEqual([['Exclusive use — Weekdays', 3, 80000], ['Extra guests, 11–20', 3, 9000]]);
+      expect(db.rows('folioCharge')).toHaveLength(2);
+      const preview = await call('post', `/bookings/${id()}/receipts/preview`, { deductions: [] });
+      expect(preview.body.lines).toMatchObject([{ description: 'Extra guests, 11–20', amount: 27000 }]);
+    });
+
+    it('a cottage alone gives no capacity, so nobody is extra yet', async () => {
+      const res = await assign(['C01'], { guests: 22 });
+      expect(res.status).toBe(200);
+      expect(lines()).toHaveLength(1);
+    });
+
+    it('can not be checked in with no room, or given one the ordinary way', async () => {
+      expect((await arrive()).body.error.code).toBe('ROOMS_REQUIRED');
+      expect((await call('post', `/bookings/${id()}/add-unit`, { unitId: 'R01' })).body.error.code).toBe('EXCLUSIVE_BOOKING');
+    });
+  });
+
+  describe('once the guests are in', () => {
+    beforeEach(async () => {
+      await book(rooms('R01', 'R02', 'R03')); // 18 beds, 22 guests: 4 extra
+      await arrive();
+      on('2026-12-23');
+    });
+
+    it('a family leaving early takes its guests with it: the count is asked, and past nights stay', async () => {
+      const asked = await checkOut(['R03'], { confirm: true });
+      expect(asked.body.error).toMatchObject({ code: 'EXCLUSIVE_CHANGE', details: { guests: 22, oldCapacity: 18, newCapacity: 8, from: '2026-12-23' } });
+      expect(db.rows('bookingUnit').every((u) => u.releasedAt === null)).toBe(true);
+
+      expect((await checkOut(['R03'], { guests: 12 })).status).toBe(200); // still 4 extra: nothing to confirm
+      expect(lines()).toEqual([['Exclusive use — Weekdays', 3, 80000], ['Extra guests, 1–10', 3, 5000]]);
+      expect(db.rows('booking')[0]).toMatchObject({ exclusiveGuests: 12, status: 'CHECKED_IN' });
+    });
+
+    it('if the guests stay, the step moves from tonight only, as its own line beside one unbroken nightly line', async () => {
+      const asked = await checkOut(['R03'], { guests: 22 });
+      expect(asked.body.error.details).toMatchObject({ before: [{ description: 'Extra guests, 1–10', qty: 2 }], after: [{ description: 'Extra guests, 11–20', qty: 2 }], canKeep: true });
+      await checkOut(['R03'], { guests: 22, confirm: true });
+      expect(lines().sort()).toEqual([['Exclusive use — Weekdays', 3, 80000], ['Extra guests, 11–20', 2, 9000], ['Extra guests, 1–10', 1, 5000]].sort());
+    });
+
+    it('the cashier can keep the step they have, or type a price', async () => {
+      await checkOut(['R03'], { guests: 22, bracket: { kind: 'KEEP' } });
+      expect(lines().filter(([d]) => String(d).startsWith('Extra')).map(([d, , p]) => [d, p])).toEqual([['Extra guests, 1–10', 5000], ['Extra guests, 1–10', 5000]]);
+      const res = await guests(60, { confirm: true });
+      expect(res.body.error).toMatchObject({ details: { needsPrice: true } });
+      expect(res.body.error.message).toContain('Assign more rooms, or set a price for them');
+      await guests(60, { confirm: true, bracket: { kind: 'PRICE', unitPrice: 20000, reason: 'Agreed' } });
+      expect(lines()).toContainEqual(['Extra guests, 21 and above', 2, 20000]);
+      // Working it out again says a typed price is about to go.
+      expect((await guests(22)).body.error.details.notes[0]).toContain('extra-guest price of ₱20,000.00 set by hand');
+    });
+
+    it('moving to a room that sleeps as many just happens; one that sleeps fewer asks', async () => {
+      const before = lines();
+      expect((await move('R01', 'R09')).status).toBe(200);
+      expect(lines()).toEqual(before);
+      db.rows('unit').find((u) => u.id === 'R01')!.status = 'READY';
+      expect((await move('R03', 'R01')).body.error).toMatchObject({ code: 'EXCLUSIVE_CHANGE', details: { oldCapacity: 18, newCapacity: 12 } });
+      await move('R03', 'R01', { guests: 22 });
+      expect(lines()).toEqual(before); // 10 extra: the same step
+    });
+
+    it('a receipted night stays as it is, and the cashier is told', async () => {
+      receiptEverything();
+      const res = await checkOut(['R03'], { guests: 40 });
+      expect(res.status).toBe(200);
+      expect(res.body.roomChargeNotices[0].message).toBe('Wed, Dec 23, Thu, Dec 24 are on an issued receipt and stay as they are. Void that receipt to change them.');
+      expect(lines()).toEqual([['Exclusive use — Weekdays', 3, 80000], ['Extra guests, 1–10', 3, 5000]]);
+    });
+
+    it('the last rooms out end the stay and ask nothing about guests', async () => {
+      const res = await checkOut(['R01', 'R02', 'R03']);
+      expect(res.status).toBe(200);
+      expect(res.body.finalizedBookingIds).toHaveLength(1);
+      expect(lines()).toHaveLength(2);
+    });
+
+    it('a room added later in the stay counts from tonight', async () => {
+      await assign(['R09'], { guests: 40, confirm: true }); // 22 beds, 18 extra
+      expect(lines().sort()).toEqual([['Exclusive use — Weekdays', 3, 80000], ['Extra guests, 11–20', 2, 9000], ['Extra guests, 1–10', 1, 5000]].sort());
+      expect(db.rows('bookingUnit').at(-1)).toMatchObject({ occupiedFrom: manila('2026-12-23') });
+    });
+  });
+});
+
+describe('switching between room rates and the exclusive rate', () => {
+  const id = () => db.rows('booking')[0]!.id as string;
+  const switchTo = (ratePlanId: string, body: object = {}) => call('patch', `/bookings/${id()}/rate-plan`, { ratePlanId, ...body });
+  const perRoom = () => book({ ratePlanId: 'std', exclusiveGuests: undefined, units: [{ unitId: 'R01', pax: 6 }, { unitId: 'R02', pax: 5 }] });
+
+  it('is refused while rooms are charged, then one button takes them all off', async () => {
+    await perRoom();
+    expect((await switchTo('xwd', { exclusiveGuests: 11 })).body.error).toMatchObject({ code: 'ROOM_CHARGES_POSTED', message: 'Take the room charges off first, then switch to an exclusive rate.' });
+    expect((await call('delete', `/bookings/${id()}/room-charges`)).body).toMatchObject({ unitCodes: ['R01', 'R02'], amount: 11700 });
+    expect(lines()).toEqual([]);
+
+    // The rooms' counts are offered as the one count, then cleared.
+    expect((await switchTo('xwd')).body.error).toMatchObject({ code: 'EXCLUSIVE_CONFIRM', details: { guests: 11 } });
+    const res = await switchTo('xwd', { exclusiveGuests: 11 });
+    expect(res.body).toMatchObject({ newTotal: 255000, changes: [{ unitCode: 'Exclusive use', newlyCharged: true }] });
+    expect(lines()).toEqual([['Exclusive use — Weekdays', 3, 80000], ['Extra guests, 1–10', 3, 5000]]);
+    expect(db.rows('bookingUnit').every((u) => u.pax === null)).toBe(true);
+    expect((await call('patch', `/bookings/${id()}/units/${db.rows('bookingUnit')[0]!.id}/pax`, { pax: 3 })).body.error.code).toBe('EXCLUSIVE_BOOKING');
+  });
+
+  it('takes nothing off if one room is receipted', async () => {
+    await perRoom();
+    db.insert('receipt', { id: 'r1', bookingId: id(), status: 'ISSUED' });
+    db.insert('receiptLine', { id: 'l1', receiptId: 'r1', sourceChargeId: db.rows('folioCharge')[0]!.id });
+    const res = await call('delete', `/bookings/${id()}/room-charges`);
+    expect(res.body.error.message).toBe('R01 is on an issued receipt. Void that receipt first. Nothing was taken off.');
+    expect(lines()).toHaveLength(4);
+  });
+
+  it('names other guests in the resort before switching', async () => {
+    await perRoom();
+    await call('delete', `/bookings/${id()}/room-charges`);
+    other({ from: '2026-12-23', to: '2026-12-24' });
+    expect((await switchTo('xwd', { exclusiveGuests: 11 })).body.error.message).toContain('R09 (Guest o1');
+    expect((await switchTo('xwd', { exclusiveGuests: 11, confirm: true })).status).toBe(200);
+  });
+
+  it('goes back to room rates once the exclusive charges are off, clearing the one count', async () => {
+    await book(rooms('R01'));
+    expect((await switchTo('std')).body.error.code).toBe('EXCLUSIVE_CHARGES_POSTED');
+    await call('delete', `/bookings/${id()}/exclusive/charges`);
+    expect((await switchTo('std')).status).toBe(200);
+    expect(lines()).toEqual([['Family (R01)', 3, 1500]]);
+    expect(db.rows('booking')[0]).toMatchObject({ exclusiveGuests: null });
+    expect(db.rows('bookingNight')).toHaveLength(0);
+  });
+
+  it('re-prices from one exclusive plan to another, keeping a typed price', async () => {
+    exclusivePlan(db.insert, 'xmas', 'Christmas', null, 150000, []);
+    await book(rooms('R01', 'R02'));
+    await call('patch', `/bookings/${id()}/exclusive/nights/2026-12-22`, { kind: 'PRICE', unitPrice: 70000, reason: 'Agreed' });
+    const res = await switchTo('xmas', { allNights: true });
+    expect(lines()).toEqual(expect.arrayContaining([['Exclusive use — Christmas', 2, 150000], ['Exclusive use — Christmas', 1, 70000]]));
+    expect(lines()).toHaveLength(2);
+    expect(res.body.notices.map((n: { message: string }) => n.message).join(' ')).toContain('Prices set by hand kept for Tue, Dec 22');
+  });
+});

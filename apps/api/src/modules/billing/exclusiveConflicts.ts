@@ -34,6 +34,9 @@ function heldUntil(from: string, to: string, today: string): string {
 
 export async function findRoomConflicts(stay: { bookingId?: string; from: string; to: string }): Promise<RoomConflict[]> {
   const today = manilaDateKey(new Date());
+  // Nights already over can't clash with anything.
+  const start = stay.from < today ? today : stay.from;
+  if (stay.to <= start) return [];
   const others = await prisma.booking.findMany({
     where: { ...LIVE_BOOKING, ratePlan: { kind: 'EXCLUSIVE' } },
     orderBy: { arrivalDate: 'asc' },
@@ -41,7 +44,7 @@ export async function findRoomConflicts(stay: { bookingId?: string; from: string
   const clash = others.find((b) => {
     if (b.id === stay.bookingId || !b.departureDate) return false;
     const from = manilaDateKey(b.arrivalDate);
-    return from < stay.to && heldUntil(from, manilaDateKey(b.departureDate), today) > stay.from;
+    return from < stay.to && heldUntil(from, manilaDateKey(b.departureDate), today) > start;
   });
   if (clash) {
     throw new ApiError(
@@ -64,7 +67,7 @@ export async function findRoomConflicts(stay: { bookingId?: string; from: string
       from: manilaDateKey(r.occupiedFrom ?? r.booking.arrivalDate),
       to: r.occupiedTo ? manilaDateKey(r.occupiedTo) : null,
     }))
-    .filter((c) => c.from < stay.to && (c.to === null || heldUntil(c.from, c.to, today) > stay.from))
+    .filter((c) => c.from < stay.to && (c.to === null || heldUntil(c.from, c.to, today) > start))
     .sort((a, b) => (a.unitCode < b.unitCode ? -1 : 1));
 }
 
@@ -77,8 +80,12 @@ export function describeConflicts(conflicts: RoomConflict[]): string {
 
 // Bookings under one number print on one receipt, so an exclusive booking
 // can't have a second, room-billed one beside it.
-export async function requireNoSharedNumber(referenceNo: string, isExclusive: boolean) {
-  const others = await prisma.booking.findMany({ where: { ...LIVE_BOOKING, referenceNo }, include: { ratePlan: { select: { kind: true } } } });
+export async function requireNoSharedNumber(referenceNo: string, isExclusive: boolean, bookingId?: string) {
+  const sharing = await prisma.booking.findMany({ where: { ...LIVE_BOOKING, referenceNo }, include: { ratePlan: { select: { kind: true } } } });
+  const others = sharing.filter((b) => b.id !== bookingId);
+  if (bookingId && others.length > 0) {
+    throw new ApiError(409, 'BOOKING_NUMBER_IN_USE', `${referenceNo} has more than one booking under it, and they print on one receipt. They can't be part exclusive and part per room.`);
+  }
   if (others.some((b) => b.ratePlan?.kind === 'EXCLUSIVE')) {
     throw new ApiError(409, 'EXCLUSIVE_BOOKING_EXISTS', `${referenceNo} is an exclusive booking, so its rooms are already included. Open it in Billing and use "Assign rooms" instead.`);
   }

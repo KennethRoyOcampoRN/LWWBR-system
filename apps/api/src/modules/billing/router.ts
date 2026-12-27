@@ -4,6 +4,7 @@ import { requirePermission } from '../auth/requirePermission.js';
 import {
   changeCheckoutDateSchema,
   changePaymentStatusSchema,
+  exclusiveChangeSchema,
   issueReceiptSchema,
   listPaymentsQuerySchema,
   listRatePlanOptionsQuerySchema,
@@ -19,8 +20,9 @@ import {
   voidReceiptSchema,
 } from './schema.js';
 import { listRatePlanOptionsForNewBooking } from '../rateplans/service.js';
+import { changeExclusiveGuests } from './exclusiveChanges.js';
 import { changeExclusiveCheckout, chargeExclusive, getExclusiveView, revertExclusive, setExclusiveNight } from './exclusiveNights.js';
-import { changeCheckoutDate, listRoomNights, revertRoomCharges, setNightRate } from './roomNights.js';
+import { changeCheckoutDate, listRoomNights, revertAllRoomCharges, revertRoomCharges, setNightRate } from './roomNights.js';
 import {
   changePaymentStatus,
   deleteFolioCharge,
@@ -111,7 +113,11 @@ billingRouter.patch(
   requirePermission('folio:charge'),
   asyncHandler(async (req, res) => {
     const body = switchRatePlanSchema.parse(req.body);
-    const result = await switchBookingRatePlan(req.params.bookingId as string, body.ratePlanId, { id: req.authUser!.id }, body.chargeTypes, body.allNights);
+    const result = await switchBookingRatePlan(req.params.bookingId as string, body.ratePlanId, { id: req.authUser!.id }, body.chargeTypes, body.allNights, {
+      guests: body.exclusiveGuests,
+      bracket: body.bracket,
+      confirm: body.confirm,
+    });
     res.status(200).json(result);
   }),
 );
@@ -394,5 +400,22 @@ billingRouter.patch(
     const body = changeCheckoutDateSchema.parse(req.body);
     const { notices, outcome } = await changeExclusiveCheckout(req.params.bookingId as string, body.checkOutDate, body.confirm, { id: req.authUser!.id });
     res.status(200).json({ roomChargeNotices: notices, outcome });
+  }),
+);
+
+billingRouter.patch(
+  '/bookings/:bookingId/exclusive/guests',
+  requirePermission('folio:charge'),
+  asyncHandler(async (req, res) => {
+    const body = exclusiveChangeSchema.required({ guests: true }).parse(req.body);
+    res.status(200).json(await changeExclusiveGuests(req.params.bookingId as string, body, { id: req.authUser!.id }));
+  }),
+);
+
+billingRouter.delete(
+  '/bookings/:bookingId/room-charges',
+  requirePermission('folio:void'),
+  asyncHandler(async (req, res) => {
+    res.status(200).json(await revertAllRoomCharges(req.params.bookingId as string));
   }),
 );

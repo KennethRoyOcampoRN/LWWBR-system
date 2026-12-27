@@ -604,6 +604,28 @@ export async function revertRoomCharges(bookingId: string, bookingUnitId: string
   });
 }
 
+// Every room's charges at once, all or none, so a booking can go from room
+// rates to an exclusive one without ten separate reverts. Rooms the guest has
+// left count too: they would print beside the exclusive rate.
+export async function revertAllRoomCharges(bookingId: string) {
+  const rooms = (await loadRoomFolios({ bookingId })).filter((r) => r.charges.length > 0 || r.dayTour);
+  if (rooms.length === 0) throw new ApiError(409, 'NOTHING_CHARGED', 'No room is charged on this booking.');
+  const receipted = rooms.filter((r) => r.dayTour?.isReceipted || r.charges.some((c) => c.isReceipted));
+  if (receipted.length > 0) {
+    throw new ApiError(409, 'ALREADY_RECEIPTED', `${receipted.map((r) => r.unit.code).join(', ')} ${receipted.length === 1 ? 'is' : 'are'} on an issued receipt. Void that receipt first. Nothing was taken off.`);
+  }
+  await inRoomTransaction(async (tx) => {
+    const deletedAt = new Date();
+    for (const room of rooms) {
+      await unchargeNights(tx, room, openNights(room));
+      for (const c of [...room.charges, ...(room.dayTour ? [room.dayTour] : [])]) {
+        await tx.folioCharge.updateMany({ where: { id: { in: [c.id, ...(c.extra ? [c.extra.id] : [])] } }, data: { deletedAt } });
+      }
+    }
+  });
+  return { unitCodes: rooms.map((r) => r.unit.code), amount: sumMoney(rooms.flatMap((r) => [...r.charges, ...(r.dayTour ? [r.dayTour] : [])].map(amountOfCharge))) };
+}
+
 // ————————————————————————————————————————————————————————————
 // Changing one overnight charge line
 // ————————————————————————————————————————————————————————————

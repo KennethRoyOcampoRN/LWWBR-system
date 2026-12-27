@@ -1,7 +1,7 @@
 import { bracketLabel } from '@lwwbr/shared';
 import { ApiError } from '../../lib/apiError.js';
 import { formatNight, manilaDateKey, nightsOfStay, resolveManilaDate } from '../../lib/manilaDate.js';
-import { roundMoney, sumMoney } from '../../lib/money.js';
+import { sumMoney } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { resolvePlanForNight } from '../rateplans/nightPlans.js';
 import { inRoomTransaction, loadPostedCharges, syncCharges, type ChargeTarget, type LoadedCharge, type NightRate, type RateBand, type Tx } from './chargeSync.js';
@@ -476,14 +476,16 @@ export async function getExclusiveView(bookingId: string) {
 // Changing one night, or one line
 // ————————————————————————————————————————————————————————————
 
+function blankNight(date: string): ExclusiveNight {
+  return { date, ratePlanId: null, ratePlanName: null, isPicked: false, unitPrice: 0, planUnitPrice: null, isManual: false, reason: null, ...NO_BAND, capacity: null, extraGuests: 0 };
+}
+
 export async function setExclusiveNight(bookingId: string, date: string, change: NightChange, actor: BillingActor) {
   const folio = await requireExclusiveFolio(bookingId);
   const current = folio.nights.get(date);
   if (!isCharged(current) && !nightsOfStay(folio.start, folio.end).includes(date)) throw new ApiError(422, 'VALIDATION_ERROR', `${formatNight(date)} is not a night of this stay.`);
   if (current?.isReceipted || current?.isBandReceipted) throw new ApiError(409, 'ALREADY_RECEIPTED', `${formatNight(date)} is already on an issued receipt. Void that receipt first.`);
-  const kept: ExclusiveNight = current ?? {
-    date, ratePlanId: null, ratePlanName: null, isPicked: false, unitPrice: 0, planUnitPrice: null, isManual: false, reason: null, ...NO_BAND, capacity: null, extraGuests: 0,
-  };
+  const kept = current ?? blankNight(date);
   const choice: ExclusiveNight =
     change.kind === 'PLAN'
       ? { ...kept, isPicked: true, ratePlanId: change.ratePlanId, isManual: false, reason: null }
@@ -650,5 +652,4 @@ export async function changeExclusiveCheckout(bookingId: string, checkOut: strin
 }
 
 export const asNotice = (message: string) => ({ unitCode: 'Exclusive use', message });
-export { bandFor, bandOf, capacityOn, isCharged, isGap, listDates, NO_BAND, pricingOf, priceNight, roundMoney, sortedNights, totalOf, warningsFor };
-export type { Gap, NightState, PricingContext, ExclusivePlan };
+export { bandFor, blankNight, capacityOn, isCharged, isGap, listDates, priceNight, pricingOf, sortedNights, totalOf, warningsFor };

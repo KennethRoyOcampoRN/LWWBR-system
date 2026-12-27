@@ -3,6 +3,7 @@ import { asyncHandler } from '../../lib/asyncHandler.js';
 import { requirePermission } from '../auth/requirePermission.js';
 import {
   addUnitToBookingSchema,
+  assignExclusiveRoomsSchema,
   bookingGroupQuerySchema,
   checkInBookingSchema,
   checkOutBookingSchema,
@@ -14,6 +15,7 @@ import {
 } from './schema.js';
 import {
   addUnitToBooking,
+  assignExclusiveRooms,
   checkInBooking,
   checkOutUnits,
   createPreArrivalBooking,
@@ -168,6 +170,15 @@ bookingsRouter.post(
 // booking:* permission — the same actor already trusted to choose a
 // rate plan and confirm a rate-plan-mismatch override is the right one
 // to correct a count before charging.
+bookingsRouter.post(
+  '/bookings/:bookingId/exclusive/rooms',
+  requirePermission('booking:checkin'),
+  asyncHandler(async (req, res) => {
+    const body = assignExclusiveRoomsSchema.parse(req.body);
+    res.status(200).json(await assignExclusiveRooms(req.params.bookingId as string, body, req.authUser!));
+  }),
+);
+
 bookingsRouter.patch(
   '/bookings/:bookingId/units/:bookingUnitId/pax',
   requirePermission('folio:charge'),

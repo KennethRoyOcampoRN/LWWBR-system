@@ -136,6 +136,11 @@ export const switchRatePlanSchema = z.object({
   chargeTypes: z.record(z.string(), z.enum(CHARGE_TYPE_KEYS)).optional(),
   // Use this plan for every night, not only nights no dated plan covers.
   allNights: z.boolean().optional(),
+  // Switching a room booking to an exclusive plan: everyone, children
+  // included.
+  exclusiveGuests: z.number().int().positive().max(5000).optional(),
+  bracket: z.lazy(() => bandChoiceSchema),
+  confirm: z.boolean().optional().default(false),
 });
 export type SwitchRatePlanInput = z.infer<typeof switchRatePlanSchema>;
 
@@ -321,3 +326,10 @@ export const bandChoiceSchema = z
   ])
   .optional()
   .default({ kind: 'AUTO' });
+
+// Sent with anything that changes an exclusive booking's rooms or guests.
+export const exclusiveChangeSchema = z.object({
+  guests: z.number().int().positive().max(5000).optional(),
+  bracket: bandChoiceSchema,
+  confirm: z.boolean().optional().default(false),
+});

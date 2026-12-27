@@ -23,6 +23,7 @@ import {
 } from '../rateplans/service.js';
 import { getResortIdentityForSnapshot } from '../settings/service.js';
 import { amountOfCharge, inRoomTransaction } from './chargeSync.js';
+import { switchExclusivePlan, switchToExclusive, type ExclusiveChangeInput } from './exclusiveChanges.js';
 import { deleteExclusiveCharge, isExclusivePlan, loadExclusiveFolio, overrideExclusiveCharge, releaseExclusiveCharge } from './exclusiveNights.js';
 import {
   applySwitch,
@@ -337,11 +338,19 @@ export async function switchBookingRatePlan(
   actor: BillingActor,
   chargeTypes: Record<string, ChargeTypeKey> = {},
   allNights = false,
+  exclusive: ExclusiveChangeInput = { bracket: { kind: 'AUTO' }, confirm: false },
 ) {
-  await requireBooking(bookingId);
+  const booking = await requireBooking(bookingId);
   const newPlan = await prisma.ratePlan.findFirst({ where: { id: newRatePlanId, deletedAt: null, isActive: true } });
   if (!newPlan) {
     throw new ApiError(422, 'RATE_PLAN_INACTIVE', 'This rate plan is no longer active — pick a different one.');
+  }
+
+  const wasExclusive = booking.ratePlanId !== null && isExclusivePlan(await prisma.ratePlan.findFirst({ where: { id: booking.ratePlanId } }));
+  if (isExclusivePlan(newPlan)) return wasExclusive ? switchExclusivePlan(bookingId, newPlan, allNights, actor) : switchToExclusive(bookingId, newPlan, exclusive, actor);
+  if (wasExclusive) {
+    const charge = await prisma.folioCharge.findFirst({ where: { bookingId, source: 'EXCLUSIVE', status: 'POSTED', deletedAt: null } });
+    if (charge) throw new ApiError(409, 'EXCLUSIVE_CHARGES_POSTED', 'Take the exclusive charges off first, then switch to a room rate.');
   }
 
   const rooms = await loadRoomFolios({ bookingId, releasedAt: null });
@@ -380,7 +389,8 @@ export async function switchBookingRatePlan(
   }
 
   await inRoomTransaction(async (tx) => {
-    await tx.booking.update({ where: { id: bookingId }, data: { ratePlanId: newRatePlanId } });
+    await tx.booking.update({ where: { id: bookingId }, data: { ratePlanId: newRatePlanId, ...(wasExclusive ? { exclusiveGuests: null } : {}) } });
+    if (wasExclusive) await tx.bookingNight.deleteMany({ where: { bookingId } });
     for (const room of overnight) await applySwitch(tx, room, actor);
     for (const { room, lines } of dayTours) {
       const posted = room.dayTour;

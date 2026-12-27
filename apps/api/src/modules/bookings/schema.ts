@@ -1,6 +1,6 @@
 import { CHARGE_TYPE_KEYS } from '@lwwbr/shared';
 import { z } from 'zod';
-import { bandChoiceSchema } from '../billing/schema.js';
+import { bandChoiceSchema, exclusiveChangeSchema } from '../billing/schema.js';
 import { guestContactSchema } from './guestContact.js';
 
 // Redesign, 2026-08-24 (client decision, live-testing feedback): "this
@@ -98,6 +98,8 @@ export const checkOutBookingSchema = z.object({
   // only after the cashier confirms that warning dialog, never as a
   // default.
   confirmOutstandingBalance: z.boolean().optional().default(false),
+  // For rooms leaving an exclusive booking that stays on.
+  exclusive: exclusiveChangeSchema.optional(),
 });
 export type CheckOutBookingInput = z.infer<typeof checkOutBookingSchema>;
 
@@ -134,6 +136,7 @@ export const moveBookingUnitSchema = z.object({
   // Set only after ROOM_MOVE_RECEIPTED: move the guest, leave every
   // charge as it is.
   moveWithoutSplit: z.boolean().optional().default(false),
+  exclusive: exclusiveChangeSchema.optional(),
 });
 export type MoveBookingUnitInput = z.infer<typeof moveBookingUnitSchema>;
 
@@ -205,3 +208,8 @@ export const addUnitToBookingSchema = z.object({
   chargeType: z.enum(CHARGE_TYPE_KEYS).optional().default('OVERNIGHT'),
 });
 export type AddUnitToBookingInput = z.infer<typeof addUnitToBookingSchema>;
+
+// Rooms for an exclusive booking, usually on arrival. All in one go: one at a
+// time, every guest without a room yet would count as extra.
+export const assignExclusiveRoomsSchema = exclusiveChangeSchema.extend({ unitIds: z.array(z.string().min(1)).min(1).max(200) });
+export type AssignExclusiveRoomsInput = z.infer<typeof assignExclusiveRoomsSchema>;
