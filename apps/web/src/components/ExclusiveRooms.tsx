@@ -20,7 +20,8 @@ export interface ExclusiveNightRow extends Omit<RoomNight, 'extraGuests' | 'extr
 
 export interface ExclusiveView {
   guests: number;
-  capacity: number | null;
+  // Every plan the stay uses. No headcount means nobody entered one yet.
+  plans: { name: string; includedGuests: number | null }[];
   checkInDate: string;
   checkOutDate: string;
   nights: ExclusiveNightRow[];
@@ -40,6 +41,13 @@ interface Room {
   unitId: string;
   code: string;
   name: string;
+}
+
+function includedText(plans: { name: string; includedGuests: number | null }[]): string | null {
+  const set = plans.filter((p) => p.includedGuests !== null);
+  if (set.length === 0) return null;
+  const covers = plans.length === 1 ? `This rate includes ${set[0]!.includedGuests} guests.` : set.map((p) => `"${p.name}" includes ${p.includedGuests} guests.`).join(' ');
+  return `${covers} Guests above that are extra.`;
 }
 
 function stepNote(n: ExclusiveNightRow): string | undefined {
@@ -220,9 +228,12 @@ export function ExclusiveRooms({
             Save guests
           </Button>
         </div>
-        <p className="text-xs text-ink-secondary">
-          {view.capacity === null ? 'No room is assigned yet, so extra guests are not worked out.' : `The assigned rooms sleep ${view.capacity}. Guests above that are extra.`}
-        </p>
+        {includedText(view.plans) && <p className="text-xs text-ink-secondary">{includedText(view.plans)}</p>}
+        {view.plans.filter((p) => p.includedGuests === null).map((p) => (
+          <p key={p.name} role="alert" className="text-xs font-medium text-warning-600">
+            "{p.name}" doesn't say how many guests its price includes, so nothing new can be charged on it. It has to be entered in Units → Rate Plans first.
+          </p>
+        ))}
         {resultAt('exclusiveGuests')}
         {asking && (
           <ExclusivePrompt

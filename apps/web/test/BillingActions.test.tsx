@@ -22,11 +22,13 @@ const charged = { bookingUnitId: 'bu_r1', isDayTour: false, isReceipted: false, 
 
 const step = { bandFrom: 1, bandTo: 10, bandPrice: 5000 };
 const exclusiveView = {
-  guests: 22, capacity: 18, checkInDate: '2026-12-25', checkOutDate: '2026-12-27', nights: [{ ...night, ratePlanName: 'Whole resort', unitPrice: 80000, planUnitPrice: 80000, extraGuests: 4, ...step }],
+  guests: 22, plans: [{ name: 'Whole resort', includedGuests: 60 }], checkInDate: '2026-12-25', checkOutDate: '2026-12-27', nights: [{ ...night, ratePlanName: 'Whole resort', unitPrice: 80000, planUnitPrice: 80000, extraGuests: 4, ...step }],
   unpriced: [], chargedNights: 1, totalNights: 2, chargedAmount: 85000, isReceipted: false, warnings: ['4 extra guests not charged for Sat, Dec 26.'],
 };
 const PLANS = [{ id: 'p1', name: 'Standard', kind: 'ROOM', uncoveredUnits: [] }, { id: 'p2', name: 'Weekend', kind: 'ROOM', uncoveredUnits: [] }, { id: 'x1', name: 'Whole resort', kind: 'EXCLUSIVE', uncoveredUnits: [] }];
 
+// The plans the exclusive stay uses, when a test needs others.
+let stayPlans: { name: string; includedGuests: number | null }[] | null = null;
 let refused = false;
 // Asked before a change goes through, once per reply queued here.
 let questions: object[] = [];
@@ -44,7 +46,7 @@ async function open(isCharged = true, isExclusive = false) {
     if (url === '/auth/me') return reply(200, { user });
     if (url === '/units') return reply(200, { units: [{ id: 'r2', code: 'R02', name: 'Two', type: 'ROOM', status: 'READY' }] });
     if (url === '/bookings/b1') return reply(200, { booking: { id: 'b1', referenceNo: 'X', guestName: 'Ana', status: 'CONFIRMED', ratePlanId: 'p1', units: isExclusive ? [room('r1', 'R01')] : [room('r1', 'R01'), room('r3', 'R03')] } });
-    if (url.endsWith('/room-nights')) return reply(200, isExclusive ? { rooms: [{ ...charged, nights: [], chargedNights: 0, chargedAmount: 0, isExclusive: true }], exclusive: exclusiveView } : { exclusive: null, rooms: [{ ...charged, bookingUnitId: 'bu_r3' }, isCharged ? charged : { ...charged, nights: [], chargedNights: 0, chargedAmount: 0 }] });
+    if (url.endsWith('/room-nights')) return reply(200, isExclusive ? { rooms: [{ ...charged, nights: [], chargedNights: 0, chargedAmount: 0, isExclusive: true }], exclusive: { ...exclusiveView, ...(stayPlans && { plans: stayPlans }) } } : { exclusive: null, rooms: [{ ...charged, bookingUnitId: 'bu_r3' }, isCharged ? charged : { ...charged, nights: [], chargedNights: 0, chargedAmount: 0 }] });
     if (url.endsWith('/folio-charges')) return reply(200, { folioCharges: [{ id: 'c1', bookingId: 'b1', source: 'ROOM', sourceId: 'bu_r1', ratePlanId: 'p1', ...line, status: 'POSTED', overrides: [{ id: 'o', previousAmount: 1, newAmount: 2, reason: 'r', releasedToPlan: false }], hasBeenReceipted: false }] });
     if (url.endsWith('/unsettled-fnb-charges')) return reply(200, { charges: [{ fnbOrderId: 'f1', referenceNo: 'F-1', subtotal: 300, unit: { code: 'R01' } }] });
     if (url.endsWith('/payments')) return reply(200, { payments: [{ id: 'pay', amount: 500, method: 'CASH', kind: 'BALANCE', status: 'PENDING', referenceNo: null, submittedAt: '2026-12-25T01:00:00Z', submittedBy: { fullName: 'C' } }] });
@@ -170,6 +172,20 @@ describe('a booking with the whole resort', () => {
     expect(screen.queryByRole('button', { name: 'Charge room to folio' })).toBeNull();
     await click(ui, 'Change rate for Fri, Dec 25');
     expect([...(screen.getByLabelText('Rate plan for this night') as HTMLSelectElement).options].map((o) => o.text)).toEqual(['Choose…', 'Whole resort']);
+  });
+
+  it.each([
+    ['its own figure', [{ name: 'A', includedGuests: 60 }], ['This rate includes 60 guests. Guests above that are extra.']],
+    ['one per plan', [{ name: 'A', includedGuests: 100 }, { name: 'B', includedGuests: 60 }], ['"A" includes 100 guests. "B" includes 60 guests. Guests above that are extra.']],
+    ['what is missing', [{ name: 'A', includedGuests: null }], ['"A" doesn\'t say how many guests its price includes, so nothing new can be charged on it. It has to be entered in Units → Rate Plans first.']],
+    ['both', [{ name: 'A', includedGuests: 100 }, { name: 'B', includedGuests: null }], ['"A" includes 100 guests. Guests above that are extra.', /^"B" doesn't say/]],
+  ])('says how many guests the rate includes: %s', async (_name, plans, texts) => {
+    stayPlans = plans;
+    const ui = await open(true, true);
+    stayPlans = null;
+    await click(ui, 'Manage rooms');
+    for (const text of texts) expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryAllByText(/Guests above that are extra/)).toHaveLength(plans.some((p) => p.includedGuests) ? 1 : 0);
   });
 
   it('assigns rooms without asking about guests or money', async () => {

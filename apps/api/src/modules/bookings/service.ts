@@ -22,7 +22,7 @@ import { applyAutomaticUnitStatusChange } from '../units/service.js';
 // does — one computation, not two independently-maintained ones.
 import { inRoomTransaction } from '../billing/chargeSync.js';
 import { exclusiveRoomStay } from '../billing/exclusiveChanges.js';
-import { asNotice, emptyFolio, isExclusivePlan, loadExclusiveFolio, planNewExclusive, requireExclusiveFolio, sleepsOf, syncExclusive } from '../billing/exclusiveNights.js';
+import { asNotice, emptyFolio, isExclusivePlan, loadExclusiveFolio, planNewExclusive, requireExclusiveFolio, syncExclusive } from '../billing/exclusiveNights.js';
 import { describeRoomMove, planRoomMove, requireNightsPriceable } from '../billing/roomNights.js';
 import type { RoomChargeNotice } from '../billing/roomPricing.js';
 import { getFolioOutstandingBalance, postFolioCharge } from '../billing/service.js';
@@ -568,9 +568,8 @@ async function createExclusiveBooking(input: CreatePreArrivalBookingInput, plan:
   for (const { unitId } of input.units) units.push(await requireAvailableUnitForNewAssignment(unitId));
 
   const stay = { from: input.checkInDate, to: input.checkOutDate };
-  const rooms = units.map((u) => ({ bookingUnitId: u.id, unitCode: u.code, sleeps: sleepsOf(u), ...stay, isReleased: false }));
   const guests = input.exclusiveGuests;
-  const { nights, notices } = await planNewExclusive({ fallbackPlanId: plan.id, guests, ...stay, rooms, bracket: input.bracket });
+  const { nights, notices } = await planNewExclusive({ fallbackPlanId: plan.id, guests, ...stay, bracket: input.bracket });
 
   const occupiedFrom = resolveManilaDate(input.checkInDate);
   const occupiedTo = resolveManilaDate(input.checkOutDate);
@@ -583,7 +582,7 @@ async function createExclusiveBooking(input: CreatePreArrivalBookingInput, plan:
         units: { create: units.map((u) => ({ unitId: u.id, occupiedFrom, occupiedTo, pax: null })) },
       },
     });
-    const folio = emptyFolio(created.id, { fallbackPlanId: plan.id, guests, start: stay.from, end: stay.to, rooms, status: 'CONFIRMED' });
+    const folio = emptyFolio(created.id, { fallbackPlanId: plan.id, guests, start: stay.from, end: stay.to, hasRooms: units.length > 0, status: 'CONFIRMED' });
     await syncExclusive(tx, folio, nights, { id: actor.id });
     return created;
   });

@@ -55,7 +55,9 @@ describe('booking the whole resort', () => {
 
   // Decision 84: the plan's own headcount, never the rooms.
   it.each([['no rooms', []], ['one room for four', ['R01']], ['every room and the cottage', ['R01', 'R02', 'R03', 'R09', 'C01']]])('charges the same with %s', async (_name, ids) => {
-    expect((await book(rooms(...ids))).status).toBe(201);
+    const res = await book(rooms(...ids));
+    expect(res.status).toBe(201);
+    expect(res.body.roomChargeNotices).toEqual([]);
     expect(lines()).toEqual([['Exclusive use — Weekdays', 3, 80000], ['Extra guests, 11–20', 3, 9000]]);
   });
 
@@ -260,9 +262,22 @@ describe('changing an exclusive stay', () => {
   it('the view says what each night costs, how many guests are extra, and what is uncharged', async () => {
     await call('delete', `/folio-charges/${chargeId('Exclusive')}`);
     const { exclusive } = (await call('get', `/bookings/${id()}/room-nights`)).body;
-    expect(exclusive).toMatchObject({ guests: 22, capacity: 8, chargedNights: 0, totalNights: 3, chargedAmount: 0 });
+    expect(exclusive).toMatchObject({ guests: 22, plans: [{ name: 'Weekdays', includedGuests: 8 }], warnings: [], chargedNights: 0, totalNights: 3, chargedAmount: 0 });
     expect(exclusive.nights[0]).toMatchObject({ status: 'uncharged', unitPrice: 80000, extraGuests: 14, bandPrice: 9000 });
   });
+});
+
+// Decision 85. Weekday nights to the 24th, weekend on the 25th.
+it('the view names every plan the stay uses, with its own headcount or none', async () => {
+  await book({ checkOutDate: '2026-12-26' });
+  const view = async () => (await call('get', `/bookings/${db.rows('booking')[0]!.id}/room-nights`)).body.exclusive;
+  db.rows('ratePlan').find((p) => p.id === 'xwe')!.includedGuests = 60;
+  expect((await view()).plans).toEqual([{ name: 'Weekdays', includedGuests: 8 }, { name: 'Weekends', includedGuests: 60 }]);
+  await call('delete', `/bookings/${db.rows('booking')[0]!.id}/exclusive/charges`);
+  db.rows('ratePlan').find((p) => p.id === 'xwe')!.includedGuests = null;
+  const missing = await view();
+  expect(missing.plans).toEqual([{ name: 'Weekdays', includedGuests: 8 }, { name: 'Weekends', includedGuests: null }]);
+  expect(missing.unpriced).toMatchObject([{ date: '2026-12-25' }]);
 });
 
 // Guests arrive on the 22nd; "now" moves on during the stay.
@@ -294,6 +309,29 @@ describe('rooms and guests changing during an exclusive stay', () => {
     it('can not be checked in with no room, or given one the ordinary way', async () => {
       expect((await arrive()).body.error.code).toBe('ROOMS_REQUIRED');
       expect((await call('post', `/bookings/${id()}/add-unit`, { unitId: 'R01' })).body.error.code).toBe('EXCLUSIVE_BOOKING');
+    });
+  });
+
+  // Decision 85.
+  describe('the date a room is held from', () => {
+    const heldFrom = (unitId: string) => db.rows('bookingUnit').find((u) => u.unitId === unitId)!.occupiedFrom;
+
+    it('is arrival for the first rooms, even when they are entered late', async () => {
+      await book();
+      on('2026-12-23');
+      await assign(['R01', 'C01']);
+      expect([heldFrom('R01'), heldFrom('C01')]).toEqual([manila('2026-12-22'), manila('2026-12-22')]);
+    });
+
+    it('is the day it was given out for one added to a cottage, so room rates never bill it for nights it was not held', async () => {
+      await book(rooms('C01'));
+      await arrive();
+      on('2026-12-24');
+      await assign(['R01']);
+      expect(heldFrom('R01')).toEqual(manila('2026-12-24'));
+      await call('delete', `/bookings/${id()}/exclusive/charges`);
+      expect((await call('patch', `/bookings/${id()}/rate-plan`, { ratePlanId: 'std' })).status).toBe(200);
+      expect(lines().sort()).toEqual([['Cottage (C01)', 3, 1500], ['Family (R01)', 1, 1500]]);
     });
   });
 

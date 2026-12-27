@@ -39,17 +39,6 @@ interface NightState extends ExclusiveNight {
   isBandReceipted: boolean;
 }
 
-export interface HeldRoom {
-  bookingUnitId: string;
-  unitCode: string;
-  // 0 for a cottage: nobody sleeps in one.
-  sleeps: number | null;
-  from: string;
-  // Exclusive. The booking's checkout date while the room is still held.
-  to: string;
-  isReleased: boolean;
-}
-
 export interface ExclusiveFolio {
   bookingId: string;
   status: string;
@@ -57,21 +46,16 @@ export interface ExclusiveFolio {
   guests: number;
   start: string;
   end: string;
-  rooms: HeldRoom[];
+  // Ever assigned one, released or not.
+  hasRooms: boolean;
   nights: Map<string, NightState>;
   charges: LoadedCharge[];
 }
 
 export type BandChoice = { kind: 'AUTO' } | { kind: 'KEEP' } | { kind: 'PRICE'; unitPrice: number; reason: string };
 
-export const NO_ROOMS_NOTICE = 'Extra guests are not charged yet. They are worked out once rooms are assigned.';
-
 export function isExclusivePlan(plan: { kind?: string } | null | undefined): boolean {
   return plan?.kind === 'EXCLUSIVE';
-}
-
-export function sleepsOf(unit: { type: string; unitType: { defaultCapacity: number } }): number | null {
-  return unit.type === 'ROOM' ? unit.unitType.defaultCapacity : null;
 }
 
 // Null when the booking is billed per room.
@@ -80,7 +64,7 @@ export async function loadExclusiveFolio(bookingId: string): Promise<ExclusiveFo
     where: { id: bookingId, deletedAt: null },
     include: {
       ratePlan: { select: { kind: true } },
-      units: { where: { deletedAt: null }, include: { unit: { include: { unitType: true } } } },
+      units: { where: { deletedAt: null }, select: { id: true } },
       exclusiveNights: { include: { ratePlan: { select: { name: true } } } },
     },
   });
@@ -101,14 +85,7 @@ export async function loadExclusiveFolio(bookingId: string): Promise<ExclusiveFo
     guests: booking.exclusiveGuests,
     start,
     end,
-    rooms: booking.units.map((u) => ({
-      bookingUnitId: u.id,
-      unitCode: u.unit.code,
-      sleeps: sleepsOf(u.unit),
-      from: manilaDateKey(u.occupiedFrom ?? booking.arrivalDate),
-      to: u.releasedAt && u.occupiedTo ? manilaDateKey(u.occupiedTo) : end,
-      isReleased: u.releasedAt !== null,
-    })),
+    hasRooms: booking.units.length > 0,
     nights: new Map(
       booking.exclusiveNights.map((n) => {
         // A charge deleted some other way no longer covers its nights.
@@ -156,11 +133,6 @@ function sortedNights(folio: ExclusiveFolio): NightState[] {
 }
 
 const isCharged = (n: NightState | undefined): n is NightState => n !== undefined && n.chargeId !== null;
-
-function capacityOn(rooms: HeldRoom[], date: string): number | null {
-  const sleeping = rooms.filter((r) => r.sleeps !== null && r.from <= date && date < r.to);
-  return sleeping.length === 0 ? null : sleeping.reduce((sum, r) => sum + r.sleeps!, 0);
-}
 
 // ————————————————————————————————————————————————————————————
 // Pricing one night
@@ -224,10 +196,16 @@ interface PricingContext {
   guests: number;
 }
 
-function priceNight(ctx: PricingContext, date: string, choice?: ExclusiveNight, band: BandChoice = { kind: 'AUTO' }): ExclusiveNight | Gap {
+// The plan a night not charged yet is priced on. Undefined when it is no
+// longer active.
+function planFor(ctx: PricingContext, date: string, choice?: ExclusiveNight): ExclusivePlan | undefined {
   const active = ctx.plans.filter((p) => p.isActive);
-  const picked = choice?.isPicked ? choice.ratePlanId : null;
-  const plan = picked ? active.find((p) => p.id === picked) : (resolvePlanForNight(active, date)?.plan ?? active.find((p) => p.id === ctx.fallbackPlanId));
+  if (choice?.isPicked) return active.find((p) => p.id === choice.ratePlanId);
+  return resolvePlanForNight(active, date)?.plan ?? active.find((p) => p.id === ctx.fallbackPlanId);
+}
+
+function priceNight(ctx: PricingContext, date: string, choice?: ExclusiveNight, band: BandChoice = { kind: 'AUTO' }): ExclusiveNight | Gap {
+  const plan = planFor(ctx, date, choice);
   const isManual = choice?.isManual ?? false;
   if (!isManual && !plan) return { date, code: 'RATE_PLAN_INACTIVE', message: `The exclusive plan for ${formatNight(date)} is no longer active. Pick a different one.` };
   if (!isManual && plan!.exclusiveRate === null) return { date, code: 'RATE_PLAN_RATE_MISSING', message: `"${plan!.name}" has no exclusive price yet (${formatNight(date)}). Set it in Rate Plans.` };
@@ -241,7 +219,7 @@ function priceNight(ctx: PricingContext, date: string, choice?: ExclusiveNight, 
     date,
     ratePlanId: own?.id ?? choice?.ratePlanId ?? null,
     ratePlanName: own?.name ?? choice?.ratePlanName ?? null,
-    isPicked: picked !== null,
+    isPicked: choice?.isPicked ?? false,
     unitPrice: isManual ? choice!.unitPrice : planUnitPrice!,
     planUnitPrice,
     isManual,
@@ -264,10 +242,8 @@ function listDates(dates: string[]): string {
 }
 
 // What the cashier should know about nights that are, or would be, charged.
-function warningsFor(nights: ExclusiveNight[], rooms: HeldRoom[]): string[] {
+function warningsFor(nights: ExclusiveNight[]): string[] {
   const warnings: string[] = [];
-  const unassigned = nights.filter((n) => capacityOn(rooms, n.date) === null);
-  if (unassigned.length > 0) warnings.push(NO_ROOMS_NOTICE);
   const unbilled = nights.filter((n) => n.extraGuests > 0 && n.bandPrice === null && !n.isBandManual);
   if (unbilled.length > 0) {
     const plans = [...new Set(unbilled.map((n) => n.ratePlanName))].join(', ');
@@ -394,7 +370,7 @@ export interface ExclusiveConfirmation {
 // Prices a booking that doesn't exist yet. Refuses if any night has no
 // price; asks for one if the group is above the plan's highest step.
 export async function planNewExclusive(params: {
-  bookingId?: string; fallbackPlanId: string; guests: number; from: string; to: string; rooms: HeldRoom[]; bracket: BandChoice;
+  bookingId?: string; fallbackPlanId: string; guests: number; from: string; to: string; bracket: BandChoice;
 }): Promise<{ nights: ExclusiveNight[]; notices: string[] }> {
   const ctx: PricingContext = { ...params, plans: await loadExclusivePlans() };
   const { nights, gaps } = splitGaps(nightsOfStay(params.from, params.to).map((date) => priceNight(ctx, date, undefined, params.bracket)));
@@ -404,10 +380,10 @@ export async function planNewExclusive(params: {
     const details: ExclusiveConfirmation = { needsPrice: true, guests: params.guests };
     throw new ApiError(409, 'EXCLUSIVE_CONFIRM', gaps[0].message, details);
   }
-  return { nights, notices: warningsFor(nights, params.rooms) };
+  return { nights, notices: warningsFor(nights) };
 }
 
-export function emptyFolio(bookingId: string, rest: Pick<ExclusiveFolio, 'fallbackPlanId' | 'guests' | 'start' | 'end' | 'rooms' | 'status'>): ExclusiveFolio {
+export function emptyFolio(bookingId: string, rest: Pick<ExclusiveFolio, 'fallbackPlanId' | 'guests' | 'start' | 'end' | 'hasRooms' | 'status'>): ExclusiveFolio {
   return { bookingId, ...rest, nights: new Map(), charges: [] };
 }
 
@@ -424,7 +400,7 @@ export async function chargeExclusive(bookingId: string, actor: BillingActor) {
   const { nights, gaps } = splitGaps(missing.map((date) => priceNight(ctx, date, folio.nights.get(date))));
   if (gaps.length > 0) throw gapError(gaps);
   await inRoomTransaction((tx) => syncExclusive(tx, folio, [...sortedNights(folio).filter(isCharged), ...nights], actor));
-  return { notices: warningsFor(nights, folio.rooms) };
+  return { notices: warningsFor(nights) };
 }
 
 // ————————————————————————————————————————————————————————————
@@ -453,11 +429,15 @@ export async function getExclusiveView(bookingId: string) {
     })),
     ...open.map((n) => ({ ...n, status: 'uncharged' as const, tiedWith: [] })),
   ].sort((a, b) => (a.date < b.date ? -1 : 1));
-  const today = manilaDateKey(new Date());
-  const tonight = today < folio.start ? folio.start : today;
+  // Every plan this stay uses, each with the guests its price includes. Null
+  // when that was never entered: nothing can be charged on it until it is.
+  const planIds = new Set(stay.map((d) => {
+    const n = folio.nights.get(d);
+    return isCharged(n) ? n.ratePlanId : planFor(ctx, d, n)?.id;
+  }));
   return {
     guests: folio.guests,
-    capacity: capacityOn(folio.rooms, tonight),
+    plans: plans.filter((p) => planIds.has(p.id)).map((p) => ({ name: p.name, includedGuests: p.includedGuests })),
     checkInDate: folio.start,
     checkOutDate: folio.end,
     nights,
@@ -466,7 +446,7 @@ export async function getExclusiveView(bookingId: string) {
     totalNights: stay.length,
     chargedAmount: sumMoney(folio.charges.map((c) => c.amount)),
     isReceipted: charged.length > 0 && charged.every((n) => n.isReceipted),
-    warnings: warningsFor(charged, folio.rooms),
+    warnings: warningsFor(charged),
   };
 }
 
@@ -598,8 +578,6 @@ export async function changeExclusiveCheckout(bookingId: string, checkOut: strin
 
   let added: ExclusiveNight[] = [];
   if (charged.length > 0) {
-    // Rooms still held stay for the added nights.
-    const rooms = folio.rooms.map((r) => (r.isReleased ? r : { ...r, to: checkOut }));
     const ctx = pricingOf(folio, await loadExclusivePlans());
     const results = stay
       .filter((d) => !isCharged(folio.nights.get(d)))
@@ -613,7 +591,7 @@ export async function changeExclusiveCheckout(bookingId: string, checkOut: strin
       });
     const split = splitGaps(results);
     added = split.nights;
-    notices.push(...split.gaps.map((g) => `Not charged yet: ${g.message}`), ...warningsFor(added, rooms));
+    notices.push(...split.gaps.map((g) => `Not charged yet: ${g.message}`), ...warningsFor(added));
   }
   const desired = [...charged.filter((n) => n.date < checkOut), ...added];
   const droppedPrices = dropped.filter((n) => n.isManual).map((n) => `The typed price of ${peso(n.unitPrice)} for ${formatNight(n.date)} goes with that night.`);

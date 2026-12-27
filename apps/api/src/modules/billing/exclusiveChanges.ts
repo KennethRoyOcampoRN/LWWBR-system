@@ -6,8 +6,8 @@ import { inRoomTransaction } from './chargeSync.js';
 import { requireNoSharedNumber } from './sharedBookingNumber.js';
 import {
   asNotice, bandFor, emptyFolio, gapError, exclusiveLines, isCharged, blankNight, isGap, listDates, loadExclusivePlans, planNewExclusive, priceNight, pricingOf, requireExclusiveFolio,
-  sleepsOf, sortedNights, syncExclusive, totalOf, warningsFor,
-  type BandChoice, type ExclusiveFolio, type ExclusiveNight, type HeldRoom,
+  sortedNights, syncExclusive, totalOf, warningsFor,
+  type BandChoice, type ExclusiveFolio, type ExclusiveNight,
 } from './exclusiveNights.js';
 import { peso, type BillingActor } from './roomPricing.js';
 
@@ -70,7 +70,7 @@ export async function changeExclusiveGuests(bookingId: string, input: ExclusiveC
   const frozen = guests === folio.guests ? [] : charged.filter((n) => n.date >= today && !isOpen(n));
   const kept: string[] = [];
   if (frozen.length > 0) kept.push(`${listDates(frozen.map((n) => n.date))} ${frozen.length === 1 ? 'is' : 'are'} on an issued receipt and ${frozen.length === 1 ? 'stays as it is' : 'stay as they are'}. Void that receipt to change ${frozen.length === 1 ? 'it' : 'them'}.`);
-  kept.push(...warningsFor(newOpen, folio.rooms));
+  kept.push(...warningsFor(newOpen));
   notes.push(...kept);
 
   const needsPrice = gaps.length > 0;
@@ -91,13 +91,13 @@ export async function changeExclusiveGuests(bookingId: string, input: ExclusiveC
 }
 
 // The stay a newly assigned room is held for. The first rooms of a booking
-// count from its arrival, since the guests slept somewhere; a room added
-// later in the stay starts tonight.
+// count from its arrival, since the guests slept somewhere; any added after
+// that start today, when they were really given out. A cottage counts as a
+// room here (spec.md §13 decision 85).
 export function exclusiveRoomStay(folio: ExclusiveFolio): { from: string; to: string } {
   const today = manilaDateKey(new Date());
   if (folio.end <= today) throw new ApiError(409, 'STAY_ENDED', `This stay ended ${formatNight(folio.end)}. Change its checkout date first.`);
-  const isFirst = folio.rooms.every((r) => r.sleeps === null);
-  return { from: isFirst || folio.status !== 'CHECKED_IN' || today < folio.start ? folio.start : today, to: folio.end };
+  return { from: !folio.hasRooms || today < folio.start ? folio.start : today, to: folio.end };
 }
 
 // ————————————————————————————————————————————————————————————
@@ -147,7 +147,7 @@ export async function switchExclusivePlan(bookingId: string, plan: SwitchTarget,
   const nights = results.filter((r): r is ExclusiveNight => !isGap(r));
   const oldAmount = sumMoney(folio.charges.map((c) => c.amount));
   const typed = nights.filter((n) => n.isManual || n.isBandManual);
-  const notices = [...(typed.length > 0 ? [`Prices set by hand kept for ${listDates(typed.map((n) => n.date))}.`] : []), ...warningsFor(nights, folio.rooms)];
+  const notices = [...(typed.length > 0 ? [`Prices set by hand kept for ${listDates(typed.map((n) => n.date))}.`] : []), ...warningsFor(nights)];
   await inRoomTransaction(async (tx) => {
     await tx.booking.update({ where: { id: bookingId }, data: { ratePlanId: plan.id } });
     await syncExclusive(tx, folio, nights, actor);
@@ -178,10 +178,6 @@ export async function switchToExclusive(bookingId: string, plan: SwitchTarget, i
   const end = ends.at(-1)!;
   if (end <= start) throw new ApiError(422, 'EXCLUSIVE_DAY_TOUR', 'The resort is not offered exclusively for day tours. An exclusive booking needs at least one night.');
 
-  const rooms: HeldRoom[] = booking.units.map((u) => ({
-    bookingUnitId: u.id, unitCode: u.unit.code, sleeps: sleepsOf(u.unit), from: manilaDateKey(u.occupiedFrom ?? booking.arrivalDate),
-    to: u.releasedAt && u.occupiedTo ? manilaDateKey(u.occupiedTo) : end, isReleased: u.releasedAt !== null,
-  }));
   const agreed = booking.units.filter((u) => u.nights.some((n) => n.isManual || n.isPicked || n.isExtraManual)).map((u) => u.unit.code);
   const notes = agreed.length > 0 ? [`Prices and plans chosen for single nights in ${agreed.join(', ')} are dropped.`] : [];
   if (input.guests === undefined) {
@@ -189,14 +185,14 @@ export async function switchToExclusive(bookingId: string, plan: SwitchTarget, i
     throw new ApiError(409, 'EXCLUSIVE_CONFIRM', ['How many guests are there in total, children included?', ...notes].join(' '), { needsPrice: false, guests: counted || null, notes });
   }
   const guests = input.guests;
-  const { nights, notices } = await planNewExclusive({ bookingId, fallbackPlanId: plan.id, guests, from: start, to: end, rooms, bracket: input.bracket });
+  const { nights, notices } = await planNewExclusive({ bookingId, fallbackPlanId: plan.id, guests, from: start, to: end, bracket: input.bracket });
   const departureDate = resolveManilaDate(end);
   await inRoomTransaction(async (tx) => {
     await tx.booking.update({ where: { id: bookingId }, data: { ratePlanId: plan.id, exclusiveGuests: guests, departureDate } });
     await tx.bookingUnit.updateMany({ where: { bookingId, deletedAt: null }, data: { pax: null } });
     await tx.bookingUnit.updateMany({ where: { bookingId, deletedAt: null, releasedAt: null }, data: { occupiedTo: departureDate } });
     await tx.roomNight.deleteMany({ where: { bookingUnitId: { in: booking.units.map((u) => u.id) } } });
-    await syncExclusive(tx, emptyFolio(bookingId, { fallbackPlanId: plan.id, guests, start, end, rooms, status: booking.status }), nights, actor);
+    await syncExclusive(tx, emptyFolio(bookingId, { fallbackPlanId: plan.id, guests, start, end, hasRooms: booking.units.length > 0, status: booking.status }), nights, actor);
   });
   return switchResult(plan, nights, 0, true, [...notes, ...notices]);
 }

@@ -9803,3 +9803,8 @@ warning (add `--accept-data-loss` if it stops without asking). Then open each ex
 included (100, per the client) and save. Until then nothing can be charged on
 that plan. Extra guests already charged stay as they were: to work them out
 again, use Revert and then Charge the stay in Manage rooms.
+
+**Rooms and dates on an exclusive booking (85).** Manage rooms says how many
+guests the rate includes, or warns when a plan has no number yet. A room added
+during the stay is recorded from the day it was given out, even if only a
+cottage was held before. No database change.

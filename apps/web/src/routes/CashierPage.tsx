@@ -385,7 +385,7 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
             </legend>
             {isExclusive && (
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
-                <span>Rooms can be assigned later. Extra guests are charged once rooms are assigned.</span>
+                <span>Rooms can be assigned later.</span>
                 {readyUnits.length > 0 && (
                   <button
                     type="button"
