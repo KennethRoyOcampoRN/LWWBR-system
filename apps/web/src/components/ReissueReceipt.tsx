@@ -16,7 +16,7 @@ export interface VoidCost {
   leftBehind: { bookingId: string; rooms: string[]; status: string; charges: number; payments: number }[];
 }
 
-const LEFT_BECAUSE: Record<string, string> = { CHECKED_OUT: 'checked out', CANCELLED: 'cancelled', NO_SHOW: 'a no-show' };
+const LEFT_BECAUSE: Record<string, string> = { CANCELLED: 'cancelled', NO_SHOW: 'a no-show' };
 const roomsOf = (rooms: string[]) => (rooms.length > 0 ? rooms.join(', ') : 'Another booking in this group');
 
 export function describeVoidCost(cost: VoidCost): string[] {

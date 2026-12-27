@@ -300,14 +300,14 @@ describe('Reissuing a receipt (decision 90)', () => {
     expect(body.error.details.notes[0]).toContain('not on a receipt yet');
   });
 
-  it('brings a checked-out room along, and never calls its payment refunded', async () => {
+  it.each(['CHECKED_OUT', 'CANCELLED'] as const)('brings along a room since %s, and never calls its payment refunded', async (status) => {
     db.insert('booking', { ...db.rows('booking')[0], id: 'b2', status: 'CHECKED_IN' });
     db.insert('unit', { id: 'u2', code: 'R2', name: 'R2', type: 'ROOM', status: 'OCCUPIED' });
     db.insert('bookingUnit', { id: 'bu2', bookingId: 'b2', unitId: 'u2', releasedAt: null, occupiedTo: null, pax: null });
     charge('c1', 1000);
     db.insert('folioCharge', { ...db.rows('folioCharge')[0], id: 'c2', bookingId: 'b2', source: 'ROOM', sourceId: 'bu2', description: 'R2', unitPrice: 2000, amount: 2000 });
-    await checkGroupReceipt(call, 'b1', 'b2', 'R2', async () => {
-      db.rows('booking').find((b) => b.id === 'b2')!.status = 'CHECKED_OUT';
+    await checkGroupReceipt(call, 'b1', 'b2', 'R2', status, async () => {
+      db.rows('booking').find((b) => b.id === 'b2')!.status = status;
     });
   });
 

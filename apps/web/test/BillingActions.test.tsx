@@ -354,18 +354,18 @@ describe('panels, the strip and reissuing (decisions 87 to 90)', () => {
   });
 
   it('names what a plain void loses, without blocking it', async () => {
-    voidCost = { discounts: [{ label: 'Senior', amount: 1000 }], leftBehind: [{ bookingId: 'b2', rooms: ['R05'], status: 'CHECKED_OUT', charges: 2000, payments: 500 }] };
+    voidCost = { discounts: [{ label: 'Senior', amount: 1000 }], leftBehind: [{ bookingId: 'b2', rooms: ['R05'], status: 'CANCELLED', charges: 2000, payments: 500 }] };
     const ui = await open();
     await click(ui, 'Void');
     expect(screen.getByText('Type again: Senior, ₱1,000.00. Otherwise the guest is billed that much more.')).toBeInTheDocument();
-    expect(screen.getByText("R05 (checked out): ₱2,000.00 of charges and ₱500.00 of payments won't be on a new receipt from this page.")).toBeInTheDocument();
+    expect(screen.getByText("R05 (cancelled): ₱2,000.00 of charges and ₱500.00 of payments won't be on a new receipt from this page.")).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Open the bill for R05' })).toHaveAttribute('href', '/billing/b2');
     // Up to date, so there is nothing to reissue.
     expect(screen.queryByRole('button', { name: 'Void and reissue' })).not.toBeInTheDocument();
     fill('Reason', 'wrong guest');
     await click(ui, 'Confirm void');
     // Still there after the form has closed, when it has to be typed.
-    expect(await screen.findByText(/^Voided\..*Type again: Senior, ₱1,000\.00.*R05 \(checked out\)/)).toHaveAttribute('role', 'status');
+    expect(await screen.findByText(/^Voided\..*Type again: Senior, ₱1,000\.00.*R05 \(cancelled\)/)).toHaveAttribute('role', 'status');
     expect(sent.map((s) => s.url)).toEqual(['/receipts/rec/void']);
   });
 

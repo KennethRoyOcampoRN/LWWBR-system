@@ -9894,3 +9894,23 @@ npx tsx scripts/backfillStockOpenings.ts
    It lists any item it leaves without a starting quantity, and any item whose
    records don't agree. Until it has run, items show "Starting quantity not
    recorded".
+
+**A checked-out room stays on its group's bill (93).** No database change. Deploy the
+API and web app together. Bills of groups with a room already checked out will change:
+false credit goes away, and anything that room left unpaid appears. To see which,
+before deploying:
+
+```sql
+SELECT b."referenceNo", b."guestName", b.status, (b."arrivalDate" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Manila')::date AS arrival,
+  (SELECT COALESCE(SUM(c.qty * c."unitPrice"), 0) FROM "FolioCharge" c WHERE c."bookingId" = b.id AND c.status = 'POSTED' AND c."deletedAt" IS NULL) AS charges,
+  (SELECT COALESCE(SUM(CASE WHEN p.kind = 'REFUND' THEN -p.amount ELSE p.amount END), 0) FROM "Payment" p WHERE p."bookingId" = b.id AND p.status <> 'REJECTED' AND p."deletedAt" IS NULL) AS paid
+FROM "Booking" b
+WHERE b."deletedAt" IS NULL AND b.status NOT IN ('CANCELLED', 'NO_SHOW')
+  AND EXISTS (SELECT 1 FROM "Booking" o WHERE o."referenceNo" = b."referenceNo" AND o."deletedAt" IS NULL AND o.id <> b.id AND o.status NOT IN ('CANCELLED', 'NO_SHOW'))
+  AND EXISTS (SELECT 1 FROM "Booking" o WHERE o."referenceNo" = b."referenceNo" AND o."deletedAt" IS NULL AND o.status = 'CHECKED_OUT')
+ORDER BY b."referenceNo", b."arrivalDate";
+```
+
+`paid` includes payments still waiting for verification. If one number shows two
+different guests or stays far apart, it was used twice, and those stays would now share
+a bill. Sort that out before deploying.

@@ -86,14 +86,17 @@ export function allowedBookingTransitions(
   return (BOOKING_TRANSITIONS[from] ?? []).filter((t) => permissions[t.permission]).map((t) => t.to);
 }
 
-// Still used by listUpcomingBookingsForUnit (the Unit drawer's Bookings
-// section), the checkout grouping query, and the Cashier-tab plan's
-// gatherBookingIdsForBilling (spec.md §13.4) — a booking in any of
-// these states no longer holds its unit(s) or has an open folio, so it
-// must never surface as something still relevant to a room's current
-// state. NO_SHOW added 2026-11-05 (spec.md §13 decision 16) now that
+// About rooms, not money: a booking in any of these states no longer holds
+// its unit(s), so it must never surface as something still relevant to a
+// room's current state. It says nothing about whether the bill is settled;
+// for that see BOOKING_STATUSES_NOT_BILLED below. NO_SHOW added 2026-11-05 (spec.md §13 decision 16) now that
 // it's reachable — a booking that never arrived is exactly as "not
 // current" as one that already checked out; the unit-release side of
 // that transition (flipping the unit back off OCCUPIED) is the new
 // NO_SHOW endpoint's own job, not this constant's.
 export const BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY: readonly BookingStatusKey[] = ['CANCELLED', 'CHECKED_OUT', 'NO_SHOW'];
+
+// Bookings left off the bill of the others under their number (spec.md §13
+// decision 93). Not CHECKED_OUT: leaving a room doesn't settle what was
+// charged for it. These two were never stayed, so nobody else pays for them.
+export const BOOKING_STATUSES_NOT_BILLED: readonly BookingStatusKey[] = ['CANCELLED', 'NO_SHOW'];

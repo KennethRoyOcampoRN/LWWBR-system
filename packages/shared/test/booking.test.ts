@@ -56,7 +56,7 @@ describe('BOOKING_TRANSITIONS (redesign 2026-08-24, partially reversed 2026-11-0
 
 // Decision 16: NO_SHOW now participates the same way CANCELLED/
 // CHECKED_OUT already did — a booking in any of these states no longer
-// has an open folio or holds its unit.
+// holds its unit.
 describe('BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY', () => {
   it('includes CANCELLED, CHECKED_OUT, and NO_SHOW', async () => {
     const { BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY } = await import('../src/booking.js');
@@ -64,6 +64,12 @@ describe('BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY', () => {
       expect.arrayContaining(['CANCELLED', 'CHECKED_OUT', 'NO_SHOW']),
     );
     expect(BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY).toHaveLength(3);
+  });
+
+  // Decision 93: the two lists answer different questions.
+  it('is not the billing list, which keeps a checked-out room', async () => {
+    const { BOOKING_STATUSES_NOT_BILLED } = await import('../src/booking.js');
+    expect([...BOOKING_STATUSES_NOT_BILLED].sort()).toEqual(['CANCELLED', 'NO_SHOW']);
   });
 });
 

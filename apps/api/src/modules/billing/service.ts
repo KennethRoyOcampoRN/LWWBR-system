@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import {
-  BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY,
+  BOOKING_STATUSES_NOT_BILLED,
   PAYMENT_METHOD_LABELS,
   type ChargeTypeKey,
   type PaymentMethodKey,
@@ -71,23 +71,19 @@ async function requireBooking(bookingId: string) {
   return booking;
 }
 
-// Cashier-tab plan (spec.md §13.4, 2026-11-05): given the entry-point
-// booking a bill was opened from, find every Booking row sharing its
-// referenceNo that's still "current" (not CANCELLED/CHECKED_OUT) —
-// reusing BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY, the exact
-// constant findOccupiedUnitsForReferenceNo in bookings/service.ts
-// already uses for the checkout checklist, rather than inventing a
-// second definition of "still active." referenceNo is not unique (a
-// group can check in across more than one submission under the same
-// external ID, each its own Booking row) — this is what makes the F&B
-// pull-in correct for such a group instead of reproducing the exact
-// keying bug the client caught in the receipt model itself.
+// Every booking on the same bill as this one: one number is one bill, with
+// rooms coming and going under it. referenceNo is not unique, since a group
+// can arrive in more than one booking.
+//
+// A room that has checked out stays on it, charges and payments both
+// (decision 93). Leaving it off dropped its charges but kept a payment for
+// them made on another room, which read as credit to give back.
 async function gatherBookingIdsForBilling(entryBooking: { id: string; referenceNo: string }): Promise<string[]> {
   const siblings = await prisma.booking.findMany({
     where: {
       referenceNo: entryBooking.referenceNo,
       deletedAt: null,
-      status: { notIn: [...BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY] },
+      status: { notIn: [...BOOKING_STATUSES_NOT_BILLED] },
     },
     select: { id: true },
   });
@@ -1691,9 +1687,8 @@ interface ReceiptContents {
   deductions: { type: string; label: string; amount: Prisma.Decimal; sourcePaymentId: string | null }[];
 }
 
-// Whose charges and payments a receipt holds. A group's receipt covers
-// bookings that may since have checked out, which gatherBookingIdsForBilling
-// leaves out.
+// Whose charges and payments a receipt holds. A group's receipt can cover a
+// booking since cancelled, which gatherBookingIdsForBilling leaves out.
 async function readReceiptSources(receipts: ReceiptContents[]) {
   const ids = (list: (string | null)[]) => list.filter((id): id is string => id !== null);
   const [charges, payments] = await Promise.all([
@@ -1755,7 +1750,7 @@ async function findOutOfDateReceipts(bookingId: string): Promise<Map<string, Rec
   const read = (ids: string[]) => prisma.receipt.findMany({ where: { bookingId: { in: ids }, ...standing() }, include: { lines: true, deductions: true }, orderBy: { issuedAt: 'asc' } });
   let bookingIds = await gatherBookingIdsForBilling(await requireBooking(bookingId));
   let receipts = await read(bookingIds);
-  // A room that has checked out still paid its share: left out, its payment
+  // A booking since cancelled still paid its share: left out, its payment
   // would look like money given back.
   for (;;) {
     const all = [...new Set([...bookingIds, ...(await readReceiptSources(receipts)).bookingIds])];
@@ -1803,7 +1798,7 @@ export async function reissueReceipt(id: string, input: ReissueReceiptInput, act
     throw new ApiError(409, 'RECEIPT_UP_TO_DATE', 'This receipt already shows everything the guest has paid, so there is nothing to reissue.');
   }
   const booking = await requireBooking(old.bookingId);
-  // Every booking the original covered, checked out or not.
+  // Every booking the original covered, cancelled since or not.
   const bookingIds = [...new Set([...(await gatherBookingIdsForBilling(booking)), ...(await readReceiptSources([old])).bookingIds])];
   const lines = await gatherReceiptLines(bookingIds, id);
   const carried = new Set(lines.map((l) => l.sourceChargeId));

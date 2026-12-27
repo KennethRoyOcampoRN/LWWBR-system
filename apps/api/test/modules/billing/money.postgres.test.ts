@@ -3,7 +3,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkDiscountReachesBalance } from '../../helpers/discountScenario.js';
 import { checkPaymentVerification } from '../../helpers/paymentVerificationScenario.js';
-import { checkGroupReceipt, checkReissue } from '../../helpers/reissueScenario.js';
+import { checkGroupReceipt, checkGroupStaysOneBill, checkReissue } from '../../helpers/reissueScenario.js';
 import { checkVoidReleasesPayment, type Call } from '../../helpers/voidedReceiptScenario.js';
 
 // Money paths against a real Postgres, because twice now one was broken
@@ -73,14 +73,47 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
     expect(await prisma.receipt.count({ where: { bookingId } })).toBe(2);
   });
 
-  it('a group receipt outlives one room checking out', async () => {
-    const first = await bookingCharged(1000);
-    const second = await bookingCharged(2000);
+  // Two bookings under one number, each holding a room: ₱1,000 and ₱2,000.
+  async function group() {
+    const [first, second] = [await bookingCharged(1000), await bookingCharged(2000)];
     const { referenceNo } = await prisma.booking.findUniqueOrThrow({ where: { id: first } });
-    await prisma.booking.update({ where: { id: second }, data: { referenceNo } });
-    const unit = await prisma.unit.create({ data: { code: randomUUID().slice(0, 6), name: 'Room', type: 'ROOM', status: 'OCCUPIED', capacity: 2, unitType: { create: { name: randomUUID().slice(0, 8), defaultCapacity: 2 } } } });
-    await prisma.bookingUnit.create({ data: { bookingId: second, unitId: unit.id } });
-    await checkGroupReceipt(as(cashierId), first, second, unit.code, () => prisma.booking.update({ where: { id: second }, data: { status: 'CHECKED_OUT' } }));
+    await prisma.booking.updateMany({ where: { id: { in: [first, second] } }, data: { referenceNo, status: 'CHECKED_IN' } });
+    const unitType = await prisma.unitType.create({ data: { name: randomUUID().slice(0, 8), defaultCapacity: 2 } });
+    const hold = async (bookingId: string) => {
+      const unit = await prisma.unit.create({ data: { code: randomUUID().slice(0, 6), name: 'Room', type: 'ROOM', status: 'OCCUPIED', capacity: 2, unitTypeId: unitType.id } });
+      await prisma.bookingUnit.create({ data: { bookingId, unitId: unit.id } });
+      return unit;
+    };
+    const [firstRoom, secondRoom] = [await hold(first), await hold(second)];
+    const checkOut = async (...unitIds: string[]) => (await as(managerId)('post', '/bookings/checkout', { unitIds })).body;
+    return { first, second, firstRoom, secondRoom, checkOut };
+  }
+
+  it.each(['CHECKED_OUT', 'CANCELLED'] as const)('a group receipt outlives one booking becoming %s', async (status) => {
+    const { first, second, secondRoom } = await group();
+    await checkGroupReceipt(as(cashierId), first, second, secondRoom.code, status, () => prisma.booking.update({ where: { id: second }, data: { status } }));
+  });
+
+  it('a paid-up group stays paid up when one room checks out', async () => {
+    const { first, second, secondRoom, checkOut } = await group();
+    await checkGroupStaysOneBill(as(cashierId), first, second, async () => {
+      expect((await checkOut(secondRoom.id)).finalizedBookingIds).toEqual([second]);
+    });
+  });
+
+  it('the last room out is warned about what an earlier one left owing', async () => {
+    const { firstRoom, second, secondRoom, checkOut } = await group();
+    await as(managerId)('post', '/bookings/checkout', { unitIds: [secondRoom.id], confirmOutstandingBalance: true });
+    await as(cashierId)('post', `/bookings/${second}/payments`, { amount: 1000, method: 'CASH', kind: 'BALANCE' });
+    expect((await checkOut(firstRoom.id)).error).toMatchObject({ code: 'OUTSTANDING_BALANCE', message: expect.stringContaining('₱2000.00') });
+  });
+
+  it('a cancelled room and a no-show stay off the bill', async () => {
+    for (const status of ['CANCELLED', 'NO_SHOW'] as const) {
+      const { first, second } = await group();
+      await prisma.booking.update({ where: { id: second }, data: { status } });
+      expect((await as(cashierId)('post', `/bookings/${first}/receipts/preview`, {})).body).toMatchObject({ chargesTotal: 1000, amountDue: 1000 });
+    }
   });
 
   it('a non-cash payment pays like cash once a manager verifies it', async () => {
