@@ -461,7 +461,22 @@ describe('ReportsPage', () => {
 
     await user.selectOptions(screen.getByLabelText('Report'), 'receipts-summary');
     await user.click(screen.getByRole('button', { name: 'Run report' }));
-    expect(await screen.findByText(/By the date each receipt was issued/)).toBeInTheDocument();
+    expect(await screen.findByText(/by the date each receipt was issued/)).toBeInTheDocument();
+  });
+
+  it('shows money as pesos and counts as plain numbers, and says the revenue summary goes by money received', async () => {
+    const user = userEvent.setup();
+    const columns = [{ key: 'period', label: 'Date' }, { key: 'gross', label: 'Gross', isMoney: true }, { key: 'net', label: 'Net', isMoney: true }, { key: 'receiptCount', label: 'Receipts issued (not voided)' }];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      if (String(input).endsWith('/auth/me')) return jsonResponse(200, { user: managerUser });
+      if (!String(input).includes('/reports/revenue-summary')) return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'nf' } });
+      return jsonResponse(200, { report: { key: 'revenue-summary', from: 'a', to: 'b', csvColumns: columns, summary: {}, rows: [{ period: '2026-12-27', gross: 228700, net: -700.5, receiptCount: 2 }] } });
+    }));
+    render(<App />);
+    await user.selectOptions(await screen.findByLabelText('Report'), 'Revenue summary');
+    await user.click(screen.getByRole('button', { name: 'Run report' }));
+    expect(await screen.findByRole('row', { name: '2026-12-27 ₱228,700.00 -₱700.50 2' })).toBeInTheDocument();
+    expect(screen.getByText(/count money by the day the cashier recorded it/)).toBeInTheDocument();
   });
 
   it('shows deletions with money first, and marks money that has not come back', async () => {

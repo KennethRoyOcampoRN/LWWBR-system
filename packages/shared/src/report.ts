@@ -7,8 +7,8 @@
 // hardcoding their own.
 // Build plan stage 5 (spec.md §13 decision 13, 2026-11-04): three
 // receipts reports, not one overloaded report — client-confirmed as
-// three genuinely different shapes/uses (accounting/BIR record, owner
-// revenue summary, receipts by who issued them), each with a
+// three genuinely different shapes/uses (accounting/BIR record, billed
+// and owed, receipts by who issued them), each with a
 // materially different row dimension (one row per receipt, one row per
 // time bucket, one row per issuing user) that a single report could not
 // represent without picking one dimension and losing the others.
@@ -20,6 +20,7 @@ export const REPORT_KEYS = [
   'fnb-orders',
   'amenity-utilisation',
   'audit-extract',
+  'revenue-summary',
   'receipts-detail',
   'receipts-summary',
   'receipts-by-cashier',
@@ -37,8 +38,10 @@ export const REPORT_LABELS: Record<ReportKey, string> = {
   'fnb-orders': 'F&B orders',
   'amenity-utilisation': 'Amenity utilisation & loss/damage',
   'audit-extract': 'User activity / audit extract',
+  // Money by the day it was received. The one the owner reads daily.
+  'revenue-summary': 'Revenue summary',
   'receipts-detail': 'Receipts — detail (accounting record)',
-  'receipts-summary': 'Receipts — revenue summary',
+  'receipts-summary': 'Receipts — billed and owed',
   'receipts-by-cashier': 'Receipts — by who issued them',
   'receipts-voids': 'Receipts — voids by reason',
   deletions: 'Deleted bookings and payments',

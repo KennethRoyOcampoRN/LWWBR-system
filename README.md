@@ -9985,3 +9985,9 @@ Deductions, Net" are now Charges, Corrections, Discounts, Payments on receipts a
 issued, for past dates too. "By cashier" is now "by who issued them". The CSV headers changed
 as well, so any spreadsheet that reads the old ones needs updating. The printed receipt is
 unchanged.
+
+**The revenue summary counts money received (101).** No database change. "Revenue summary"
+is a new report: payments and refunds by the day the cashier recorded them, whether or not
+there is a receipt. The one described in (100) is kept as "Receipts — billed and owed". The
+two won't match, and each page says why. Money shows as pesos on screen; the CSVs keep plain
+numbers.

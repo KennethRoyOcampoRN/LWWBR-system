@@ -75,7 +75,9 @@ function manilaDateTimeLabel(date: Date): string {
 interface ReportResult {
   summary: unknown;
   rows: Record<string, unknown>[];
-  csvColumns: { key: string; label: string }[];
+  // isMoney shows as pesos on the page. The CSV stays a plain number, so a
+  // spreadsheet can add it up.
+  csvColumns: { key: string; label: string; isMoney?: boolean }[];
 }
 
 // Spec §8.4 item 1: "Occupancy & unit status history (by day, by unit)."
@@ -1136,14 +1138,14 @@ async function buildReceiptsDetailReport(query: ReportQuery, actor: ReportActor)
       { key: 'issuedAt', label: 'Issued (Asia/Manila)' },
       { key: 'guestName', label: 'Guest' },
       { key: 'bookingReferenceNo', label: 'Booking reference' },
-      { key: 'grandTotal', label: 'Grand total' },
+      { key: 'grandTotal', label: 'Grand total', isMoney: true },
       // Deposits, balances and full payments alike.
-      { key: 'downpayment', label: 'Payments on receipt' },
-      { key: 'discountPromo', label: RECEIPT_DEDUCTION_TYPE_LABELS.DISCOUNT_PROMO },
-      { key: 'discountSenior', label: RECEIPT_DEDUCTION_TYPE_LABELS.DISCOUNT_SENIOR },
-      { key: 'discountPwd', label: RECEIPT_DEDUCTION_TYPE_LABELS.DISCOUNT_PWD },
-      { key: 'refundCorrection', label: RECEIPT_DEDUCTION_TYPE_LABELS.REFUND_CORRECTION },
-      { key: 'totalAmountDue', label: 'Total amount due' },
+      { key: 'downpayment', label: 'Payments on receipt', isMoney: true },
+      { key: 'discountPromo', label: RECEIPT_DEDUCTION_TYPE_LABELS.DISCOUNT_PROMO, isMoney: true },
+      { key: 'discountSenior', label: RECEIPT_DEDUCTION_TYPE_LABELS.DISCOUNT_SENIOR, isMoney: true },
+      { key: 'discountPwd', label: RECEIPT_DEDUCTION_TYPE_LABELS.DISCOUNT_PWD, isMoney: true },
+      { key: 'refundCorrection', label: RECEIPT_DEDUCTION_TYPE_LABELS.REFUND_CORRECTION, isMoney: true },
+      { key: 'totalAmountDue', label: 'Total amount due', isMoney: true },
       { key: 'overriddenLineCount', label: 'Overridden lines' },
       { key: 'overrideDetail', label: 'Override detail (was / now / reason / by)' },
       { key: 'issuedByName', label: 'Issued by' },
@@ -1166,13 +1168,13 @@ interface ReceiptMoney {
   owedWhenIssued: number;
 }
 const NO_MONEY: ReceiptMoney = { charges: 0, corrections: 0, discounts: 0, paymentsOnReceipts: 0, owedWhenIssued: 0 };
-const RECEIPT_MONEY_COLUMNS: { key: keyof ReceiptMoney; label: string }[] = [
-  { key: 'charges', label: 'Charges' },
-  { key: 'corrections', label: 'Corrections' },
-  { key: 'discounts', label: 'Discounts' },
-  { key: 'paymentsOnReceipts', label: 'Payments on receipts' },
+const RECEIPT_MONEY_COLUMNS: { key: keyof ReceiptMoney; label: string; isMoney: true }[] = [
+  { key: 'charges', label: 'Charges', isMoney: true },
+  { key: 'corrections', label: 'Corrections', isMoney: true },
+  { key: 'discounts', label: 'Discounts', isMoney: true },
+  { key: 'paymentsOnReceipts', label: 'Payments on receipts', isMoney: true },
   // As of each receipt's issue, not today.
-  { key: 'owedWhenIssued', label: 'Owed when issued' },
+  { key: 'owedWhenIssued', label: 'Owed when issued', isMoney: true },
 ];
 // Every type is named, so a new one can't land in a column by accident.
 const DEDUCTION_COLUMN: Record<ReceiptDeductionTypeKey, 'corrections' | 'discounts' | 'paymentsOnReceipts'> = {
@@ -1195,47 +1197,112 @@ function addReceiptMoney(row: ReceiptMoney, receipt: { grandTotal: unknown; tota
 const totalReceiptMoney = (rows: ReceiptMoney[]) =>
   Object.fromEntries(RECEIPT_MONEY_COLUMNS.map(({ key }) => [key, sumMoney(rows.map((row) => row[key]))])) as unknown as ReceiptMoney;
 
+// A voided receipt is only ever in the second count, so the two never overlap.
+const RECEIPTS_ISSUED = (key: string) => ({ key, label: 'Receipts issued (not voided)' });
+
 interface ReceiptsSummaryRow extends ReceiptMoney {
   period: string;
   receiptCount: number;
   voidedCount: number;
 }
 
-// Client-confirmed use #2, the owner revenue view — no individual
-// receipts, only subtotals. Follows buildOccupancyReport's own
-// established `summary.byDay` convention for a date-ranged report with
-// a period axis, rather than inventing a new shape: `summary.byPeriod`
-// (named for the period, not always a day) mirrors `rows` exactly,
-// typed for the on-screen view, while `rows`/`csvColumns` carry the
-// same data for export. Granularity adapts to the range per the
-// client's own instruction: day buckets for a month (31 days) or less,
-// month buckets beyond that — a year-long range as 365 individual day
-// rows would be unreadable on screen and isn't what an owner revenue
-// summary is for.
-async function buildReceiptsSummaryReport(query: ReportQuery, actor: ReportActor): Promise<ReportResult> {
-  if (actor.permissions['report:view'] === 'DEPARTMENT') {
-    throw new ApiError(403, 'FORBIDDEN', 'Receipts summary is a property-wide report; your report access is department-scoped.');
-  }
-
+// The days or months a report's rows cover, all present even when empty.
+// Days for a month (31 days) or less, months beyond that: a year as 365 rows
+// is unreadable (the client's own instruction).
+function reportPeriods(query: ReportQuery) {
   const from = resolveDate(query.from);
   const to = resolveDate(query.to);
   if (from > to) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'from must not be after to');
   }
-  const toEndExclusive = addDays(to, 1);
-  const spanDays = differenceInCalendarDays(to, from) + 1;
-  const granularity: 'day' | 'month' = spanDays <= 31 ? 'day' : 'month';
+  const granularity: 'day' | 'month' = differenceInCalendarDays(to, from) + 1 <= 31 ? 'day' : 'month';
+  const labelOf = granularity === 'day' ? manilaDayLabel : manilaMonthLabel;
+  const periods = (granularity === 'day' ? eachDayOfInterval : eachMonthOfInterval)({ start: from, end: to }).map(labelOf);
+  return { within: { gte: from, lt: addDays(to, 1) }, granularity, periods, labelOf, column: { key: 'period', label: granularity === 'day' ? 'Date' : 'Month' } };
+}
 
+interface RevenueRow {
+  period: string;
+  gross: number;
+  refunds: number;
+  net: number;
+  discounts: number;
+  receiptCount: number;
+  voidedCount: number;
+}
+
+// The report the owner reads daily (decision 101): money by the day the
+// cashier recorded it, whether or not a receipt exists. Discounts are shown,
+// never subtracted: a discount already made the payment smaller, so taking it
+// off again would report less than is in the drawer.
+async function buildRevenueSummaryReport(query: ReportQuery, actor: ReportActor): Promise<ReportResult> {
+  if (actor.permissions['report:view'] === 'DEPARTMENT') {
+    throw new ApiError(403, 'FORBIDDEN', 'Revenue summary is a property-wide report; your report access is department-scoped.');
+  }
+  const { within, granularity, periods, labelOf, column } = reportPeriods(query);
+  const [payments, receipts] = await Promise.all([
+    // A deleted booking keeps its payment rows, but they were taken off the
+    // books with it, and what still applied was recorded again (decision 96).
+    prisma.payment.findMany({
+      where: { submittedAt: within, deletedAt: null, OR: [{ bookingId: null }, { booking: { deletedAt: null } }] },
+      select: { amount: true, kind: true, submittedAt: true },
+    }),
+    prisma.receipt.findMany({ where: { issuedAt: within }, select: { issuedAt: true, status: true, deductions: { select: { type: true, amount: true } } } }),
+  ]);
+
+  const byPeriod = new Map<string, RevenueRow>(periods.map((period) => [period, { period, gross: 0, refunds: 0, net: 0, discounts: 0, receiptCount: 0, voidedCount: 0 }]));
+  for (const payment of payments) {
+    const row = byPeriod.get(labelOf(payment.submittedAt))!;
+    const column = payment.kind === 'REFUND' ? 'refunds' : 'gross';
+    row[column] = roundMoney(row[column] + Number(payment.amount));
+  }
+  for (const receipt of receipts) {
+    const row = byPeriod.get(labelOf(receipt.issuedAt))!;
+    if (receipt.status === 'VOIDED') {
+      row.voidedCount += 1;
+      continue;
+    }
+    row.receiptCount += 1;
+    // Corrections are with discounts: they lower a bill and move no money.
+    // Refunds counts money actually paid out, so they can't go there.
+    const lowered = receipt.deductions.filter((d) => DEDUCTION_COLUMN[d.type] !== 'paymentsOnReceipts');
+    row.discounts = sumMoney([row.discounts, ...lowered.map((d) => Number(d.amount))]);
+  }
+
+  const rows = [...byPeriod.values()].map((row) => ({ ...row, net: roundMoney(row.gross - row.refunds) }));
+  const sum = (key: Exclude<keyof RevenueRow, 'period'>) => sumMoney(rows.map((row) => row[key]));
+  return {
+    summary: {
+      granularity,
+      byPeriod: rows,
+      grandTotal: { gross: sum('gross'), refunds: sum('refunds'), net: sum('net'), discounts: sum('discounts'), receiptCount: sum('receiptCount'), voidedCount: sum('voidedCount') },
+    },
+    rows,
+    csvColumns: [
+      column,
+      { key: 'gross', label: 'Gross', isMoney: true },
+      { key: 'refunds', label: 'Refunds', isMoney: true },
+      { key: 'net', label: 'Net', isMoney: true },
+      { key: 'discounts', label: 'Discounts', isMoney: true },
+      RECEIPTS_ISSUED('receiptCount'),
+      { key: 'voidedCount', label: 'Receipts voided' },
+    ],
+  };
+}
+
+// What was billed and what was left owing, by the day each receipt was issued
+// (decision 100). Not the revenue summary: that one counts money received.
+async function buildReceiptsSummaryReport(query: ReportQuery, actor: ReportActor): Promise<ReportResult> {
+  if (actor.permissions['report:view'] === 'DEPARTMENT') {
+    throw new ApiError(403, 'FORBIDDEN', 'Billed and owed is a property-wide report; your report access is department-scoped.');
+  }
+
+  const { within, granularity, periods, labelOf, column } = reportPeriods(query);
   const receipts = await prisma.receipt.findMany({
-    where: { issuedAt: { gte: from, lt: toEndExclusive } },
+    where: { issuedAt: within },
     include: { deductions: true },
     orderBy: [{ issuedAt: 'asc' }],
   });
-
-  const periods =
-    granularity === 'day'
-      ? eachDayOfInterval({ start: from, end: to }).map(manilaDayLabel)
-      : eachMonthOfInterval({ start: from, end: to }).map(manilaMonthLabel);
 
   const byPeriod = new Map<string, ReceiptsSummaryRow>();
   for (const period of periods) {
@@ -1243,10 +1310,10 @@ async function buildReceiptsSummaryReport(query: ReportQuery, actor: ReportActor
   }
 
   for (const receipt of receipts) {
-    const period = granularity === 'day' ? manilaDayLabel(receipt.issuedAt) : manilaMonthLabel(receipt.issuedAt);
+    const period = labelOf(receipt.issuedAt);
     const bucket = byPeriod.get(period);
     // Shouldn't happen — issuedAt is already constrained to
-    // [from, toEndExclusive) by the query itself, which is exactly the
+    // the period by the query itself, which is exactly the
     // range `periods` was built from — but skip rather than crash if a
     // future edit ever decouples the two.
     if (!bucket) continue;
@@ -1270,9 +1337,9 @@ async function buildReceiptsSummaryReport(query: ReportQuery, actor: ReportActor
     summary: { granularity, byPeriod: rows, grandTotal },
     rows: rows as unknown as Record<string, unknown>[],
     csvColumns: [
-      { key: 'period', label: granularity === 'day' ? 'Date' : 'Month' },
+      column,
       ...RECEIPT_MONEY_COLUMNS,
-      { key: 'receiptCount', label: 'Receipts issued' },
+      RECEIPTS_ISSUED('receiptCount'),
       { key: 'voidedCount', label: 'Receipts voided' },
     ],
   };
@@ -1340,7 +1407,7 @@ async function buildReceiptsByCashierReport(query: ReportQuery, actor: ReportAct
     rows: rows as unknown as Record<string, unknown>[],
     csvColumns: [
       { key: 'cashierName', label: 'Issued by' },
-      { key: 'issuedCount', label: 'Receipts issued' },
+      RECEIPTS_ISSUED('issuedCount'),
       ...RECEIPT_MONEY_COLUMNS,
       { key: 'voidedCount', label: 'Receipts voided' },
     ],
@@ -1538,6 +1605,7 @@ export async function getReport(key: string, query: ReportQuery, actor: ReportAc
   if (key === 'fnb-orders') return buildFnbOrderReport(query, actor);
   if (key === 'amenity-utilisation') return buildAmenityUtilisationReport(query, actor);
   if (key === 'audit-extract') return buildAuditExtractReport(query, actor);
+  if (key === 'revenue-summary') return buildRevenueSummaryReport(query, actor);
   if (key === 'receipts-detail') return buildReceiptsDetailReport(query, actor);
   if (key === 'receipts-summary') return buildReceiptsSummaryReport(query, actor);
   if (key === 'receipts-by-cashier') return buildReceiptsByCashierReport(query, actor);

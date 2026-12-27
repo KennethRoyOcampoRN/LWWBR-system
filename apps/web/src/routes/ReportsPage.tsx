@@ -197,8 +197,10 @@ interface VoidTotal {
 const BY_ISSUE = 'By the date each receipt was issued. A receipt voided later still counts under its issue date.';
 const ON_RECEIPTS = 'Payments are those shown on the receipts, not money collected that day.';
 const REPORT_BASIS: Partial<Record<ReportKey, string>> = {
+  'revenue-summary':
+    "Gross and Refunds count money by the day the cashier recorded it, with or without a receipt. Net is Gross less Refunds. Discounts, including corrections, are from receipts issued that day. They already made the payment smaller, so they aren't taken off again. This won't match the Receipts reports, which count receipts by the day they were issued. A payment deleted later is no longer counted.",
   'receipts-detail': BY_ISSUE,
-  'receipts-summary': `${BY_ISSUE} ${ON_RECEIPTS}`,
+  'receipts-summary': `What was billed, by the date each receipt was issued. A receipt voided later still counts under its issue date. ${ON_RECEIPTS} So this won't match the Revenue summary, which counts money by the day it was received.`,
   'receipts-by-cashier': `${BY_ISSUE} Voids and payments are counted under whoever issued the receipt, even if someone else took the payment. ${ON_RECEIPTS}`,
   'receipts-voids': 'By the date each receipt was voided, and who voided it. The other receipt reports go by the date of issue, so their void counts can differ.',
   deletions: 'By the date each was deleted or marked no-show, and who did it. The amounts are what was recorded at that moment. What happened on the number since is looked up now.',
@@ -236,7 +238,7 @@ interface GenericReportResponse {
   to: string;
   summary: unknown;
   rows: Record<string, unknown>[];
-  csvColumns: { key: string; label: string }[];
+  csvColumns: { key: string; label: string; isMoney?: boolean }[];
 }
 
 type ReportResponse =
@@ -253,7 +255,7 @@ type ReportResponse =
       rows: AmenityUtilisationRow[];
     }
   | { key: 'audit-extract'; from: string; to: string; summary: AuditExtractSummary; rows: AuditExtractRow[] }
-  | { key: 'receipts-voids'; from: string; to: string; summary: ReceiptVoidsSummary; rows: Record<string, unknown>[]; csvColumns: { key: string; label: string }[] }
+  | { key: 'receipts-voids'; from: string; to: string; summary: ReceiptVoidsSummary; rows: Record<string, unknown>[]; csvColumns: { key: string; label: string; isMoney?: boolean }[] }
   | { key: 'deletions'; from: string; to: string; summary: DeletionsSummary; rows: DeletionRow[] }
   | GenericReportResponse;
 
@@ -283,11 +285,8 @@ function formatMinutes(minutes: number | null): string {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-// Order/menu-item list value, not a payment figure — same "₱" formatting
-// FnbPage.tsx already uses for menu prices; no payment-collected concept
-// exists on FnbOrder to format instead.
 function formatPeso(amount: number): string {
-  return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${amount < 0 ? '-' : ''}₱${Math.abs(amount).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 // Spec §8.4 report builder — M6's first slice (2026-08-25): the two
@@ -481,7 +480,8 @@ function GenericReportView({ report }: { report: Pick<GenericReportResponse, 'ke
     header: col.label,
     render: (row) => {
       const value = row[col.key];
-      return value === null || value === undefined ? '—' : String(value);
+      if (value === null || value === undefined) return '—';
+      return col.isMoney ? <span className="whitespace-nowrap tabular-nums">{formatPeso(Number(value))}</span> : String(value);
     },
   }));
   const rowsWithKey = report.rows.map((row, index) => ({ ...row, __rowKey: `${index}` }));

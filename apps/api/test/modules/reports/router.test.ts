@@ -10,6 +10,7 @@ const mockPrisma = {
   amenityRequest: { findMany: vi.fn() },
   auditLog: { findMany: vi.fn() },
   receipt: { findMany: vi.fn() },
+  payment: { findMany: vi.fn() },
   folioChargeOverride: { findMany: vi.fn() },
 };
 
@@ -882,7 +883,7 @@ describe('GET /api/v1/reports/:key/export', () => {
 describe('GET /api/v1/reports/receipts-detail, receipts-summary, receipts-by-cashier', () => {
   it('refuses all three receipts reports for a DEPARTMENT-scoped report:view holder', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('POC_HOUSEKEEPING', { department: 'HOUSEKEEPING' }));
-    for (const key of ['receipts-detail', 'receipts-summary', 'receipts-by-cashier']) {
+    for (const key of ['revenue-summary', 'receipts-detail', 'receipts-summary', 'receipts-by-cashier']) {
       const res = await request(createApp())
         .get(`/api/v1/reports/${key}?from=2026-08-24&to=2026-08-25`)
         .set('Cookie', authCookie());
@@ -1058,6 +1059,56 @@ describe('GET /api/v1/reports/receipts-detail, receipts-summary, receipts-by-cas
     });
   });
 
+  // Decision 101, in the client's words: "GROSS should be all payments".
+  describe('revenue-summary', () => {
+    const pay = (at: string, amount: string, kind = 'BALANCE') => ({ submittedAt: new Date(at), amount, kind });
+    const receipt = (at: string, status: string, deductions: { type: string; amount: string }[] = []) => ({ issuedAt: new Date(at), status, deductions });
+    const run = async (from = '2026-08-24', to = '2026-08-25') =>
+      (await request(createApp()).get(`/api/v1/reports/revenue-summary?from=${from}&to=${to}`).set('Cookie', authCookie())).body.report;
+    beforeEach(() => {
+      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('OWNER'));
+      mockPrisma.receipt.findMany.mockResolvedValue([]);
+      mockPrisma.payment.findMany.mockResolvedValue([]);
+    });
+
+    it('shows a discount without subtracting it: ₱10,000 room, ₱2,000 off, ₱8,000 paid', async () => {
+      mockPrisma.payment.findMany.mockResolvedValue([pay('2026-08-24T09:00:00+08:00', '8000.00')]);
+      mockPrisma.receipt.findMany.mockResolvedValue([receipt('2026-08-24T09:05:00+08:00', 'ISSUED', [{ type: 'DISCOUNT_PROMO', amount: '2000.00' }, { type: 'DOWNPAYMENT', amount: '8000.00' }])]);
+      expect((await run()).rows[0]).toEqual({ period: '2026-08-24', gross: 8000, refunds: 0, net: 8000, discounts: 2000, receiptCount: 1, voidedCount: 0 });
+    });
+
+    it('counts a payment on the Manila day it was recorded, with or without a receipt', async () => {
+      // 7am on the 24th in Manila is still the 23rd in UTC.
+      mockPrisma.payment.findMany.mockResolvedValue([pay('2026-08-23T23:00:00Z', '90000.00', 'DOWNPAYMENT'), pay('2026-08-24T15:59:00Z', '95000.00', 'FULL'), pay('2026-08-24T16:00:00Z', '1.00')]);
+      const { rows, summary } = await run();
+      expect(rows).toMatchObject([{ gross: 185000, net: 185000, receiptCount: 0 }, { gross: 1, net: 1 }]);
+      expect(summary.grandTotal).toMatchObject({ gross: 185001, net: 185001 });
+    });
+
+    it('takes refunds off, below zero if need be, and leaves corrections with discounts', async () => {
+      mockPrisma.payment.findMany.mockResolvedValue([pay('2026-08-24T09:00:00+08:00', '500.00'), pay('2026-08-24T10:00:00+08:00', '1200.50', 'REFUND')]);
+      mockPrisma.receipt.findMany.mockResolvedValue([
+        receipt('2026-08-24T09:05:00+08:00', 'ISSUED', [{ type: 'REFUND_CORRECTION', amount: '300.00' }, { type: 'DISCOUNT_SENIOR', amount: '20.00' }, { type: 'DISCOUNT_PWD', amount: '1.10' }]),
+        receipt('2026-08-24T09:06:00+08:00', 'VOIDED', [{ type: 'DISCOUNT_PROMO', amount: '999.00' }]),
+      ]);
+      expect((await run()).rows[0]).toMatchObject({ gross: 500, refunds: 1200.5, net: -700.5, discounts: 321.1, receiptCount: 1, voidedCount: 1 });
+    });
+
+    it('leaves out deleted payments and those of deleted bookings, and goes by month beyond 31 days', async () => {
+      const { rows, summary } = await run('2026-08-01', '2026-09-01');
+      expect(summary.granularity).toBe('month');
+      expect(rows.map((r: { period: string }) => r.period)).toEqual(['2026-08', '2026-09']);
+      expect(mockPrisma.payment.findMany.mock.calls.at(-1)![0].where).toMatchObject({ deletedAt: null, OR: [{ bookingId: null }, { booking: { deletedAt: null } }] });
+    });
+
+    it('exports plain numbers', async () => {
+      mockPrisma.payment.findMany.mockResolvedValue([pay('2026-08-24T09:00:00+08:00', '228700.00')]);
+      const res = await request(createApp()).get('/api/v1/reports/revenue-summary/export?from=2026-08-24&to=2026-08-24&format=csv').set('Cookie', authCookie());
+      expect(res.text).toContain('Date,Gross,Refunds,Net,Discounts,Receipts issued (not voided),Receipts voided');
+      expect(res.text).toContain('2026-08-24,228700,0,228700,0,0,0');
+    });
+  });
+
   describe('receipts-summary', () => {
     // A receipt issued at 7am Manila (2026-08-23T23:00:00Z) must land in
     // the 2026-08-24 Manila bucket, not 2026-08-23 — the exact failure
@@ -1169,7 +1220,7 @@ describe('GET /api/v1/reports/receipts-detail, receipts-summary, receipts-by-cas
 
       expect(res.status).toBe(200);
       expect(res.headers['content-type']).toContain('text/csv');
-      expect(res.text).toContain('Date,Charges,Corrections,Discounts,Payments on receipts,Owed when issued,Receipts issued,Receipts voided');
+      expect(res.text).toContain('Date,Charges,Corrections,Discounts,Payments on receipts,Owed when issued,Receipts issued (not voided),Receipts voided');
     });
   });
 
@@ -1237,7 +1288,7 @@ describe('GET /api/v1/reports/receipts-detail, receipts-summary, receipts-by-cas
 
       expect(res.status).toBe(200);
       expect(res.headers['content-type']).toContain('text/csv');
-      expect(res.text).toContain('Issued by,Receipts issued,Charges,Corrections,Discounts,Payments on receipts,Owed when issued,Receipts voided');
+      expect(res.text).toContain('Issued by,Receipts issued (not voided),Charges,Corrections,Discounts,Payments on receipts,Owed when issued,Receipts voided');
     });
   });
 
