@@ -40,7 +40,7 @@ async function open(isCharged = true, isExclusive = false) {
       const asked = questions.shift();
       if (asked) return reply(409, { error: asked });
     }
-    if ((init?.method ?? 'GET') !== 'GET') return refused ? reply(409, { error: { code: 'NO', message: 'Refused because.' } }) : reply(200, { roomChargeNotices: [] });
+    if ((init?.method ?? 'GET') !== 'GET') return refused ? reply(409, { error: { code: 'NO', message: 'Refused because.' } }) : reply(200, { roomChargeNotices: [], ...(url.endsWith('/rate-plan') && { ratePlanName: 'Whole resort', changes: [], notices: [], oldTotal: 0, newTotal: 0 }) });
     if (url === '/auth/me') return reply(200, { user });
     if (url === '/units') return reply(200, { units: [{ id: 'r2', code: 'R02', name: 'Two', type: 'ROOM', status: 'READY' }] });
     if (url === '/bookings/b1') return reply(200, { booking: { id: 'b1', referenceNo: 'X', guestName: 'Ana', status: 'CONFIRMED', ratePlanId: 'p1', units: isExclusive ? [room('r1', 'R01')] : [room('r1', 'R01'), room('r3', 'R03')] } });
