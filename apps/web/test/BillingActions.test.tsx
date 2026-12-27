@@ -20,7 +20,7 @@ const preview = {
 const night = { date: '2026-12-25', ratePlanId: 'p1', ratePlanName: 'Standard', isPicked: true, unitPrice: 1500, planUnitPrice: 1500, isManual: false, extraGuests: 0, extraPersonRate: null, status: 'charged', tiedWith: [] };
 const charged = { bookingUnitId: 'bu_r1', isDayTour: false, isReceipted: false, nights: [night], unpriced: [], chargedNights: 1, totalNights: 1, chargedAmount: 1500 };
 
-const step = { bandFrom: 1, bandTo: 10, bandPrice: 5000 };
+const step = { bands: [{ fromGuests: 1, toGuests: 10, price: 5000, isManual: false }, { fromGuests: 11, toGuests: 20, price: 9000, isManual: false }, { fromGuests: 21, toGuests: null, price: null, isManual: true }], isBandManual: false };
 const exclusiveView = {
   guests: 22, plans: [{ name: 'Whole resort', includedGuests: 60 }], checkInDate: '2026-12-25', checkOutDate: '2026-12-27', nights: [{ ...night, ratePlanName: 'Whole resort', unitPrice: 80000, planUnitPrice: 80000, extraGuests: 4, ...step }],
   unpriced: [], chargedNights: 1, totalNights: 2, chargedAmount: 85000, isReceipted: false, warnings: ['4 extra guests not charged for Sat, Dec 26.'],
@@ -206,6 +206,9 @@ describe('a booking with the whole resort', () => {
     expect(await screen.findByText(change.message)).toHaveAttribute('role', 'alert');
     expect(screen.getByText('Extra guests, 1–10, 1 night: ₱5,000.00')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Confirm guests' })).toBeEnabled();
+    // Only offered for guests above the last step: any other step has its own line.
+    expect(screen.queryByLabelText(/^Type a price/)).toBeNull();
+    expect(screen.getByText(/Extra guests, 1–10: ₱5,000\.00 · Extra guests, 11–20: ₱9,000\.00$/)).toBeInTheDocument();
     fireEvent.change(screen.getAllByLabelText('Guests in total, children included').at(-1)!, { target: { value: '30' } });
     await click(ui, 'Work it out');
     await screen.findByText('Now 30.');
@@ -218,6 +221,15 @@ describe('a booking with the whole resort', () => {
     ]);
   });
 
+  it('offers the automatic rate on a night whose step was deleted, though its price is the plan\'s own', async () => {
+    const ui = await open(true, true);
+    exclusiveView.nights[0]!.isPicked = false;
+    await click(ui, 'Manage rooms');
+    await click(ui, 'Change rate for Fri, Dec 25');
+    expect(screen.getByRole('button', { name: 'Use automatic rate' })).toBeEnabled();
+    exclusiveView.nights[0]!.isPicked = true;
+  });
+
   it('needs a price and a reason above the highest step', async () => {
     const ui = await open(true, true);
     questions = [{ ...change, details: { ...change.details, guests: 90, needsPrice: true } }];
@@ -225,7 +237,7 @@ describe('a booking with the whole resort', () => {
     fill('Guests in total, children included', '90');
     await click(ui, 'Save guests');
     await click(ui, 'Work it out');
-    expect(await screen.findByText('Enter a price per night for the extra guests.')).toBeInTheDocument();
+    expect(await screen.findByText('Enter a price per night for the guests above the last step.')).toBeInTheDocument();
     fill('Price per night (₱)', '20000');
     await click(ui, 'Work it out');
     expect(await screen.findByText('Enter a reason for the typed price.')).toBeInTheDocument();

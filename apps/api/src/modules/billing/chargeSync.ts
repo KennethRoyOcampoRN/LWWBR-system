@@ -8,7 +8,7 @@ import { amountOf, createChargeWithExtraPerson, isManuallyPriced, LATEST_OVERRID
 // exclusive booking's (exclusiveNights.ts) alike. The rules on receipted
 // charges, typed prices and their history live here once.
 
-export type Tx = Pick<typeof prisma, 'folioCharge' | 'folioChargeOverride' | 'roomNight' | 'bookingNight' | 'bookingUnit' | 'booking'>;
+export type Tx = Pick<typeof prisma, 'folioCharge' | 'folioChargeOverride' | 'roomNight' | 'bookingNight' | 'bookingNightBand' | 'bookingUnit' | 'booking'>;
 
 export interface NightRate {
   date: string;
@@ -97,6 +97,13 @@ export interface ChargeTarget {
   nights: Map<string, { chargeId: string | null; isManual: boolean }>;
   group: (nights: NightRate[]) => RateBand[];
   writeNight: (tx: Tx, night: NightRate, chargeId: string) => Promise<void>;
+  // Shared when several sets are posted together, so they print in order.
+  nextPostedAt?: () => Date;
+}
+
+export function postingClock(): () => Date {
+  let tick = Date.now();
+  return () => new Date(tick++);
 }
 
 // Makes unreceipted overnight charges match `desired`, the nights
@@ -121,8 +128,7 @@ export async function syncCharges(tx: Tx, target: ChargeTarget, desired: NightRa
   const now = new Date();
   // Receipts list charges by posting time: rates in the order they are
   // slept, each extra-person line right under its room line.
-  let tick = now.getTime();
-  const nextPostedAt = () => new Date(tick++);
+  const nextPostedAt = target.nextPostedAt ?? postingClock();
   const recordPrice = (
     folioChargeId: string,
     previous: { unitPrice: number; amount: number },

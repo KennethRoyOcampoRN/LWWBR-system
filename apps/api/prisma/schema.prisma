@@ -700,7 +700,7 @@ model RoomNight {
 }
 
 // One night of an exclusive booking: the resort's price and the extra-guest
-// step for that night. Per booking, not per room, so moving or releasing a
+// steps for that night (BookingNightBand). Per booking, not per room, so moving or releasing a
 // room can't move the price, and (booking, date) can't be charged twice.
 model BookingNight {
   id            String   @id @default(cuid())
@@ -713,21 +713,24 @@ model BookingNight {
   planUnitPrice Decimal? @db.Decimal(12, 2)
   isManual      Boolean  @default(false)
   reason        String?
-  // Guests over the plan's includedGuests, and the step they fall in. bandPrice is null
-  // when nothing is charged for them.
+  // Guests over the plan's includedGuests.
   extraGuests   Int      @default(0)
+  // Only read, for nights charged before the steps added up (spec.md §13
+  // decision 86), when a night had one step. Emptied when a night is saved.
   bandFrom      Int?
   bandTo        Int?
   bandPrice     Decimal? @db.Decimal(12, 2)
   planBandPrice Decimal? @db.Decimal(12, 2)
-  // The cashier typed this night's step price, or kept the step when the
-  // guest count changed.
+  // The cashier kept this night's steps when the guest count changed, so the
+  // plan no longer decides which ones are charged. A price typed for one
+  // step is on that step instead.
   isBandManual  Boolean  @default(false)
   bandReason    String?
-  // Two separate charges, so a step that changes mid-stay doesn't split the
+  // Separate from the steps' charges, so a step that changes mid-stay doesn't split the
   // resort's own line, and extra guests can still be billed after the
   // nightly price is on a receipt.
   folioChargeId String?
+  // Only read, like bandFrom.
   bandChargeId  String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
@@ -736,10 +739,34 @@ model BookingNight {
   ratePlan    RatePlan?    @relation(fields: [ratePlanId], references: [id])
   folioCharge FolioCharge? @relation("NightPrice", fields: [folioChargeId], references: [id])
   bandCharge  FolioCharge? @relation("NightBand", fields: [bandChargeId], references: [id])
+  bands       BookingNightBand[]
 
   @@unique([bookingId, date])
   @@index([folioChargeId])
   @@index([bandChargeId])
+}
+
+// One extra-guest step charged for one night. A group pays every step up to
+// the one it reaches, each at its own price (spec.md §13 decision 86).
+model BookingNightBand {
+  id             String   @id @default(cuid())
+  bookingNightId String
+  fromGuests     Int
+  toGuests       Int?
+  // Null when the cashier deleted this step's line.
+  price          Decimal? @db.Decimal(12, 2)
+  planPrice      Decimal? @db.Decimal(12, 2)
+  isManual       Boolean  @default(false)
+  reason         String?
+  chargeId       String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  night  BookingNight @relation(fields: [bookingNightId], references: [id], onDelete: Cascade)
+  charge FolioCharge? @relation("BandCharge", fields: [chargeId], references: [id])
+
+  @@unique([bookingNightId, fromGuests])
+  @@index([chargeId])
 }
 
 model CheckInRecord {
@@ -871,6 +898,7 @@ model FolioCharge {
   nights          RoomNight[]
   exclusiveNights BookingNight[]        @relation("NightPrice")
   exclusiveBands  BookingNight[]        @relation("NightBand")
+  exclusiveSteps  BookingNightBand[]    @relation("BandCharge")
 
   @@index([bookingId, status])
 }

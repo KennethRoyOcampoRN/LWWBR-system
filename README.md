@@ -9808,3 +9808,53 @@ again, use Revert and then Charge the stay in Manage rooms.
 guests the rate includes, or warns when a plan has no number yet. A room added
 during the stay is recorded from the day it was given out, even if only a
 cottage was held before. No database change.
+
+**Extra-guest steps add up (86). Existing exclusive bookings may be
+undercharged.** Only the step a group fell in was charged, not the ones below it.
+At ₱5,000 a step, 111 guests on a rate that includes 100 were charged ₱5,000 a
+night and should have been ₱10,000. New charges are right. Charges already posted
+do not change by themselves.
+
+1. **Before deploying, list the stays to fix** and keep the result:
+
+```sql
+SELECT b."referenceNo", b."guestName", b.status, n.date, n."extraGuests",
+       n."bandFrom" AS "stepCharged", n."bandPrice" AS "charged",
+       (SELECT SUM(r.price) FROM "RatePlanBracket" r
+        WHERE r."ratePlanId" = n."ratePlanId" AND r."toGuests" < n."bandFrom") AS "missingPerNight",
+       n."isBandManual" AS "setByHand",
+       EXISTS (SELECT 1 FROM "ReceiptLine" l JOIN "Receipt" x ON x.id = l."receiptId"
+               WHERE l."sourceChargeId" = c.id AND x.status <> 'VOIDED') AS "onReceipt"
+FROM "BookingNight" n
+JOIN "Booking" b ON b.id = n."bookingId"
+JOIN "FolioCharge" c ON c.id = n."bandChargeId" AND c.status = 'POSTED' AND c."deletedAt" IS NULL
+WHERE n."bandFrom" > 1
+ORDER BY b."referenceNo", n.date;
+```
+
+   Without SQL: on the billing page, it is any exclusive booking with a line such
+   as "Extra guests, 11–20" and no "Extra guests, 1–10". Groups inside the first
+   step were charged correctly.
+   If decision 84 is being deployed at the same time, fix every exclusive stay with
+   an extra-guest line, not only these: their extra guests were counted from the
+   rooms.
+
+2. **Update the database** and deploy the API and web app together. This adds one
+   table and drops nothing:
+
+```bash
+cd apps/api && npx prisma db push
+```
+
+3. **Check each exclusive plan** in Units → Rate Plans. Prices are now added
+   together, and the screen shows the total at each step. If a step was entered as
+   a total (such as ₱10,000 for 11–20), change it to what that step adds.
+
+4. **Fix each listed stay**: Billing → Manage rooms → Revert, then Charge the
+   stay. Check the new total before telling the guest.
+   - `onReceipt` true: Revert leaves those nights alone. Void the receipt first,
+     then revert, charge and issue a new one.
+   - `setByHand` true: the price was agreed with the guest, so Revert keeps it. To
+     use the plan instead, choose Change → Use automatic rate on each night.
+   - `extraGuests` differs between nights: charging again uses today's guest count
+     for every night. Compare the result with the list and correct the difference.

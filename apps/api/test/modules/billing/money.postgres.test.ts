@@ -87,14 +87,15 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
     expect(await lines()).toEqual([nightly, ['Extra guests, 1–10', 3, 15000]]);
     expect((await call('patch', `${url}/exclusive/guests`, { guests: 30 })).status).toBe(409);
     expect((await call('patch', `${url}/exclusive/guests`, { guests: 30, confirm: true })).status).toBe(200);
-    expect(await lines()).toEqual([nightly, ['Extra guests, 11 and above', 3, 27000]]);
+    expect(await lines()).toEqual([nightly, ['Extra guests, 11 and above', 3, 27000], ['Extra guests, 1–10', 3, 15000]]);
     expect((await call('post', `${url}/resolve`, { toStatus: 'CHECKED_IN' })).status).toBe(200);
 
     expect((await as(managerId)('post', '/bookings/checkout', { unitIds: [b.id] })).status).toBe(200);
     const receipt = await call('post', `${url}/receipts`, { preparedByName: 'T', deductions: [] });
-    expect(receipt.body.receipt ?? receipt.body).toMatchObject({ grandTotal: 267000 });
+    expect(receipt.body.receipt ?? receipt.body).toMatchObject({ grandTotal: 282000 });
+    expect(receipt.body.receipt?.lines ?? receipt.body.lines).toMatchObject([{ qty: 3, unitPrice: 80000 }, { description: 'Extra guests, 1–10', qty: 3, unitPrice: 5000 }, { description: 'Extra guests, 11 and above', qty: 3, unitPrice: 9000 }]);
     // Receipted nights stay as they are.
     expect((await call('patch', `${url}/exclusive/guests`, { guests: 12 })).status).toBe(200);
-    expect(await lines()).toEqual([nightly, ['Extra guests, 11 and above', 3, 27000]]);
+    expect(await lines()).toEqual([nightly, ['Extra guests, 11 and above', 3, 27000], ['Extra guests, 1–10', 3, 15000]]);
   });
 });

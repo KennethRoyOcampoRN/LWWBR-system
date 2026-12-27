@@ -15,7 +15,10 @@ export interface RoomNight {
   extraPersonRate: number | null;
   status: 'charged' | 'receipted' | 'uncharged';
   tiedWith: string[];
-  // Shown after the plan, such as an exclusive stay's extra-guest step.
+  // Something else about the night was set by hand, so it can go back to
+  // automatic even when its price wasn't.
+  isAdjusted?: boolean;
+  // Shown after the plan, such as an exclusive stay's extra-guest steps.
   note?: string;
 }
 
@@ -186,7 +189,7 @@ function NightEditor({
         <Button variant="secondary" disabled={saving || !planId} onClick={() => void save({ kind: 'PLAN', ratePlanId: planId }, `now uses ${ratePlans.find((p) => p.id === planId)?.name}.`)}>
           Use this plan
         </Button>
-        {(night?.isPicked || night?.isManual) && (
+        {(night?.isPicked || night?.isManual || night?.isAdjusted) && (
           <Button variant="secondary" disabled={saving} onClick={() => void save({ kind: 'AUTO' }, 'back to its automatic rate.')}>
             Use automatic rate
           </Button>

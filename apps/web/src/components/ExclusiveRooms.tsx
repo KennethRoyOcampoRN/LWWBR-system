@@ -1,4 +1,4 @@
-import { bracketLabel } from '@lwwbr/shared';
+import { bracketLabel, type GuestBracket } from '@lwwbr/shared';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../lib/api.js';
@@ -13,9 +13,10 @@ import { ChangeCheckoutDate, checkOutText, formatNight, formatPeso, RoomNights, 
 
 export interface ExclusiveNightRow extends Omit<RoomNight, 'extraGuests' | 'extraPersonRate'> {
   extraGuests: number;
-  bandFrom: number | null;
-  bandTo: number | null;
-  bandPrice: number | null;
+  // Every step charged that night. No price once its line was deleted.
+  bands: (Omit<GuestBracket, 'price'> & { price: number | null; isManual: boolean })[];
+  // The steps were kept by hand when the guest count changed.
+  isBandManual: boolean;
 }
 
 export interface ExclusiveView {
@@ -51,8 +52,7 @@ function includedText(plans: { name: string; includedGuests: number | null }[]):
 }
 
 function stepNote(n: ExclusiveNightRow): string | undefined {
-  if (n.bandFrom === null || n.bandPrice === null) return undefined;
-  return `${bracketLabel({ fromGuests: n.bandFrom, toGuests: n.bandTo })}: ${formatPeso(n.bandPrice)}`;
+  return n.bands.flatMap((b) => (b.price === null ? [] : [`${bracketLabel(b)}: ${formatPeso(b.price)}`])).join(' · ') || undefined;
 }
 
 export function ExclusiveRooms({
@@ -210,7 +210,7 @@ export function ExclusiveRooms({
         )}
         <RoomNights
           url={url}
-          view={{ unpriced: view.unpriced, nights: view.nights.map((n) => ({ ...n, extraGuests: 0, extraPersonRate: null, note: stepNote(n) })) }}
+          view={{ unpriced: view.unpriced, nights: view.nights.map((n) => ({ ...n, extraGuests: 0, extraPersonRate: null, isAdjusted: n.isBandManual || n.bands.some((b) => b.isManual), note: stepNote(n) })) }}
           ratePlans={ratePlans}
           onChanged={(message) => {
             say('exclusiveCharges', message);

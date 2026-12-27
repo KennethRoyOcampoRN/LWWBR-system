@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { api, ApiRequestError } from '../lib/api.js';
 import { Button } from './Button.js';
 import { Field, INPUT_CLASSES } from './Field.js';
+import { formatPeso } from './RoomNights.js';
 
 interface StepDraft {
   to: string;
@@ -69,6 +70,9 @@ export function ExclusiveRateEditor({
     }
   }
 
+  // What a group pays a night once it reaches step i: that step and every one
+  // below it (spec.md §13 decision 86).
+  const totalAt = (i: number) => formatPeso(steps.slice(0, i + 1).reduce((sum, s) => sum + (Number(s.price) || 0), 0));
   const highest = steps.length > 0 ? Number(steps.at(-1)!.to) || startOf(steps.length - 1) : 0;
   return (
     <div className="flex flex-col gap-4">
@@ -102,7 +106,7 @@ export function ExclusiveRateEditor({
       <div className="flex flex-col gap-2">
         <p className="text-sm font-medium text-ink">Extra guests, per night</p>
         <p className="text-xs text-ink-secondary">
-          One price for the whole step, whether 1 guest or all of them. Extra guests are those above the number included. Children count. The rooms assigned make no difference.
+          The steps add up: a group pays every step from the first to the one it reaches. Each price is for the whole step, whether 1 guest or all of them. Extra guests are those above the number included. Children count. The rooms assigned make no difference.
         </p>
         {steps.length === 0 && <p className="text-sm text-ink-secondary">No steps yet, so extra guests are not charged.</p>}
         {steps.map((step, i) => (
@@ -115,9 +119,14 @@ export function ExclusiveRateEditor({
                 <input type="number" min={startOf(i)} step={1} className={`${INPUT_CLASSES} w-24`} value={step.to} onChange={(e) => change(steps.map((s, j) => (j === i ? { ...s, to: e.target.value } : s)))} />
               </Field>
             )}
-            <Field label={`Step ${i + 1}: price (₱)`}>
+            <Field label={`Step ${i + 1}: adds (₱)`}>
               <input type="number" min={0} step="0.01" className={`${INPUT_CLASSES} w-32`} value={step.price} onChange={(e) => change(steps.map((s, j) => (j === i ? { ...s, price: e.target.value } : s)))} />
             </Field>
+            {step.price !== '' && (
+              <span className="pb-2 text-sm tabular-nums text-ink">
+                {isOpen(i) ? `${startOf(i)} or more` : step.to === '' ? 'This step' : startOf(i) === Number(step.to) ? `${step.to} extra` : `${startOf(i)}–${step.to} extra`}: {totalAt(i)} a night in total
+              </span>
+            )}
             {i === steps.length - 1 && (
               <Button variant="secondary" onClick={() => change(steps.slice(0, -1))}>
                 Remove step {i + 1}
@@ -141,8 +150,8 @@ export function ExclusiveRateEditor({
           <legend className="mb-1 font-medium text-ink">Above the last step</legend>
           {(
             [
-              ['AND_ABOVE', `The last step covers everyone above it (${startOf(steps.length - 1)} and above)`],
-              ['STOP', `Stop at ${highest}: a larger group is refused until the cashier sets a price`],
+              ['AND_ABOVE', `The last step has no upper limit: ${startOf(steps.length - 1)} or more extra guests pay ${totalAt(steps.length - 1)} a night in total`],
+              ['STOP', `Stop at ${highest}, which is ${totalAt(steps.length - 1)} a night in total: a larger group is refused until the cashier types a price to add to that`],
             ] as const
           ).map(([value, label]) => (
             <label key={value} className="flex items-center gap-2">

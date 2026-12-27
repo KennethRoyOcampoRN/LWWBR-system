@@ -1751,7 +1751,7 @@ function exclusiveSummary(plan: RatePlanRow): string {
   if (plan.exclusiveRate === null) return 'Exclusive: no price yet';
   if (plan.includedGuests === null) return 'Exclusive: included guests not set yet';
   const steps = plan.brackets.length;
-  return `Exclusive: ${formatPeso(plan.exclusiveRate)} a night for ${plan.includedGuests} guests, ${steps === 0 ? 'extra guests not charged' : `${steps} extra-guest step${steps === 1 ? '' : 's'}`}`;
+  return `Exclusive: ${formatPeso(plan.exclusiveRate)} a night for ${plan.includedGuests} guests, ${steps === 0 ? 'extra guests not charged' : `${steps} extra-guest step${steps === 1 ? '' : 's that add up'}`}`;
 }
 
 const EMPTY_RATE_PLAN_FORM = { name: '', kind: 'ROOM' as RatePlanKindKey, startDate: '', endDate: '', weekdays: new Set<number>() };

@@ -319,8 +319,9 @@ export const voidReceiptSchema = z.object({
 });
 export type VoidReceiptInput = z.infer<typeof voidReceiptSchema>;
 
-// How an exclusive booking's extra guests are charged: the plan's own step,
-// the step they have now, or a typed price for the whole step.
+// How an exclusive booking's extra guests are charged: the plan's own steps,
+// the steps they have now, or the plan's steps plus a typed price for the
+// guests above the last one.
 export const bandChoiceSchema = z
   .discriminatedUnion('kind', [
     z.object({ kind: z.literal('AUTO') }),

@@ -1,3 +1,4 @@
+import { bracketLabel } from '@lwwbr/shared';
 import { ApiError } from '../../lib/apiError.js';
 import { formatNight, manilaDateKey, nightsOfStay, resolveManilaDate } from '../../lib/manilaDate.js';
 import { sumMoney } from '../../lib/money.js';
@@ -5,9 +6,9 @@ import { prisma } from '../../lib/prisma.js';
 import { inRoomTransaction } from './chargeSync.js';
 import { requireNoSharedNumber } from './sharedBookingNumber.js';
 import {
-  asNotice, bandFor, emptyFolio, gapError, exclusiveLines, isCharged, blankNight, isGap, listDates, loadExclusivePlans, planNewExclusive, priceNight, pricingOf, requireExclusiveFolio,
+  asNotice, bandsFor, emptyFolio, gapError, exclusiveLines, hasTypedStep, isCharged, blankNight, isGap, ladderStep, listDates, loadExclusivePlans, planNewExclusive, priceNight, pricingOf, requireExclusiveFolio, requirePriceNeeded,
   sortedNights, syncExclusive, totalOf, warningsFor,
-  type BandChoice, type ExclusiveFolio, type ExclusiveNight,
+  type BandChoice, type ExclusiveFolio, type ExclusiveNight, type Step,
 } from './exclusiveNights.js';
 import { peso, type BillingActor } from './roomPricing.js';
 
@@ -34,7 +35,7 @@ export interface ExclusiveChangeDetails {
 
 const isStepLine = (l: { description: string }) => l.description.startsWith('Extra guests');
 
-// The only thing that moves the extra-guest step of a night already charged,
+// The only thing that moves the extra-guest steps of a night already charged,
 // short of changing its plan. From tonight on, and only once confirmed.
 export async function changeExclusiveGuests(bookingId: string, input: ExclusiveChangeInput & { guests: number }, actor: BillingActor) {
   const folio = await requireExclusiveFolio(bookingId);
@@ -46,8 +47,15 @@ export async function changeExclusiveGuests(bookingId: string, input: ExclusiveC
   const isOpen = (n: (typeof charged)[number]) => n.date >= today && !n.isReceipted && !n.isBandReceipted;
   const open = charged.filter(isOpen);
 
+  const planOf = (n: ExclusiveNight) => plans.find((p) => p.id === n.ratePlanId);
+  if (open.length > 0) requirePriceNeeded(input.bracket, open.map(planOf), guests);
+  // What was typed for a step the plan has stays on that step. Steps kept as
+  // a whole, and a price for guests above the ladder, were agreed for the old
+  // count and are worked out again.
+  const stays = (n: ExclusiveNight) => (n.isBandManual ? [] : n.bands.filter((b) => b.isManual && ladderStep(planOf(n), b)));
   const results = open.map((n) => {
-    const band = bandFor(plans.find((p) => p.id === n.ratePlanId), n.date, guests, input.bracket, n);
+    const current = input.bracket.kind === 'KEEP' ? n : { ...n, bands: stays(n) };
+    const band = bandsFor(planOf(n), n.date, guests, input.bracket, current);
     return isGap(band) ? band : { ...n, ...band };
   });
   const gaps = results.filter(isGap);
@@ -61,11 +69,11 @@ export async function changeExclusiveGuests(bookingId: string, input: ExclusiveC
   const newAmount = totalOf(desired);
   const notes: string[] = [];
   if (input.bracket.kind !== 'KEEP') {
-    const typed = open.filter((n) => n.isBandManual);
-    if (typed.length > 0) {
-      const price = typed[0]!.bandPrice;
-      notes.push(`The ${price === null ? 'removed extra-guest charge' : `extra-guest price of ${peso(price)}`} set by hand for ${listDates(typed.map((n) => n.date))} is worked out again.`);
-    }
+    const redone = open.filter((n) => hasTypedStep(n) && (n.isBandManual || stays(n).length < n.bands.filter((b) => b.isManual).length));
+    notes.push(...stepNotes(redone.map((n) => [n.date, n.bands.filter((b) => b.isManual && !stays(n).includes(b))]), 'is worked out again'));
+    const plain = redone.filter((n) => n.isBandManual && !n.bands.some((b) => b.isManual));
+    if (plain.length > 0) notes.push(`The extra-guest charges kept by hand for ${listDates(plain.map((n) => n.date))} are worked out again.`);
+    notes.push(...stepNotes(newOpen.map((n) => [n.date, n.bands.filter((b) => b.isManual && ladderStep(planOf(n), b))]), 'stays'));
   }
   const frozen = guests === folio.guests ? [] : charged.filter((n) => n.date >= today && !isOpen(n));
   const kept: string[] = [];
@@ -88,6 +96,18 @@ export async function changeExclusiveGuests(bookingId: string, input: ExclusiveC
     if (open.length > 0) await syncExclusive(tx, folio, desired, actor);
   });
   return { guests, notices: kept.map(asNotice) };
+}
+
+// "Extra guests, 1–10 at ₱4,000.00, set by hand for Wed, Dec 23, stays."
+function stepNotes(nights: [date: string, steps: Step[]][], what: string): string[] {
+  const dates = new Map<string, string[]>();
+  for (const [date, steps] of nights) {
+    for (const s of steps) {
+      const text = `${bracketLabel(s)} ${s.price === null ? 'removed' : `at ${peso(s.price)}`}`;
+      dates.set(text, [...(dates.get(text) ?? []), date]);
+    }
+  }
+  return [...dates].map(([text, on]) => `${text}, set by hand for ${listDates(on)}, ${what}.`);
 }
 
 // The stay a newly assigned room is held for. The first rooms of a booking
@@ -146,7 +166,7 @@ export async function switchExclusivePlan(bookingId: string, plan: SwitchTarget,
   if (gap) throw new ApiError(422, gap.code, `${gap.message} Switch refused.`);
   const nights = results.filter((r): r is ExclusiveNight => !isGap(r));
   const oldAmount = sumMoney(folio.charges.map((c) => c.amount));
-  const typed = nights.filter((n) => n.isManual || n.isBandManual);
+  const typed = nights.filter((n) => n.isManual || hasTypedStep(n));
   const notices = [...(typed.length > 0 ? [`Prices set by hand kept for ${listDates(typed.map((n) => n.date))}.`] : []), ...warningsFor(nights)];
   await inRoomTransaction(async (tx) => {
     await tx.booking.update({ where: { id: bookingId }, data: { ratePlanId: plan.id } });

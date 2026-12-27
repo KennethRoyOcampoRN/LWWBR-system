@@ -86,13 +86,13 @@ export function ExclusivePrompt({
     kind === asked.kind &&
     (asked.kind !== 'PRICE' || (Number(price) === asked.unitPrice && reason.trim() === asked.reason)) &&
     !question.needsPrice;
-  const offersSteps = question.needsPrice || question.canKeep || question.before.length > 0 || question.after.length > 0 || kind === 'PRICE';
+  const offersSteps = question.needsPrice || question.canKeep || question.before.length > 0 || question.after.length > 0;
 
   function submit() {
     setMissing(null);
     const count = Number(guests);
     if (asksGuests && (!Number.isInteger(count) || count < 1)) return setMissing('Enter how many guests there are in total, children included.');
-    if (kind === 'PRICE' && (price.trim() === '' || !(Number(price) >= 0))) return setMissing('Enter a price per night for the extra guests.');
+    if (kind === 'PRICE' && (price.trim() === '' || !(Number(price) >= 0))) return setMissing('Enter a price per night for the guests above the last step.');
     if (kind === 'PRICE' && !reason.trim()) return setMissing('Enter a reason for the typed price.');
     onAnswer({
       guests: asksGuests ? count : question.answered.guests,
@@ -129,12 +129,12 @@ export function ExclusivePrompt({
           <legend className="mb-1 font-medium">Extra guests</legend>
           {(
             [
-              ['AUTO', "Use the plan's price"],
-              ['KEEP', 'Keep the price they have now'],
-              ['PRICE', 'Type a price'],
+              ['AUTO', "Use the plan's prices"],
+              ['KEEP', 'Keep the charges they have now'],
+              ['PRICE', 'Type a price for the guests above the last step'],
             ] as const
           )
-            .filter(([key]) => key !== 'KEEP' || question.canKeep)
+            .filter(([key]) => (key === 'KEEP' ? question.canKeep : key === 'AUTO' || question.needsPrice || asked.kind === 'PRICE'))
             .map(([key, label]) => (
               <label key={key} className="flex items-center gap-2">
                 <input type="radio" name="extra-guest-price" checked={kind === key} onChange={() => setKind(key)} />
@@ -143,6 +143,7 @@ export function ExclusivePrompt({
             ))}
           {kind === 'PRICE' && (
             <div className="flex flex-wrap gap-2 pt-1">
+              <p className="w-full text-xs text-ink-secondary">Added on top of the steps below it, as its own line on the bill.</p>
               <Field label="Price per night (₱)">
                 <input type="number" min={0} step="0.01" className={`${INPUT_CLASSES} w-32`} value={price} onChange={(e) => setPrice(e.target.value)} />
               </Field>

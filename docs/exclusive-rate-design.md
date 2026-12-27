@@ -1,7 +1,7 @@
 # Exclusive rate: design
 
 Status: **approved and built 2026-12-27, with the changes in section 9.** Where the two
-disagree, section 9 is right, and section 10 overrides both. Built in the four steps of section 7.
+disagree, section 9 is right, and sections 10 and 11 override both. Built in the four steps of section 7.
 
 A guest takes the whole resort at one price per night. Rooms are recorded
 but never priced or printed. Extra guests are charged by bracket, per night.
@@ -227,3 +227,14 @@ the plan pricing that night. Rooms are occupancy only. This replaces
 "Capacity" in section 3, all of section 4, and in section 9 the paragraphs on
 no rooms meaning no capacity and on asking for the guest count when capacity
 changes. Whether cottages add capacity no longer matters to anything.
+
+## 11. Correction: the steps add up
+
+The client: "109 pax will charge extra 5000 since it falls under 1–10, but 111
+pax will charge 10000 since it fills under 1–10 5000 and 11–20 5000." (spec.md
+§13 decision 86)
+
+A group pays every step from the first to the one it reaches, each at its own
+price and on its own line. Wherever this document speaks of "the bracket" of a
+night, read all the steps reached. Each is stored in `BookingNightBand` with its
+own charge, and is priced by hand or deleted on its own.
