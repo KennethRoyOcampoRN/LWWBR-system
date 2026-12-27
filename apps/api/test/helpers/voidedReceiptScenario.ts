@@ -32,7 +32,7 @@ export async function checkVoidReleasesPayment(call: Call, bookingId: string) {
   expect(first.status).toBe(201);
   const refused = await call('delete', payment);
   expect(refused.status).toBe(409);
-  expect(refused.body.error.message).toBe('This payment is on an issued receipt. Void that receipt first, then delete the payment.');
+  expect(refused.body.error.message).toBe(`This payment is on receipt ${first.body.receipt.billingNumberFull}. Void that receipt first, then delete the payment.`);
 
   expect((await call('post', `/receipts/${first.body.receipt.id}/void`, { voidReason: 'Guest moved room' })).status).toBe(200);
   expect(await draft()).toMatchObject({ grandTotal: 26000, totalDeductions: 12000, totalAmountDue: 14000 });

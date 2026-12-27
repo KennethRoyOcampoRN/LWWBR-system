@@ -60,4 +60,16 @@ export async function checkPaymentVerification(cashier: Call, manager: Call, boo
     ['Payment received (Other)', 1000],
     ['Payment received (Cash)', 1000],
   ]);
+
+  // Once it is on a receipt it can't be taken back underneath it.
+  const receipt = issued.body.receipt;
+  for (const toStatus of ['REJECTED', 'PENDING']) {
+    const refused = await manager('post', `/payments/${last}/status`, { toStatus, rejectionReason: 'x' });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.message).toContain(`This payment is on receipt ${receipt.billingNumberFull}. Void that receipt first`);
+  }
+  expect((await draft()).outstandingBalance).toBe(0);
+  await cashier('post', `/receipts/${receipt.id}/void`, { voidReason: 'x' });
+  expect((await manager('post', `/payments/${last}/status`, { toStatus: 'REJECTED', rejectionReason: 'x' })).status).toBe(200);
+  expect((await draft()).outstandingBalance).toBe(1000);
 }

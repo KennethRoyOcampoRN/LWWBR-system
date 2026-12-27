@@ -9719,3 +9719,26 @@ Every button on the Billing page now reports its result next to itself:
 what changed, why it was refused, or what is missing from the form.
 
 The Postgres billing tests now also cover payment verification.
+
+### Discounts reduce what the guest owes (spec.md §13 decisions 75, 76), 2026-12-27
+
+No database step for this one. Deploy the API and web app together.
+
+- **A discount was never taken off the account.** Receipts with a discount
+  printed a Running Balance that was too high, and the account still
+  showed the discount as owing after the guest had paid in full. Fixed.
+- A payment on an issued receipt can't be rejected or set back to pending
+  until that receipt is voided.
+
+**Before deploying, list the receipts with a discount.** Each printed a
+Running Balance too high by `discount`, and that guest may have been asked
+for it. Their account balance drops by the same amount when you deploy.
+
+```sql
+SELECT r."billingNumberFull", r."guestName", r."issuedAt",
+       r."totalAmountDue", r."outstandingBalance" AS "printedBalance",
+       SUM(d.amount) AS discount
+FROM "Receipt" r JOIN "ReceiptDeduction" d ON d."receiptId" = r.id
+WHERE d.type <> 'DOWNPAYMENT' AND r.status <> 'VOIDED'
+GROUP BY r.id ORDER BY r."issuedAt";
+```

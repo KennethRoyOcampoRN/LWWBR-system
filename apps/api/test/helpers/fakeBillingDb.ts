@@ -52,6 +52,7 @@ export function createFakeBillingDb() {
       lines: (r) => table('receiptLine').filter((x) => x.receiptId === r.id),
       deductions: (r) => table('receiptDeduction').filter((x) => x.receiptId === r.id),
     },
+    receiptDeduction: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
     receiptLine: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
   };
   const targets: Record<string, string> = { unit: 'unit', booking: 'booking', nights: 'roomNight', units: 'bookingUnit', unitType: 'unitType', ratePlan: 'ratePlan', overrides: 'folioChargeOverride', rates: 'ratePlanRate', receipt: 'receipt', settlements: 'folioSettlement', lines: 'receiptLine', deductions: 'receiptDeduction' };

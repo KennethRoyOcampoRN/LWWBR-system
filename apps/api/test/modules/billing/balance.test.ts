@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { checkDiscountReachesBalance } from '../../helpers/discountScenario.js';
 import { createFakeBillingDb } from '../../helpers/fakeBillingDb.js';
 import { checkPaymentVerification } from '../../helpers/paymentVerificationScenario.js';
 import { checkVoidReleasesPayment } from '../../helpers/voidedReceiptScenario.js';
@@ -336,5 +337,15 @@ describe('Verifying a non-cash payment (decision 74)', () => {
     const as = (userId: string) => (method: 'get' | 'post' | 'delete', path: string, body?: object) =>
       request(createApp())[method](`/api/v1${path}`).set('Cookie', [`lwwbr_access=${signAccessToken(userId)}`]).send(body);
     await checkPaymentVerification(as('user_1'), as('user_2'), 'b1');
+  });
+});
+
+describe('Discounts (decision 76)', () => {
+  it('reduce what the guest owes while typed, once issued, and after paying; and come back on a void', async () => {
+    charge('c1', 20000);
+    await checkDiscountReachesBalance(
+      (method, path, body) => request(createApp())[method](`/api/v1${path}`).set('Cookie', [`lwwbr_access=${signAccessToken('user_1')}`]).send(body),
+      'b1',
+    );
   });
 });

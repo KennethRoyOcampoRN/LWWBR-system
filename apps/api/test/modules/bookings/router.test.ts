@@ -28,6 +28,7 @@ const mockPrisma = {
   // billing/service.ts's getFolioOutstandingBalance.
   folioCharge: { findMany: vi.fn(), findFirst: vi.fn(), findUniqueOrThrow: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   receiptLine: { findFirst: vi.fn(), findMany: vi.fn() },
+  receiptDeduction: { findMany: vi.fn((): Promise<unknown[]> => Promise.resolve([])) },
   payment: { findMany: vi.fn() },
   // Spec.md §13 decision 53 (2026-12-21), item 5: checkInBooking/
   // createPreArrivalBooking now call the real postFolioCharge (billing/

@@ -10,7 +10,8 @@ const mockPrisma = {
   unit: { findMany: vi.fn() },
   folioCharge: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   folioChargeOverride: { create: vi.fn() },
-  folioSettlement: { create: vi.fn(), findFirst: vi.fn() },
+  folioSettlement: { create: vi.fn(), findMany: vi.fn() },
+  receiptDeduction: { findMany: vi.fn((): Promise<unknown[]> => Promise.resolve([])) },
   payment: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   receipt: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   receiptLine: { findMany: vi.fn(), findFirst: vi.fn() },
@@ -118,7 +119,7 @@ beforeEach(() => {
   // deletePayment's own isReferencedByAnIssuedReceipt-equivalent check
   // — not drawn into any receipt by default, so a test not specifically
   // exercising the 409 can delete freely.
-  mockPrisma.folioSettlement.findFirst.mockResolvedValue(null);
+  mockPrisma.folioSettlement.findMany.mockResolvedValue([]);
   mockPrisma.receipt.findMany.mockResolvedValue([]);
   // Spec.md §13 decision 29: resolveRatePlanRate's two reads — an
   // active plan by default, with a rate for whatever unit type a test's
@@ -868,7 +869,7 @@ describe('Payments', () => {
     it('409s ALREADY_SETTLED when a FolioSettlement has already drawn against this payment, and does not delete it', async () => {
       mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
       mockPrisma.payment.findFirst.mockResolvedValue({ id: 'payment_1', status: 'PENDING', amount: 500 });
-      mockPrisma.folioSettlement.findFirst.mockResolvedValue({ id: 'settlement_1', paymentId: 'payment_1' });
+      mockPrisma.folioSettlement.findMany.mockResolvedValue([{ id: 'settlement_1', paymentId: 'payment_1', receipt: { billingNumberFull: 'X-01' } }]);
 
       const res = await request(createApp()).delete('/api/v1/payments/payment_1').set('Cookie', authCookie());
 

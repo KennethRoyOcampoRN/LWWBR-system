@@ -742,6 +742,12 @@ export async function changePaymentStatus(id: string, input: ChangePaymentStatus
     data.verifiedAt = null;
   }
 
+  // Taking back a payment a receipt was paid with would leave the guest
+  // holding a receipt that disagrees with their account (decision 75).
+  if (isPaymentEffective(existing) && !isPaymentEffective({ ...existing, status: input.toStatus })) {
+    await requireNotOnReceipt(id, input.toStatus === 'REJECTED' ? 'reject the payment' : 'set the payment back to pending');
+  }
+
   const payment = await prisma.payment.update({ where: { id }, data });
   return paymentToJson(payment);
 }
@@ -751,6 +757,17 @@ export async function changePaymentStatus(id: string, input: ChangePaymentStatus
 // took: its payments here, its charges by the same filter on ReceiptLine
 // (decision 66). Checked when read, so voiding has nothing to clean up.
 const STANDING_SETTLEMENT = { deletedAt: null, receipt: { status: { not: 'VOIDED' } } } satisfies Prisma.FolioSettlementWhereInput;
+
+async function requireNotOnReceipt(paymentId: string, action: string) {
+  const settlements = await prisma.folioSettlement.findMany({
+    where: { paymentId, ...STANDING_SETTLEMENT },
+    include: { receipt: { select: { billingNumberFull: true } } },
+  });
+  if (settlements.length === 0) return;
+  const receipts = [...new Set(settlements.map((s) => s.receipt.billingNumberFull))];
+  const [many, them] = receipts.length > 1 ? ['receipts', 'those receipts'] : ['receipt', 'that receipt'];
+  throw new ApiError(409, 'ALREADY_SETTLED', `This payment is on ${many} ${receipts.join(' and ')}. Void ${them} first, then ${action}.`);
+}
 
 // Spec.md §13 decision 25 (2026-11-14): cashier-level payment deletion
 // — the same "delete is for errors, don't make it hard to delete
@@ -769,14 +786,7 @@ export async function deletePayment(id: string, _actor: BillingActor) {
   if (!existing) {
     throw new ApiError(404, 'NOT_FOUND', 'Payment not found');
   }
-  const settlement = await prisma.folioSettlement.findFirst({ where: { paymentId: id, ...STANDING_SETTLEMENT } });
-  if (settlement) {
-    throw new ApiError(
-      409,
-      'ALREADY_SETTLED',
-      'This payment is on an issued receipt. Void that receipt first, then delete the payment.',
-    );
-  }
+  await requireNotOnReceipt(id, 'delete the payment');
   await prisma.payment.update({ where: { id }, data: { deletedAt: new Date() } });
   return { id };
 }
@@ -1072,8 +1082,12 @@ interface FolioBalanceBreakdown {
   // Awaiting verification, but already counted (decision 61). Not part of
   // refundsTotal.
   pendingRefundsTotal: number;
-  // Charges minus payments plus refunds, never clamped. Negative means the guest has
-  // paid ahead and the resort is holding their money.
+  // Discounts on receipts that still stand (decision 76). A discount still
+  // being typed isn't here: it belongs to the draft until issued.
+  discountsGiven: number;
+  // Charges minus discounts minus payments plus refunds, never clamped.
+  // Negative means the guest has paid ahead and the resort is holding
+  // their money.
   outstandingBalance: number;
 }
 
@@ -1085,10 +1099,14 @@ interface FolioBalanceBreakdown {
 // outstandingBalance snapshot and for checkOutUnits's pre-mutation
 // balance warning (bookings/service.ts).
 async function computeFolioBalance(bookingIds: string[]): Promise<FolioBalanceBreakdown> {
-  const [charges, payments] = await Promise.all([
+  const [charges, payments, discounts] = await Promise.all([
     prisma.folioCharge.findMany({ where: { bookingId: { in: bookingIds }, status: 'POSTED', deletedAt: null } }),
     prisma.payment.findMany({ where: { bookingId: { in: bookingIds }, deletedAt: null, status: { not: 'REJECTED' } } }),
+    prisma.receiptDeduction.findMany({
+      where: { type: { not: 'DOWNPAYMENT' }, receipt: { bookingId: { in: bookingIds }, status: { not: 'VOIDED' } } },
+    }),
   ]);
+  const discountsGiven = sumMoney(discounts.map((d) => Number(d.amount)));
   const chargesTotal = sumMoney(charges.map((c) => roundMoney(c.qty * Number(c.unitPrice))));
   const total = (rows: typeof payments) => sumMoney(rows.map((p) => Number(p.amount)));
   const received = payments.filter((p) => !isRefund(p));
@@ -1102,7 +1120,8 @@ async function computeFolioBalance(bookingIds: string[]): Promise<FolioBalanceBr
     refundsTotal,
     pendingPaymentsTotal: total(received.filter((p) => !isPaymentEffective(p))),
     pendingRefundsTotal,
-    outstandingBalance: roundMoney(chargesTotal - paymentsTotal + refundsTotal + pendingRefundsTotal),
+    discountsGiven,
+    outstandingBalance: roundMoney(chargesTotal - discountsGiven - paymentsTotal + refundsTotal + pendingRefundsTotal),
   };
 }
 
@@ -1203,7 +1222,7 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
   const lines = await gatherReceiptLines(bookingIds);
   const { deductions, available } = await deriveReceiptDeductions(bookingIds, lines, input);
   const totals = computeReceiptTotals(lines, deductions);
-  const { chargesTotal, paymentsTotal, refundsTotal, pendingPaymentsTotal, pendingRefundsTotal, outstandingBalance } = await computeFolioBalance(bookingIds);
+  const { chargesTotal, paymentsTotal, refundsTotal, pendingPaymentsTotal, pendingRefundsTotal, discountsGiven, outstandingBalance } = await computeFolioBalance(bookingIds);
   const issueBlocker = findIssueBlocker(lines, deductions, chargesTotal);
 
   // Spec.md §13 decision 23 (2026-11-14): the cashier screen's totals
@@ -1211,17 +1230,19 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
   // reads these four fields rather than re-deriving them client-side —
   // a second implementation of this arithmetic in the browser is what
   // let the bridge and the printed receipt disagree in the first place.
-  // discountsTotal is the cashier-typed deductions only (never the
+  // discountsTotal is the discounts already on standing receipts plus the
+  // ones on this draft: cashier-typed deductions only (never the
   // derived DOWNPAYMENT ones, which are already netted out of
   // paymentsTotal above — counting both would double-subtract the same
-  // money), and amountDue is outstandingBalance net of those discounts,
+  // money), and amountDue is outstandingBalance net of the draft's,
   // exactly the number a cashier building this receipt is working
   // toward.
   // Discounts the draft can't carry yet are held out of the summary: with
   // nothing to discount, they would read as money owed to the guest.
   const typedDiscounts = sumMoney(totals.deductions.filter((d) => d.type !== 'DOWNPAYMENT').map((d) => d.amount));
-  const discountsTotal = issueBlocker ? 0 : typedDiscounts;
-  const amountDue = roundMoney(outstandingBalance - discountsTotal);
+  const draftDiscounts = issueBlocker ? 0 : typedDiscounts;
+  const discountsTotal = roundMoney(discountsGiven + draftDiscounts);
+  const amountDue = roundMoney(outstandingBalance - draftDiscounts);
   const billingNumberPreview = await peekNextBillingNumber(booking.referenceNo);
   // Spec.md §13 decision 26 (2026-11-15): shown regardless of whether
   // `applyAvailableCredit` actually drew on any of it — "say how much
@@ -1259,7 +1280,7 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
     chargesTotal,
     paymentsTotal,
     discountsTotal,
-    unappliedDiscounts: roundMoney(typedDiscounts - discountsTotal),
+    unappliedDiscounts: roundMoney(typedDiscounts - draftDiscounts),
     refundsTotal,
     pendingPaymentsTotal,
     pendingRefundsTotal,
@@ -1453,10 +1474,12 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
   const bookingIds = await gatherBookingIdsForBilling(booking);
   const lines = await gatherReceiptLines(bookingIds);
   const { deductions, draws } = await deriveReceiptDeductions(bookingIds, lines, input);
-  const { chargesTotal, outstandingBalance } = await computeFolioBalance(bookingIds);
+  const { chargesTotal, outstandingBalance: balanceBefore } = await computeFolioBalance(bookingIds);
   const blocker = findIssueBlocker(lines, deductions, chargesTotal);
   if (blocker) throw new ApiError(422, blocker.code, blocker.message);
   const stay = await deriveStay(booking, bookingIds);
+  // What is left to pay once this receipt's own discounts are given.
+  const outstandingBalance = roundMoney(balanceBefore - sumMoney(deductions.filter((d) => d.type !== 'DOWNPAYMENT').map((d) => d.amount)));
   const guestContact = withTypedContact(await knownGuestContact(booking), input.guestContact);
   const typedDate = (typed: string | null | undefined, known: string | null) =>
     typed === undefined ? known && resolveManilaDate(known) : typed && new Date(typed);

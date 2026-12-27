@@ -1887,7 +1887,8 @@ describe('BillingPage', () => {
           grandTotal: 400,
           totalDeductions: 400,
           totalAmountDue: 0,
-          outstandingBalance: 1000,
+          amountDue: 1000,
+      outstandingBalance: 1000,
         });
       }
       return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });

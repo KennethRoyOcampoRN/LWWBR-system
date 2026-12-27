@@ -1467,7 +1467,7 @@ export function BillingPage() {
   // activeUnits above rather than re-narrowing `preview` inline at each
   // JSX site.
   const previewData = preview !== 'loading' && preview !== 'error' ? preview : null;
-  const isCredit = previewData !== null && previewData.outstandingBalance < 0;
+  const isCredit = previewData !== null && previewData.amountDue < 0;
   // Spec.md §13 decision 25 (2026-11-14): "Current charges" — never a
   // receipted or voided row (see folioCharges's own state comment).
   const activeCharges = folioCharges.filter((c) => c.status !== 'VOIDED' && !c.hasBeenReceipted);
@@ -1742,7 +1742,9 @@ export function BillingPage() {
                   </p>
                   {/* Visual redesign round 2 (spec.md §13 decision 40):
                       NUMERIC_HERO, the one hero figure on this page. */}
-                  <p className={NUMERIC_HERO}>{formatPeso(Math.abs(preview.outstandingBalance))}</p>
+                  {/* Net of discounts typed but not issued yet, the same figure as
+                      the breakdown below (decision 76). */}
+                  <p className={NUMERIC_HERO}>{formatPeso(Math.abs(preview.amountDue))}</p>
                   {isCredit && (
                     <p className="mt-0.5 text-sm text-ink-secondary">
                       Paid ahead: the guest owes nothing yet, and this comes off the bill as charges are posted.
@@ -2748,10 +2750,10 @@ export function BillingPage() {
                   receipt reading ₱0.00 due while the account still
                   reads a balance needs explaining, or a cashier prints
                   and lets the guest leave still owing money. */}
-              {!summaryError && !preview.issueBlocker && preview.totalAmountDue === 0 && preview.outstandingBalance > 0 && (
+              {!summaryError && !preview.issueBlocker && preview.totalAmountDue === 0 && preview.amountDue > 0 && (
                 <p className="text-sm font-medium text-amber-700">
                   This receipt is fully covered, but the account still has an outstanding balance of{' '}
-                  {formatPeso(preview.outstandingBalance)} from other charges or receipts.
+                  {formatPeso(preview.amountDue)} from other charges or receipts.
                 </p>
               )}
               <Button type="button" variant="secondary" onClick={() => void runPreview()} disabled={previewing}>
