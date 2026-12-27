@@ -9870,3 +9870,27 @@ wording is in `docs/cashier-clarity-proposal.md`.
 and any checked-out room a new receipt would leave out, and offers Void and reissue
 when the receipt is out of date. Reissuing now works for a group with a room already
 checked out. No database change.
+
+**Stock history (92).** On the Stock page, an item's name opens its history, and a
+warning names any item whose records don't agree. **Stock log** shows what was used,
+received and corrected over a period, with CSV. To deploy:
+
+1. Update the database and deploy the API and web app together. This adds one stock
+   movement reason and two indexes, one replacing an existing index. No data is
+   removed:
+
+```bash
+cd apps/api && npx prisma db push
+```
+
+2. Record the starting quantity of the items already there. Look first, then run it.
+   It is safe to run again:
+
+```bash
+npx tsx scripts/backfillStockOpenings.ts --dry-run
+npx tsx scripts/backfillStockOpenings.ts
+```
+
+   It lists any item it leaves without a starting quantity, and any item whose
+   records don't agree. Until it has run, items show "Starting quantity not
+   recorded".

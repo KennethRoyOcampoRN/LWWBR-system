@@ -30,6 +30,7 @@ const stockItem = {
   currentQty: 20,
   reorderLevel: 10,
   isActive: true,
+  recordsStatus: 'AGREES',
 };
 
 const dashboardPayload = {

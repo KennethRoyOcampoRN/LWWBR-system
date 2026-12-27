@@ -5,14 +5,17 @@ import {
   STOCK_MOVEMENT_REASON_LABELS,
   type StockCategoryKey,
   type StockMovementReasonKey,
+  type StockRecordsStatusKey,
 } from '@lwwbr/shared';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { StatusBadge } from '../components/StatusBadge.js';
+import { StockItemHistory } from '../components/StockItemHistory.js';
 import { useAuth } from '../context/AuthContext.js';
 import { api, ApiRequestError } from '../lib/api.js';
 
@@ -24,6 +27,48 @@ interface StockItemRow {
   currentQty: number;
   reorderLevel: number;
   isActive: boolean;
+  // Whether its movements add up to currentQty.
+  recordsStatus: StockRecordsStatusKey;
+}
+
+// Answers "is anything off?" before anyone picks an item to look at
+// (spec.md §13 decision 92).
+function RecordsSummary({ items, onOpen }: { items: StockItemRow[]; onOpen: (id: string) => void }) {
+  const wrong = items.filter((item) => item.recordsStatus === 'DISAGREES');
+  const unknown = items.filter((item) => item.recordsStatus === 'NO_OPENING').length;
+  if (items.length === 0) return null;
+  return (
+    <div className="mb-4 flex flex-col gap-2 text-sm text-ink">
+      {wrong.length > 0 && (
+        <div role="alert" className="rounded-lg border-2 border-danger-600 bg-danger-50 p-3">
+          <p className="font-semibold">{wrong.length === 1 ? "1 item's records don't agree" : `${wrong.length} items' records don't agree`}</p>
+          <p>The stored quantity is not what the movements add up to. Open the item to see by how much:</p>
+          <ul className="flex flex-wrap gap-x-4">
+            {wrong.map((item) => (
+              <li key={item.id}>
+                <button type="button" onClick={() => onOpen(item.id)} className="font-medium text-brand-700 underline">
+                  {item.name}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {wrong.length === 0 && unknown < items.length && (
+        <p>
+          <span aria-hidden="true" className="font-bold text-success-600">
+            ✓{' '}
+          </span>
+          {unknown === 0 ? "Every item's records agree." : 'Every item that can be checked agrees.'}
+        </p>
+      )}
+      {unknown > 0 && (
+        <p className="text-ink-secondary">
+          {unknown} {unknown === 1 ? "item can't be checked: its" : "items can't be checked: their"} starting quantity was never recorded.
+        </p>
+      )}
+    </div>
+  );
 }
 
 const initialCatalogForm = {
@@ -77,6 +122,10 @@ export function StockPage() {
   const [movementForm, setMovementForm] = useState(initialMovementForm);
   const [movementSubmitting, setMovementSubmitting] = useState(false);
   const [movementError, setMovementError] = useState<string | null>(null);
+
+  const [historyItemId, setHistoryItemId] = useState<string | null>(null);
+  const historyItem = Array.isArray(items) ? items.find((item) => item.id === historyItemId) : undefined;
+  const closeHistory = useCallback(() => setHistoryItemId(null), []);
 
   function fetchItems() {
     setItems('loading');
@@ -195,7 +244,19 @@ export function StockPage() {
   }
 
   const columns: DataTableColumn<StockItemRow>[] = [
-    { key: 'name', header: 'Name', render: (item) => item.name },
+    {
+      key: 'name',
+      header: 'Name',
+      render: (item) => (
+        <>
+          <button type="button" onClick={() => setHistoryItemId(item.id)} className="text-left font-medium text-brand-700 underline">
+            {item.name}
+          </button>
+          {item.recordsStatus === 'DISAGREES' && <span className="block text-xs font-semibold text-danger-600">Records don't agree</span>}
+          {item.recordsStatus === 'NO_OPENING' && <span className="block text-xs text-ink-secondary">Starting quantity not recorded</span>}
+        </>
+      ),
+    },
     { key: 'category', header: 'Category', render: (item) => STOCK_CATEGORY_LABELS[item.category] },
     { key: 'unit', header: 'Unit', render: (item) => item.unitOfMeasure },
     {
@@ -224,7 +285,15 @@ export function StockPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title="Stock" description="Stock monitoring and purchasing, in and out only." />
+      <PageHeader
+        title="Stock"
+        description="Stock monitoring and purchasing, in and out only."
+        actions={
+          <Link to="/stock/log" className="text-sm font-medium text-brand-700 underline">
+            Stock log
+          </Link>
+        }
+      />
 
       {deleteError && (
         <p role="alert" className="text-sm font-medium text-danger-600">
@@ -232,7 +301,8 @@ export function StockPage() {
         </p>
       )}
 
-      <Section title="Catalog">
+      <Section title="Catalog" description="Choose an item's name to see its history.">
+        {Array.isArray(items) && <RecordsSummary items={items} onOpen={setHistoryItemId} />}
         <DataTable
           columns={columns}
           rows={items}
@@ -243,6 +313,8 @@ export function StockPage() {
           renderMobileActions={hasActionsColumn ? renderActions : undefined}
         />
       </Section>
+
+      {historyItem && <StockItemHistory key={historyItem.id} item={historyItem} onClose={closeHistory} />}
 
       {movementItemId && (
         <Card>

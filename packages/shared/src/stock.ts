@@ -21,8 +21,25 @@ export const STOCK_CATEGORY_LABELS: Record<StockCategoryKey, string> = {
 export const STOCK_MOVEMENT_REASON_KEYS = ['RECEIVE', 'CONSUME', 'ADJUST'] as const;
 export type StockMovementReasonKey = (typeof STOCK_MOVEMENT_REASON_KEYS)[number];
 
-export const STOCK_MOVEMENT_REASON_LABELS: Record<StockMovementReasonKey, string> = {
+// What a movement can say, as opposed to what someone can log: an item's
+// starting quantity is written once, when the item is created.
+export const STOCK_HISTORY_REASON_KEYS = [...STOCK_MOVEMENT_REASON_KEYS, 'OPENING'] as const;
+export type StockHistoryReasonKey = (typeof STOCK_HISTORY_REASON_KEYS)[number];
+
+export const STOCK_MOVEMENT_REASON_LABELS: Record<StockHistoryReasonKey, string> = {
+  OPENING: 'Starting quantity',
   RECEIVE: 'Received',
   CONSUME: 'Consumed',
   ADJUST: 'Adjusted (miscount correction)',
 };
+
+// Whether an item's movements add up to its stored quantity.
+export const STOCK_RECORDS_STATUS_KEYS = [
+  'AGREES',
+  // The app disagrees with itself: something changed one without the other.
+  'DISAGREES',
+  // They don't add up, but the starting quantity was never recorded, so
+  // that proves nothing.
+  'NO_OPENING',
+] as const;
+export type StockRecordsStatusKey = (typeof STOCK_RECORDS_STATUS_KEYS)[number];

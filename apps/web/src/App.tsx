@@ -18,6 +18,7 @@ import { ResortSettingsPage } from './routes/ResortSettingsPage.js';
 import { RolesPage } from './routes/RolesPage.js';
 import { SessionsPage } from './routes/SessionsPage.js';
 import { ShiftsPage } from './routes/ShiftsPage.js';
+import { StockLogPage } from './routes/StockLogPage.js';
 import { StockPage } from './routes/StockPage.js';
 import { UnitsPage } from './routes/UnitsPage.js';
 import { UsersPage } from './routes/UsersPage.js';
@@ -129,6 +130,14 @@ export function App() {
                     element={
                       <RequirePermission permission="stock:read">
                         <StockPage />
+                      </RequirePermission>
+                    }
+                  />
+                  <Route
+                    path="/stock/log"
+                    element={
+                      <RequirePermission permission="stock:read">
+                        <StockLogPage />
                       </RequirePermission>
                     }
                   />

@@ -6,14 +6,20 @@ import {
   createStockMovementSchema,
   listStockItemsQuerySchema,
   listStockMovementsQuerySchema,
+  stockExportQuerySchema,
+  stockTotalsQuerySchema,
   updateStockItemSchema,
 } from './schema.js';
 import {
   createStockItem,
   createStockMovement,
   deleteStockItem,
+  exportStockMovements,
   listStockItems,
+  listStockMovementFilters,
   listStockMovements,
+  reconcileStockItem,
+  totalStockMovements,
   updateStockItem,
 } from './service.js';
 
@@ -77,11 +83,50 @@ stockRouter.delete(
   }),
 );
 
+// Spec.md §13 decision 92: one item's history, and the log of all of them.
+stockRouter.get(
+  '/stock-items/:id/reconciliation',
+  requirePermission('stock:read'),
+  asyncHandler(async (req, res) => {
+    res.status(200).json({ reconciliation: await reconcileStockItem(req.params.id as string) });
+  }),
+);
+
 stockRouter.get(
   '/stock-movements',
   requirePermission('stock:read'),
   asyncHandler(async (req, res) => {
-    const query = listStockMovementsQuerySchema.parse(req.query);
-    res.status(200).json({ stockMovements: await listStockMovements(query) });
+    res.status(200).json(await listStockMovements(listStockMovementsQuerySchema.parse(req.query)));
+  }),
+);
+
+stockRouter.get(
+  '/stock-movements/filters',
+  requirePermission('stock:read'),
+  asyncHandler(async (_req, res) => {
+    res.status(200).json(await listStockMovementFilters());
+  }),
+);
+
+stockRouter.get(
+  '/stock-movements/totals',
+  requirePermission('stock:read'),
+  asyncHandler(async (req, res) => {
+    res.status(200).json({ totals: await totalStockMovements(stockTotalsQuerySchema.parse(req.query)) });
+  }),
+);
+
+// Both, like every other CSV: seeing stock and taking a file away are
+// granted apart.
+stockRouter.get(
+  '/stock-movements/export',
+  requirePermission('stock:read'),
+  requirePermission('report:export'),
+  asyncHandler(async (req, res) => {
+    const query = stockExportQuerySchema.parse(req.query);
+    const csv = await exportStockMovements(query);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="stock-${query.kind}-${query.from}-to-${query.to}.csv"`);
+    res.status(200).send(csv);
   }),
 );

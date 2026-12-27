@@ -4,9 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mockPrisma = {
   user: { findFirst: vi.fn() },
   stockItem: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
-  stockMovement: { findMany: vi.fn(), create: vi.fn() },
+  stockMovement: { findMany: vi.fn(), create: vi.fn(), count: vi.fn() },
   auditLog: { create: vi.fn(), count: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
-  $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+  $transaction: vi.fn(),
+  $queryRaw: vi.fn(),
 };
 
 vi.mock('../../../src/lib/prisma.js', () => ({ prisma: mockPrisma }));
@@ -70,7 +71,9 @@ beforeEach(() => {
   mockPrisma.auditLog.findFirst.mockResolvedValue(null);
   mockPrisma.auditLog.count.mockResolvedValue(0);
   mockPrisma.auditLog.findMany.mockResolvedValue([]);
-  mockPrisma.$transaction.mockImplementation(async (ops: Promise<unknown>[]) => Promise.all(ops));
+  mockPrisma.$transaction.mockImplementation(async (work: Promise<unknown>[] | ((tx: unknown) => unknown)) => (typeof work === 'function' ? work(mockPrisma) : Promise.all(work)));
+  mockPrisma.$queryRaw.mockResolvedValue([]);
+  mockPrisma.stockMovement.count.mockResolvedValue(0);
 });
 
 describe('POST /api/v1/stock-items', () => {
@@ -245,7 +248,7 @@ describe('DELETE /api/v1/stock-items/:id', () => {
     expect(deleteRes.status).toBe(204);
 
     mockPrisma.stockMovement.findMany.mockResolvedValue([
-      fakeStockMovement({ id: 'movement_1', stockItemId: 'stock_1', delta: '10.00', reason: 'RECEIVE' }),
+      fakeStockMovement({ id: 'movement_1', stockItemId: 'stock_1', delta: '10.00', reason: 'RECEIVE', stockItem: { id: 'stock_1', name: 'x', unitOfMeasure: 'pack', deletedAt: new Date() } }),
     ]);
     const historyRes = await request(createApp())
       .get('/api/v1/stock-movements?stockItemId=stock_1')
@@ -422,7 +425,7 @@ describe('GET /api/v1/stock-movements', () => {
     async (roleKey) => {
       mockPrisma.user.findFirst.mockResolvedValue(userWithRole(roleKey));
       mockPrisma.stockMovement.findMany.mockResolvedValue([fakeStockMovement()]);
-      const res = await request(createApp()).get('/api/v1/stock-movements').set('Cookie', authCookie());
+      const res = await request(createApp()).get('/api/v1/stock-movements?from=2026-12-01&to=2026-12-31').set('Cookie', authCookie());
       expect(res.status).toBe(200);
       expect(res.body.stockMovements).toHaveLength(1);
     },
@@ -430,7 +433,7 @@ describe('GET /api/v1/stock-movements', () => {
 
   it('refuses a role with no stock:* access at all', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_STAFF'));
-    const res = await request(createApp()).get('/api/v1/stock-movements').set('Cookie', authCookie());
+    const res = await request(createApp()).get('/api/v1/stock-movements?from=2026-12-01&to=2026-12-31').set('Cookie', authCookie());
     expect(res.status).toBe(403);
   });
 });
@@ -507,5 +510,38 @@ describe('listLowStockItems', () => {
     ]);
     const result = await listLowStockItems();
     expect(result).toEqual([]);
+  });
+});
+
+describe('The stock log (decision 92)', () => {
+  const get = (path: string) => request(createApp()).get(`/api/v1${path}`).set('Cookie', authCookie());
+  const range = 'from=2026-12-01&to=2026-12-31';
+
+  it.each([
+    ['/stock-movements', 'nothing chosen'],
+    ['/stock-movements?from=2026-12-01', 'half a range'],
+    ['/stock-movements?from=2026-12-31&to=2026-12-01', 'a range backwards'],
+    ['/stock-movements?from=2026-02-30&to=2026-03-01', 'a date that does not exist'],
+    [`/stock-movements?${range}&reason=TRANSFER`, 'a reason nothing can log'],
+    [`/stock-movements?${range}&limit=500`, 'too many at once'],
+    ['/stock-movements/totals', 'totals of everything'],
+    ['/stock-movements/totals?from=2025-01-01&to=2026-12-31', 'too long a range'],
+  ])('refuses %s: %s', async (path) => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('OWNER'));
+    expect((await get(path)).status).toBe(422);
+    expect(mockPrisma.stockMovement.findMany).not.toHaveBeenCalled();
+  });
+
+  it.each([['OWNER', 200], ['RESORT_MANAGER', 200], ['STOCK_MANAGER', 403], ['RESORT_STAFF', 403]])('lets %s export: %i', async (role, status) => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole(role));
+    mockPrisma.stockMovement.findMany.mockResolvedValue([]);
+    const res = await get(`/stock-movements/export?kind=movements&${range}`);
+    expect(res.status).toBe(status);
+    if (status === 200) expect(res.headers['content-disposition']).toContain('stock-movements-2026-12-01-to-2026-12-31.csv');
+  });
+
+  it.each(['/stock-movements/filters', `/stock-movements/totals?${range}`, `/stock-movements?${range}`, '/stock-items/x/reconciliation'])('needs stock:read for %s', async (path) => {
+    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_STAFF'));
+    expect((await get(path)).status).toBe(403);
   });
 });

@@ -1,10 +1,11 @@
 # Stock movement history: design
 
-Status: **proposed, not built.** Questions are in section 8.
+Status: **built** (spec.md §13 decision 92), with two changes from the first draft: the
+starting quantity is a movement, not a column (section 2), and the stock list marks
+items whose records don't agree (section 4).
 
 Two uses: finding out why a count looks wrong (one item), and reporting what
-was used (all items). Both read `GET /stock-movements`, which nothing calls
-today, so its response can change freely.
+was used (all items). Both read `GET /stock-movements`.
 
 ## 1. What was checked
 
@@ -15,29 +16,35 @@ today, so its response can change freely.
 | Which reasons can occur? | `RECEIVE`, `CONSUME` and `ADJUST`. **`TRANSFER` can't**: the API refuses it and items have no location. The filter uses the same shared list as the form, so it won't offer it. |
 | Can the owner read stock? | **Yes**: Owner, Resort Manager and System Admin have `stock:read` by default, and Stock Manager has everything. Grants can be edited on the Roles page, so check the live system there. |
 | Do movements carry a work order? | **Never today.** The column exists, but nothing fills it in and the form has no field for it. |
-| Do the movements add up to `currentQty`? | **Not for most items.** See section 2. |
+| Do the movements add up to `currentQty`? | **Not before this.** See section 2. |
 
 ## 2. The starting quantity is not a movement
 
-"Add an item" writes "Starting quantity" straight into `currentQty` and records
+"Add an item" wrote "Starting quantity" straight into `currentQty` and recorded
 no movement. An item started at 40, then −3 and +10, holds 47 while its movements
 add up to 7. Compared as they stand, every item given a starting quantity would
 be flagged, and a real discrepancy would be lost among them.
 
-**Proposal:** add `StockItem.openingQty`, set once at creation and never edited.
-The check becomes:
+**The starting quantity is now the item's first movement**, with its own reason,
+`OPENING`. The first draft proposed a separate column, to keep the starting
+quantity out of "Received". The totals already split by reason, so it can be kept
+apart there, and a movement needs only one rule:
 
-    openingQty + every movement = currentQty
+    every movement added up = currentQty
 
-- **Not an opening movement.** Any existing reason would distort the report:
-  "Received" would count stock that never arrived in that month.
-- **Existing items** are filled in from the audit log, which recorded the
-  quantity each item was created with. A one-off script does this and lists any
-  item it can't fill in.
-- **No audit entry** (an item added directly to the database): `openingQty` stays
-  empty and the screen says the starting quantity was never recorded. It is never
-  worked out backwards from today's figure, which would hide the very mismatch
-  being looked for.
+It also records who set it, which nothing did before.
+
+- **Creating an item** saves the item and its opening movement together or not at
+  all. An item started at 0 gets one too, so a missing one always means "never
+  recorded".
+- **It can't be logged from the form.** The API refuses it.
+- **Existing items** get theirs from the audit log's record of their creation, with
+  that entry's person and time, and a note saying it was added later. A one-off
+  script does this and lists any item it can't fill in.
+- **No audit entry**, or one without a quantity or a person: nothing is created, and
+  the screen says the starting quantity was never recorded. It is never worked out
+  backwards from today's figure. That would hide the very mismatch being looked
+  for, and an invented movement would look like evidence.
 
 ## 3. Endpoint
 
@@ -47,7 +54,7 @@ The check becomes:
 |---|---|
 | `from`, `to` | Manila dates, both included. 23:30 on the 31st belongs to the 31st. |
 | `stockItemId` | Kept. |
-| `reason` | One of the three real reasons. |
+| `reason` | One of the three that can be logged, or `OPENING`. |
 | `actorId` | Who logged it. |
 | `limit` | 50 by default, 200 at most. |
 | `cursor` | Where the last page ended. |
@@ -58,20 +65,27 @@ The check becomes:
   seen rather than by page number, so a movement logged while someone is reading
   doesn't repeat or skip a row.
 - **Returns** the rows, the next cursor and the number of matching movements.
-- `GET /stock-movements/people` lists who has logged movements, for the filter.
-  Stock readers can't necessarily read the user list.
+- `GET /stock-movements/filters` lists who has logged movements, and every item
+  including deleted ones that have movements. Stock readers can't necessarily read
+  the user list, and the catalog leaves deleted items out.
 - **Indexes:** (`stockItemId`, `createdAt`, `id`) replaces the one on
   `stockItemId`, and (`createdAt`, `id`) is added.
 
 `GET /stock-items/:id/reconciliation` returns the starting quantity, the sum of
 all movements, the stored quantity and the difference. It reads them in one
 statement, so a movement logged at that moment can't look like a mismatch.
+`GET /stock-items` returns the same check for each item.
 
 **Running balance:** worked out by the database over the item's whole history,
 before any filter or paging. A page or a filter changes which rows are shown,
 never the balance on them. Only returned when one item is asked for.
 
 ## 4. Screen one: an item's history
+
+**The stock list answers "is anything off?" first.** Above the list, a warning names
+each item whose records don't agree, and its row says so too. When nothing is off,
+it says every item's records agree. An item whose starting quantity was never
+recorded is counted apart: it can't be checked, which is not the same as wrong.
 
 On the Stock page the item's name becomes a button. It opens a panel over the
 list, as opening a room does, so the reader stays where they were.
@@ -88,7 +102,7 @@ list, as opening a room does, so the reader stays where they were.
     Date and time         Change  Balance  Reason     Who       Note
     Sat, Dec 26, 3:10 PM    +10      47    Received   M. Cruz   Delivery
     Fri, Dec 25, 9:02 AM     −3      37    Consumed   J. Santos Rooms 4, 5
-    Starting quantity                40
+    Tue, Dec 1, 8:00 AM      40      40    Starting quantity  M. Cruz
 
     [Show older]
 
@@ -124,6 +138,8 @@ counting the shelf again won't explain it.
 - **Used counts "Consumed" only.** Corrections are shown apart, up and down
   separately, because +5 and −5 would otherwise cancel out to nothing. A large
   "corrected down" can be use that nobody logged, which the owner should see.
+- **Starting quantity has its own column**, shown only when an item was added in the
+  period. Otherwise Net wouldn't add up.
 - **No total across items**: pieces and bottles don't add up.
 - **Deleted items stay in the log**, marked "(deleted)". Their stock was used.
 - Item names and units are today's. Renaming an item renames its past rows.
@@ -134,16 +150,12 @@ range is limited to 366 days. Times are in Manila time.
 
 ## 6. What does not change
 
-- How movements are logged, except that creating an item also saves
-  `openingQty`.
+- How movements are logged, except that creating an item also saves its opening
+  movement.
 - Roles and permissions.
 - The dashboard's low-stock list.
 
-## 7. Building it
-
-1. `openingQty`, the script and the indexes; the endpoint, totals and check.
-2. The item history panel.
-3. The stock log and CSV.
+## 7. Deploying and tests
 
 Deploying needs `npx prisma db push`, then the script once.
 
@@ -153,16 +165,13 @@ with the right sign; an item with a starting quantity *not* flagged; totals that
 include rows beyond the first page. The balance and the check run on real
 Postgres.
 
-## 8. Questions
+## 8. Answers
 
-1. **Clearing a mismatch.** An adjustment moves the history and the stored figure
-   by the same amount, so nothing in the app can bring them back together.
-   Proposed: leave the warning in place for now. A "mark as explained" button
-   would be a separate piece of work.
-2. **Work orders.** Nothing links a movement to one today. Proposed: show it if
-   present, and leave out adding a field to the movement form unless the client
-   wants it.
-3. **For the client: who may export?** Every other CSV needs `report:export`,
-   which the Owner, Resort Manager and System Admin have and the Stock Manager
-   doesn't. Proposed: keep to that rule, so a Stock Manager can see the log but
-   not export it.
+1. **Clearing a mismatch.** An adjustment moves the history and the stored figure by
+   the same amount, so nothing in the app can bring them back together. The warning
+   stays. A "mark as explained" button would be separate work.
+2. **Work orders.** Shown when a movement has one. No field on the form, and nothing
+   writes one today.
+3. **Who may export?** `report:export`, like every other CSV: the Owner, Resort
+   Manager and System Admin, not the Stock Manager. **The client has been asked**
+   whether the Stock Manager should be included.

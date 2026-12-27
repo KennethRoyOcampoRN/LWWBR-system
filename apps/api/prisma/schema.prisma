@@ -1648,6 +1648,9 @@ enum StockMovementReason {
   CONSUME
   ADJUST
   TRANSFER
+  // What an item started with. Written once, when the item is created, so
+  // that an item's movements always add up to its currentQty.
+  OPENING
 }
 
 enum StockRequestStatus {
@@ -1678,6 +1681,7 @@ model StockMovement {
   stockItemId String
   delta       Decimal             @db.Decimal(12, 2)
   reason      StockMovementReason
+  // Written by nothing today (spec.md §13 decision 92).
   workOrderId String?
   actorId     String
   note        String?
@@ -1686,7 +1690,8 @@ model StockMovement {
   stockItem StockItem @relation(fields: [stockItemId], references: [id])
   actor     User      @relation(fields: [actorId], references: [id])
 
-  @@index([stockItemId])
+  @@index([stockItemId, createdAt, id])
+  @@index([createdAt, id])
 }
 
 model StockRequest {
