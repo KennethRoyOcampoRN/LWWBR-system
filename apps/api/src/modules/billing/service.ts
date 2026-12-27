@@ -243,7 +243,7 @@ export async function postFolioCharge(bookingId: string, input: PostFolioChargeI
     const { chargeId, warning } =
       input.chargeType === 'DAY_TOUR'
         ? await chargeDayTour(booking, input.sourceId, input.ratePlanId, input.confirmRatePlanMismatch, actor)
-        : await chargeRoomNights(bookingId, input.sourceId, input.ratePlanId, input.checkOutDate, actor, input.confirmResortSold);
+        : await chargeRoomNights(bookingId, input.sourceId, input.ratePlanId, input.checkOutDate, actor);
     const charge = await prisma.folioCharge.findUniqueOrThrow({ where: { id: chargeId } });
     return { ...folioChargeToJson(charge), warning };
   }

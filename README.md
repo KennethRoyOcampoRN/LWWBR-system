@@ -9759,9 +9759,7 @@ room bookings.
 
 **Step 2, booking and charging (78).** Cashier → New pre-arrival booking: pick
 an exclusive plan, enter the total guests, and leave rooms for arrival if
-they aren't known. If another booking holds a room on any of those nights,
-the cashier sees which rooms, who and when, and must confirm. Two exclusive
-bookings can't share a night, and exclusive day tours are refused.
+they aren't known. Exclusive day tours are refused.
 
 **Step 3, changes during the stay (79).** Assigning, moving or checking out
 rooms changes how many guests are extra. The cashier is asked for the guest
@@ -9776,12 +9774,11 @@ change its rate plan.
 Before the first booking, add an exclusive plan and check each room type's
 capacity in Setup: Rooms. Extra guests are counted against it.
 
-**Warning on nights already sold (81).** Booking an ordinary guest, checking in
-a walk-up, adding a room, or setting a later checkout date now warns when
-someone has the whole resort on those nights. It names the guest, booking
-number and dates, and the cashier must confirm to go on. Day tours count too.
-A walk-up has no checkout date, so if the resort is sold within the next 14
-days the check-in goes through with a note saying from when. No database
+**Availability is not checked (82).** The resort's website owns the calendar,
+and the cashier checks it before giving out a room. Every check of one
+booking's nights against another's has been removed: the exclusive booking's
+warnings about other guests, the refusal of two exclusive bookings on one
+night, and the short-lived warning on ordinary bookings (81). No database
 change.
 
 Also fixed: "Check in anyway" on a room that isn't Ready sent the check-in

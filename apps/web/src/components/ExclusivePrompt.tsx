@@ -5,8 +5,7 @@ import { Field, INPUT_CLASSES } from './Field.js';
 import { formatPeso } from './RoomNights.js';
 
 // The question the server asks before it changes an exclusive booking
-// (spec.md §13 decisions 78 to 80): other guests in the resort, the guest
-// count, and what the extra guests will cost. The numbers all come from the
+// (spec.md §13 decisions 78 to 80): the guest count, and what the extra guests will cost. The numbers all come from the
 // server; this only shows them and sends the answer back.
 
 export type BracketChoice = { kind: 'AUTO' } | { kind: 'KEEP' } | { kind: 'PRICE'; unitPrice: number; reason: string };
@@ -37,12 +36,8 @@ export interface ExclusiveQuestion {
   notes: string[];
 }
 
-// RESORT_SOLD is the other direction (decision 81): an ordinary guest on nights
-// somebody has the whole resort.
-const QUESTION_CODES = ['EXCLUSIVE_CHANGE', 'EXCLUSIVE_CONFIRM', 'RESORT_SOLD'];
-
 export function exclusiveQuestion(err: unknown, answered: ExclusiveAnswer): ExclusiveQuestion | null {
-  if (!(err instanceof ApiRequestError) || !QUESTION_CODES.includes(err.code)) return null;
+  if (!(err instanceof ApiRequestError) || (err.code !== 'EXCLUSIVE_CHANGE' && err.code !== 'EXCLUSIVE_CONFIRM')) return null;
   const details = (err.details ?? {}) as Partial<ExclusiveQuestion>;
   return {
     message: err.message,
@@ -71,7 +66,8 @@ export function ExclusivePrompt({
   question: ExclusiveQuestion;
   busy: boolean;
   confirmLabel: string;
-  // Off where the form around it already has the guest count.
+  // Off where the form around it already has the guest count. A typed price
+  // is then the whole answer, with no totals to come back and confirm.
   asksGuests?: boolean;
   onAnswer: (answer: ExclusiveAnswer) => void;
   onCancel: () => void;
@@ -164,7 +160,7 @@ export function ExclusivePrompt({
       )}
       <div className="flex flex-wrap gap-2">
         <Button disabled={busy} onClick={submit}>
-          {busy ? 'Working…' : isSameAnswer ? confirmLabel : 'Work it out'}
+          {busy ? 'Working…' : isSameAnswer || !asksGuests ? confirmLabel : 'Work it out'}
         </Button>
         <Button variant="secondary" disabled={busy} onClick={onCancel}>
           Cancel

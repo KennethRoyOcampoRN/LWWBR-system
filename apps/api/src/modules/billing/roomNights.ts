@@ -5,7 +5,6 @@ import { roundMoney, sumMoney } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { resolvePlanForNight } from '../rateplans/nightPlans.js';
 import { amountOfCharge, inRoomTransaction, loadPostedCharges, syncCharges, type NightRate, type PostedCharge, type RateBand, type Tx } from './chargeSync.js';
-import { describeSold, findSoldNights, requireResortNotSold } from './exclusiveConflicts.js';
 import {
   amountOf,
   countOf,
@@ -409,7 +408,7 @@ function nightsToCharge(room: RoomFolio, typedCheckOut?: string): string[] {
   return dates.filter((d) => !room.nights.get(d)?.chargeId);
 }
 
-export async function chargeRoomNights(bookingId: string, bookingUnitId: string, fallbackPlanId: string, typedCheckOut: string | undefined, actor: BillingActor, confirmResortSold = false) {
+export async function chargeRoomNights(bookingId: string, bookingUnitId: string, fallbackPlanId: string, typedCheckOut: string | undefined, actor: BillingActor) {
   const room = { ...(await requireRoomFolio(bookingId, bookingUnitId)), fallbackPlanId };
   if (room.dayTour) {
     throw new ApiError(409, 'ALREADY_CHARGED', `${room.unit.code} is already charged as a day tour. Revert that charge first.`);
@@ -420,7 +419,6 @@ export async function chargeRoomNights(bookingId: string, bookingUnitId: string,
   }
   const { nights, gaps } = priceNights(room, dates, await loadPricingPlans(), room.nights);
   if (gaps.length > 0) throw gapError([{ room, gaps }]);
-  if (!room.end && typedCheckOut) await requireResortNotSold(addedNights(room, typedCheckOut), confirmResortSold);
 
   const chargeId = await inRoomTransaction(async (tx) => {
     if (!room.occupiedFrom || !room.end) {
@@ -434,15 +432,6 @@ export async function chargeRoomNights(bookingId: string, bookingUnitId: string,
     return written.find((w) => w.band.nights.some((n) => n.date === dates[0]))!.chargeId;
   });
   return { chargeId, warning: warningFor(room, nights) };
-}
-
-// The nights a new checkout date adds. With no date yet the guest already has
-// tonight, which was checked when they were given the room.
-function addedNights(room: RoomFolio, checkOut: string) {
-  const tomorrow = addDays(manilaDateKey(new Date()), 1);
-  const from = room.end ?? (room.start < tomorrow ? tomorrow : room.start);
-  // Never the same day twice, which would read as a day tour.
-  return { bookingId: room.bookingId, from, to: checkOut > from ? checkOut : addDays(from, -1) };
 }
 
 export interface RoomPreviewLine extends ChargeLine {
@@ -881,12 +870,6 @@ export async function changeCheckoutDate(bookingId: string, bookingUnitId: strin
         notes: [...notices.map((n) => n.message), ...droppedPrices],
       };
     }
-  }
-  // One question for a charged room: the new amounts, and who has the resort.
-  if (!proposal) await requireResortNotSold(addedNights(room, checkOut), confirm);
-  else if (!confirm) {
-    const sold = await findSoldNights(addedNights(room, checkOut));
-    if (sold.length > 0) proposal.notes.unshift(describeSold(sold));
   }
   if (proposal && !confirm) {
     throw new ApiError(

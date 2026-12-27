@@ -212,7 +212,7 @@ describe('a booking with the whole resort', () => {
 
   it('asks for the guests when switching from room rates', async () => {
     const ui = await open(false);
-    questions = [{ code: 'EXCLUSIVE_CONFIRM', message: 'How many guests are there in total, children included?', details: { guests: null, needsPrice: false, conflicts: [], notes: [] } }];
+    questions = [{ code: 'EXCLUSIVE_CONFIRM', message: 'How many guests are there in total, children included?', details: { guests: null, needsPrice: false, notes: [] } }];
     await ui.selectOptions(screen.getByLabelText('Rate plan'), 'x1');
     await screen.findByText('How many guests are there in total, children included?');
     await click(ui, 'Work it out');

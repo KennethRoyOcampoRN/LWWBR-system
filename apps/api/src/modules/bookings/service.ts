@@ -9,7 +9,7 @@ import {
 } from '@lwwbr/shared';
 import { getRealtimeAdapter } from '../../adapters/realtime/index.js';
 import { ApiError } from '../../lib/apiError.js';
-import { formatNight, manilaDateKey, resolveManilaDate, startOfManilaDay } from '../../lib/manilaDate.js';
+import { manilaDateKey, resolveManilaDate, startOfManilaDay } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
 // First real cross-module import in this codebase — see
 // applyAutomaticUnitStatusChange's own doc comment in units/service.ts
@@ -22,11 +22,11 @@ import { applyAutomaticUnitStatusChange } from '../units/service.js';
 // does — one computation, not two independently-maintained ones.
 import { inRoomTransaction } from '../billing/chargeSync.js';
 import { exclusiveRoomStay, planExclusiveChange, type ExclusiveChangeInput, type ExclusiveChangePlan } from '../billing/exclusiveChanges.js';
-import { findResortSoldSoon, findRoomConflicts, requireNoSharedNumber, requireResortNotSold } from '../billing/exclusiveConflicts.js';
 import { asNotice, emptyFolio, isExclusivePlan, loadExclusiveFolio, planNewExclusive, requireExclusiveFolio, sleepsOf, syncExclusive } from '../billing/exclusiveNights.js';
 import { describeRoomMove, planRoomMove, requireNightsPriceable } from '../billing/roomNights.js';
 import type { RoomChargeNotice } from '../billing/roomPricing.js';
 import { getFolioOutstandingBalance, postFolioCharge } from '../billing/service.js';
+import { requireNoSharedNumber } from '../billing/sharedBookingNumber.js';
 import { requirePlanCoversRooms } from '../rateplans/service.js';
 import { newBookingContact } from './guestContact.js';
 import type {
@@ -89,7 +89,7 @@ async function tryAutoPostRoomCharge(
   try {
     const { warning } = await postFolioCharge(
       bookingId,
-      { source: 'ROOM', sourceId: room.bookingUnitId, ratePlanId, chargeType, confirmRatePlanMismatch: false, confirmResortSold: false },
+      { source: 'ROOM', sourceId: room.bookingUnitId, ratePlanId, chargeType, confirmRatePlanMismatch: false },
       { id: actor.id },
     );
     return warning ? { unitCode: room.unitCode, message: warning } : null;
@@ -292,11 +292,6 @@ export async function checkInBooking(input: CheckInBookingInput, actor: BookingA
     }
   }
 
-  // Tonight only: a walk-up has no checkout date (decision 81).
-  const today = manilaDateKey(new Date());
-  const firstNight = input.checkInDate > today ? input.checkInDate : today;
-  await requireResortNotSold({ from: firstNight, to: firstNight }, input.confirmResortSold);
-
   // type/source are constants, not collected by the new form — see the
   // Prisma schema's own comment on Booking for why they're kept rather
   // than dropped (a later milestone may still want them).
@@ -335,11 +330,6 @@ export async function checkInBooking(input: CheckInBookingInput, actor: BookingA
       const notice = await tryAutoPostRoomCharge(booking.id, { bookingUnitId: bu.id, unitCode }, input.ratePlanId, input.chargeType, actor);
       if (notice) roomChargeNotices.push(notice);
     }
-  }
-
-  const soldSoon = input.chargeType === 'DAY_TOUR' ? undefined : await findResortSoldSoon();
-  if (soldSoon) {
-    roomChargeNotices.push({ unitCode: 'Whole resort', message: `booked by ${soldSoon.guestName} (${soldSoon.referenceNo}) from ${formatNight(soldSoon.from)}. This guest should check out by then.` });
   }
 
   await prisma.checkInRecord.create({
@@ -497,8 +487,6 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
     }
   }
 
-  await requireResortNotSold({ from: input.checkInDate, to: input.checkOutDate }, input.confirm);
-
   const booking = await prisma.booking.create({
     data: {
       referenceNo: input.externalBookingId,
@@ -552,7 +540,7 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
 
 // The whole resort for one party (spec.md §13 decision 78). Rooms can be
 // left out until the guests arrive; the nightly price doesn't depend on
-// them. Priced and checked against other bookings before anything is written.
+// them. Priced before anything is written.
 async function createExclusiveBooking(input: CreatePreArrivalBookingInput, plan: { id: string }, actor: BookingActor) {
   // The client's decision, not a missing feature: exclusive use is sold by
   // the night only.
@@ -571,7 +559,7 @@ async function createExclusiveBooking(input: CreatePreArrivalBookingInput, plan:
   const stay = { from: input.checkInDate, to: input.checkOutDate };
   const rooms = units.map((u) => ({ bookingUnitId: u.id, unitCode: u.code, sleeps: sleepsOf(u), ...stay, isReleased: false }));
   const guests = input.exclusiveGuests;
-  const { nights, notices } = await planNewExclusive({ fallbackPlanId: plan.id, guests, ...stay, rooms, bracket: input.bracket, confirm: input.confirm });
+  const { nights, notices } = await planNewExclusive({ fallbackPlanId: plan.id, guests, ...stay, rooms, bracket: input.bracket });
 
   const occupiedFrom = resolveManilaDate(input.checkInDate);
   const occupiedTo = resolveManilaDate(input.checkOutDate);
@@ -1179,7 +1167,6 @@ export async function addUnitToBooking(bookingId: string, input: AddUnitToBookin
   const unit = await requireAvailableUnitForNewAssignment(input.unitId);
   const now = new Date();
   const { occupiedFrom, occupiedTo } = resolveAddedRoomStay(booking, input.chargeType, now);
-  await requireResortNotSold({ bookingId, from: manilaDateKey(occupiedFrom), to: manilaDateKey(occupiedTo ?? occupiedFrom) }, input.confirmResortSold);
   const bookingUnit = await prisma.bookingUnit.create({
     data: { bookingId, unitId: unit.id, occupiedFrom, occupiedTo, pax: input.pax ?? null },
   });
@@ -1214,8 +1201,6 @@ const NO_EXCLUSIVE_ANSWER: ExclusiveChangeInput = { bracket: { kind: 'AUTO' }, c
 
 // Rooms for an exclusive booking (spec.md §13 decision 79). Nothing is
 // charged for a room; capacity goes up, so the extra-guest step may move.
-// Checks the rest of the resort again: other guests may have been given
-// rooms since the booking was made.
 export async function assignExclusiveRooms(bookingId: string, input: AssignExclusiveRoomsInput, actor: BookingActor) {
   const folio = await requireExclusiveFolio(bookingId);
   if (BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY.includes(folio.status as BookingStatusKey)) {
@@ -1226,9 +1211,8 @@ export async function assignExclusiveRooms(bookingId: string, input: AssignExclu
   for (const id of input.unitIds) units.push(await requireAvailableUnitForNewAssignment(id));
 
   const stay = exclusiveRoomStay(folio);
-  const conflicts = await findRoomConflicts({ bookingId, from: folio.start, to: folio.end });
   const added = units.map((u) => ({ bookingUnitId: '', unitCode: u.code, sleeps: sleepsOf(u), ...stay, isReleased: false }));
-  const plan = await planExclusiveChange(folio, [...folio.rooms, ...added], input, conflicts);
+  const plan = await planExclusiveChange(folio, [...folio.rooms, ...added], input);
   const dates = { occupiedFrom: resolveManilaDate(stay.from), occupiedTo: resolveManilaDate(stay.to) };
   await inRoomTransaction(async (tx) => {
     for (const u of units) await tx.bookingUnit.create({ data: { bookingId, unitId: u.id, ...dates, pax: null } });

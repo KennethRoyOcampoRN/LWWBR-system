@@ -202,16 +202,10 @@ the nightly price is charged and extra guests are not, and the screen says
 so. Otherwise every guest of a booking made ahead would be "extra". Rooms are
 assigned together in one step for the same reason.
 
-**Rooms held by someone else.** Checked when an exclusive booking is made,
-when rooms are assigned to it, when its checkout date is extended, and when a
-room booking becomes exclusive.
-
-- *Rooms held by another booking:* the cashier sees each room, guest and
-  dates, and must confirm. Not refused, because a walk-up guest has no
-  checkout date, so one of them in-house would block every future exclusive
-  booking, and because only the resort can say whether that guest may stay on.
-- *Another exclusive booking on the same nights:* refused. Two parties can't
-  both have the whole resort, and its dates are always known.
+**Other bookings on the same nights are not checked.** An earlier version
+warned about rooms held by others and refused two exclusive bookings on one
+night. Both were removed (spec.md §13 decision 82): the resort's website owns
+availability, and the cashier checks it before giving out a room.
 
 **The nightly price and the extra-guest step are separate charges,** not a
 charge with a line under it. If the step hung off the nightly price, a step

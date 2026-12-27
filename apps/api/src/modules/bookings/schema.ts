@@ -59,8 +59,6 @@ export const checkInBookingSchema = z.object({
   // proceed anyway. OUT_OF_ORDER/BLOCKED/already-OCCUPIED units are
   // never overridable this way — hard blocks regardless.
   acknowledgeNotReady: z.boolean().optional().default(false),
-  // Set only after the cashier has seen RESORT_SOLD.
-  confirmResortSold: z.boolean().optional().default(false),
   // CheckInRecord's own operational-detail columns (waiver, wristbands,
   // key deposit, ID presented) aren't part of the four fields the new
   // Check-in form asks for, but the table's columns are still NOT NULL —
@@ -174,9 +172,6 @@ export const createPreArrivalBookingSchema = z.object({
   // counts of their own then.
   exclusiveGuests: z.number().int().positive().max(5000).optional(),
   bracket: bandChoiceSchema,
-  // Exclusive: other guests are in the resort. Ordinary: someone else has
-  // the whole resort (RESORT_SOLD).
-  confirm: z.boolean().optional().default(false),
 });
 export type CreatePreArrivalBookingInput = z.infer<typeof createPreArrivalBookingSchema>;
 
@@ -210,7 +205,6 @@ export const addUnitToBookingSchema = z.object({
   unitId: z.string().min(1),
   pax: z.number().int().positive().optional(),
   chargeType: z.enum(CHARGE_TYPE_KEYS).optional().default('OVERNIGHT'),
-  confirmResortSold: z.boolean().optional().default(false),
 });
 export type AddUnitToBookingInput = z.infer<typeof addUnitToBookingSchema>;
 

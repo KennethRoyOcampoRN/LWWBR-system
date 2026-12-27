@@ -3,7 +3,7 @@ import { formatNight, manilaDateKey, nightsOfStay, resolveManilaDate } from '../
 import { sumMoney } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { inRoomTransaction, type Tx } from './chargeSync.js';
-import { describeConflicts, requireNoSharedNumber, type RoomConflict } from './exclusiveConflicts.js';
+import { requireNoSharedNumber } from './sharedBookingNumber.js';
 import {
   asNotice, bandFor, capacityOn, emptyFolio, exclusiveLines, isCharged, blankNight, isGap, listDates, loadExclusivePlans, planNewExclusive, priceNight, pricingOf, requireExclusiveFolio,
   sleepsOf, sortedNights, syncExclusive, totalOf, warningsFor,
@@ -36,7 +36,6 @@ export interface ExclusiveChangeDetails {
   newAmount: number;
   canKeep: boolean;
   needsPrice: boolean;
-  conflicts: RoomConflict[];
   notes: string[];
 }
 
@@ -49,7 +48,7 @@ const isStepLine = (l: { description: string }) => l.description.startsWith('Ext
 
 // Works out the booking with `rooms` held instead, writing nothing. Throws
 // EXCLUSIVE_CHANGE with the numbers while there is anything left to ask.
-export async function planExclusiveChange(folio: ExclusiveFolio, rooms: HeldRoom[], input: ExclusiveChangeInput, conflicts: RoomConflict[] = []): Promise<ExclusiveChangePlan> {
+export async function planExclusiveChange(folio: ExclusiveFolio, rooms: HeldRoom[], input: ExclusiveChangeInput): Promise<ExclusiveChangePlan> {
   const today = manilaDateKey(new Date());
   const plans = await loadExclusivePlans();
   const guests = input.guests ?? folio.guests;
@@ -89,12 +88,11 @@ export async function planExclusiveChange(folio: ExclusiveFolio, rooms: HeldRoom
 
   const needsPrice = gaps.length > 0;
   const mustAskGuests = capacityChanged && input.guests === undefined;
-  if (needsPrice || mustAskGuests || (!input.confirm && (oldAmount !== newAmount || conflicts.length > 0))) {
+  if (needsPrice || mustAskGuests || (!input.confirm && oldAmount !== newAmount)) {
     const first = open[0];
     const oldCapacity = first?.capacity ?? null;
     const newCapacity = first ? capacityOn(rooms, first.date) : null;
     const parts = [
-      ...(conflicts.length > 0 ? [describeConflicts(conflicts)] : []),
       ...(capacityChanged ? [
             oldCapacity === null
               ? `These rooms sleep ${newCapacity}, with ${countOf(guests, 'guest')}.`
@@ -106,7 +104,7 @@ export async function planExclusiveChange(folio: ExclusiveFolio, rooms: HeldRoom
     const stepLines = (nights: ExclusiveNight[]) => exclusiveLines(nights).filter(isStepLine).map(({ description, qty, amount }) => ({ description, qty, amount }));
     const details: ExclusiveChangeDetails = {
       guests, oldCapacity, newCapacity, from: first?.date ?? null, before: stepLines(open), after: needsPrice ? [] : stepLines(newOpen), oldAmount, newAmount,
-      canKeep: open.some((n) => n.capacity !== null), needsPrice, conflicts, notes,
+      canKeep: open.some((n) => n.capacity !== null), needsPrice, notes,
     };
     throw new ApiError(409, 'EXCLUSIVE_CHANGE', parts.join(' '), details);
   }
@@ -223,10 +221,10 @@ export async function switchToExclusive(bookingId: string, plan: SwitchTarget, i
   const notes = agreed.length > 0 ? [`Prices and plans chosen for single nights in ${agreed.join(', ')} are dropped.`] : [];
   if (input.guests === undefined) {
     const counted = live.reduce((sum, u) => sum + (u.pax ?? 0), 0);
-    throw new ApiError(409, 'EXCLUSIVE_CONFIRM', ['How many guests are there in total, children included?', ...notes].join(' '), { conflicts: [], needsPrice: false, guests: counted || null, notes });
+    throw new ApiError(409, 'EXCLUSIVE_CONFIRM', ['How many guests are there in total, children included?', ...notes].join(' '), { needsPrice: false, guests: counted || null, notes });
   }
   const guests = input.guests;
-  const { nights, notices } = await planNewExclusive({ bookingId, fallbackPlanId: plan.id, guests, from: start, to: end, rooms, bracket: input.bracket, confirm: input.confirm });
+  const { nights, notices } = await planNewExclusive({ bookingId, fallbackPlanId: plan.id, guests, from: start, to: end, rooms, bracket: input.bracket });
   const departureDate = resolveManilaDate(end);
   await inRoomTransaction(async (tx) => {
     await tx.booking.update({ where: { id: bookingId }, data: { ratePlanId: plan.id, exclusiveGuests: guests, departureDate } });

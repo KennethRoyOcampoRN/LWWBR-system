@@ -296,7 +296,7 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
         checkInDate: form.checkInDate,
         checkOutDate: form.checkOutDate,
         units: rooms.map((r) => ({ unitId: r.unitId, pax: !isExclusive && r.pax ? Number(r.pax) : undefined })),
-        ...(isExclusive ? { exclusiveGuests: Number(exclusiveGuests), bracket: answer.bracket, confirm: answer.confirm } : answer.confirm ? { confirm: true } : {}),
+        ...(isExclusive ? { exclusiveGuests: Number(exclusiveGuests), bracket: answer.bracket } : {}),
         notes: form.notes.trim() || undefined,
         guestContact: { contactNo: form.contactNo, email: form.email, address: form.address },
         ratePlanId: ratePlanId || undefined,
@@ -490,7 +490,7 @@ function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
             key={JSON.stringify(question)}
             question={question}
             busy={submitting}
-            confirmLabel={isExclusive ? 'Book the whole resort anyway' : 'Book anyway'}
+            confirmLabel="Create booking"
             asksGuests={false}
             onAnswer={(answer) => void submit(answer)}
             onCancel={() => setQuestion(null)}

@@ -71,9 +71,6 @@ export const postFolioChargeSchema = z
     // bypass shape as issueReceipt's confirmDuplicateBillingNumber, never
     // defaulted true by this schema.
     confirmRatePlanMismatch: z.boolean().default(false),
-    // Set only after RESORT_SOLD: a typed checkout date that keeps the guest
-    // on nights someone has the whole resort.
-    confirmResortSold: z.boolean().default(false),
     // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): ROOM-only,
     // same shape as ratePlanId — identified explicitly by the cashier,
     // never inferred from identical check-in/check-out dates. Optional,

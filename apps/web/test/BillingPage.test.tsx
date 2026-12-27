@@ -614,7 +614,7 @@ describe('BillingPage', () => {
   });
 
   // Decision 54.
-  function mockSwitchPage(opts: { switchResult?: Record<string, unknown>; addResult?: Record<string, unknown>; resortSold?: string; onAdd?: (body: unknown) => void }) {
+  function mockSwitchPage(opts: { switchResult?: Record<string, unknown>; addResult?: Record<string, unknown>; onAdd?: (body: unknown) => void }) {
     let posted = false;
     const roomCharge = { id: 'c1', bookingId: 'booking_1', source: 'ROOM', sourceId: 'bu_1', chargeType: 'DAY_TOUR', parentChargeId: null, description: 'R01', qty: 2, unitPrice: 2500, amount: 5000, status: 'POSTED', overrides: [], hasBeenReceipted: false };
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -624,9 +624,6 @@ describe('BillingPage', () => {
       if (url.endsWith('/add-unit')) {
         posted = true;
         opts.onAdd?.(JSON.parse(init!.body as string));
-        if (opts.resortSold && !(init!.body as string).includes('confirmResortSold')) {
-          return jsonResponse(409, { error: { code: 'RESORT_SOLD', message: opts.resortSold } });
-        }
         return jsonResponse(200, opts.addResult);
       }
       if (url.endsWith('/rate-plan')) {
@@ -677,25 +674,6 @@ describe('BillingPage', () => {
     await user.click(screen.getByRole('button', { name: 'Assign room' }));
     await waitFor(() => expect(body).toEqual({ unitId: 'unit_2', pax: 4, chargeType: 'DAY_TOUR' }));
     expect(await screen.findByText(/is now on this booking\. Not charged yet — why\./)).toBeInTheDocument();
-  });
-
-  it('asks before adding a room while somebody has the whole resort, and drops the question when the room changes', async () => {
-    const user = userEvent.setup();
-    const bodies: unknown[] = [];
-    mockSwitchPage({ resortSold: 'Santos (X-1) has the whole resort.', addResult: { booking: {}, roomChargeNotices: [] }, onAdd: (b) => bodies.push(b) });
-    await user.click(await screen.findByRole('button', { name: 'Manage rooms' }));
-    const room = screen.getByLabelText('Assign another room to this booking (Ready only)');
-    await user.selectOptions(room, 'unit_2');
-    await user.click(screen.getByRole('button', { name: 'Assign room' }));
-    expect(await screen.findByText('Santos (X-1) has the whole resort.')).toBeInTheDocument();
-    await user.type(screen.getByLabelText('Guests in this room'), '3');
-    expect(screen.queryByText('Santos (X-1) has the whole resort.')).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: 'Assign room' }));
-    await user.click(await screen.findByRole('button', { name: 'Assign room anyway' }));
-    expect(await screen.findByText(/is now on this booking/)).toBeInTheDocument();
-    expect(bodies).toHaveLength(3);
-    expect(bodies[2]).toMatchObject({ unitId: 'unit_2', pax: 3, confirmResortSold: true });
   });
 
   // Decision 55.
@@ -897,25 +875,6 @@ describe('BillingPage', () => {
       await user.click(screen.getByRole('button', { name: 'Confirm new date' }));
       expect(await screen.findByText('R01 now checks out Mon, Dec 28 (last night Sun, Dec 27). 2 nights → 4 nights, ₱3,000.00 → ₱7,000.00. 1 night not charged yet — why.')).toBeInTheDocument();
       expect(calls.map((c) => c.body)).toEqual([{ checkOutDate: '2026-12-28', confirm: false }, { checkOutDate: '2026-12-28', confirm: true }]);
-    });
-
-    // Decision 81.
-    it('asks before a new checkout date reaches nights somebody has the whole resort', async () => {
-      const user = userEvent.setup();
-      const calls = openRooms(threeNights, (_url, _method, body) =>
-        body.confirm
-          ? jsonResponse(200, { roomChargeNotices: [], outcome: { unitCode: 'R01', oldCheckOut: '2026-12-25', newCheckOut: '2026-12-26', isCharged: false, billing: null } })
-          : jsonResponse(409, { error: { code: 'RESORT_SOLD', message: 'Santos (X-1) has the whole resort.' } }),
-      );
-      await manageRooms(user);
-      await user.click(await screen.findByRole('button', { name: 'Change checkout date' }));
-      fireEvent.change(screen.getByLabelText('New checkout date'), { target: { value: '2026-12-26' } });
-      await user.click(screen.getByRole('button', { name: 'Change date' }));
-      expect(await screen.findByRole('alert')).toHaveTextContent('Santos (X-1) has the whole resort.');
-      await user.click(screen.getByRole('button', { name: 'Change date anyway' }));
-      expect(await screen.findByText(/R01 now checks out Sat, Dec 26/)).toBeInTheDocument();
-      expect(screen.queryByText('Santos (X-1) has the whole resort.')).toBeNull();
-      expect(calls.map((c) => (c.body as { confirm: boolean }).confirm)).toEqual([false, true]);
     });
 
     // A click on this button used to be able to end in nothing at all

@@ -231,7 +231,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
   });
 
   // Decision 80.
-  it('books the whole resort: one guest count, no rooms needed, and other guests are named before it goes through', async () => {
+  it('books the whole resort: one guest count, no rooms needed, and a typed price when the group is above the top step', async () => {
     const user = userEvent.setup();
     const posted: Record<string, unknown>[] = [];
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -246,7 +246,7 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
       if (url.endsWith('/bookings/pre-arrival')) {
         posted.push(JSON.parse(init!.body as string));
         return posted.length === 1
-          ? jsonResponse(409, { error: { code: 'EXCLUSIVE_CONFIRM', message: 'Not empty for the whole stay: R09.', details: { conflicts: [{}], needsPrice: false, guests: 22 } } })
+          ? jsonResponse(409, { error: { code: 'EXCLUSIVE_CONFIRM', message: '22 extra guests is above the highest step.', details: { needsPrice: true, guests: 22 } } })
           : jsonResponse(201, { booking: { id: 'booking_1' }, roomChargeNotices: [] });
       }
       return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
@@ -268,10 +268,12 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
     expect(screen.getByRole('alert')).toHaveTextContent('Enter how many guests are coming in total, children included.');
     await user.type(screen.getByLabelText('Guests in total, children included'), '22');
     await user.click(screen.getByRole('button', { name: 'Create booking' }));
-    expect(await screen.findByText('Not empty for the whole stay: R09.')).toHaveAttribute('role', 'alert');
-    expect(posted[0]).toMatchObject({ ratePlanId: 'x1', exclusiveGuests: 22, units: [], confirm: false });
-    await user.click(screen.getByRole('button', { name: 'Book the whole resort anyway' }));
-    await waitFor(() => expect(posted[1]).toMatchObject({ exclusiveGuests: 22, confirm: true }));
+    expect(await screen.findByText('22 extra guests is above the highest step.')).toHaveAttribute('role', 'alert');
+    expect(posted[0]).toMatchObject({ ratePlanId: 'x1', exclusiveGuests: 22, units: [] });
+    await user.type(screen.getByLabelText('Price per night (₱)'), '15000');
+    await user.type(screen.getByLabelText('Reason for this price'), 'Agreed');
+    await user.click(screen.getByRole('button', { name: 'Create booking' }));
+    await waitFor(() => expect(posted[1]).toMatchObject({ exclusiveGuests: 22, bracket: { kind: 'PRICE', unitPrice: 15000, reason: 'Agreed' } }));
   });
 
   // Spec.md §13 decision 53: a default, not an inference — shown and
@@ -340,37 +342,5 @@ describe('CashierPage — the Cashier-tab booking picker and pre-arrival flow', 
       else expect(link).not.toBeInTheDocument();
       view.unmount();
     }
-  });
-
-  // Decision 81.
-  it('asks before an ordinary booking on nights somebody has the whole resort', async () => {
-    const user = userEvent.setup();
-    const posted: { confirm?: boolean }[] = [];
-    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.endsWith('/auth/me')) return jsonResponse(200, { user: cashierUser });
-      if (url.includes('/bookings/search')) return jsonResponse(200, { bookings: [] });
-      if (url.endsWith('/units')) return jsonResponse(200, { units: [readyUnit] });
-      if (url.includes('/rate-plans/for-new-booking')) return jsonResponse(200, { ratePlans: [], suggestedRatePlanId: null });
-      if (url.endsWith('/bookings/pre-arrival')) {
-        posted.push(JSON.parse(init!.body as string));
-        return posted.length === 1
-          ? jsonResponse(409, { error: { code: 'RESORT_SOLD', message: 'Santos (X-1) has the whole resort.', details: { sold: [] } } })
-          : jsonResponse(201, { booking: { id: 'booking_1' }, roomChargeNotices: [] });
-      }
-      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } });
-    }));
-    window.history.pushState({}, '', '/cashier');
-    render(<App />);
-    await user.click(await screen.findByRole('button', { name: 'New pre-arrival booking' }));
-    await user.type(screen.getByLabelText('Guest name'), 'Jane');
-    await user.type(screen.getByLabelText('Booking ID (from the external booking website)'), 'EXT-200');
-    await user.type(screen.getByLabelText('Check-in date'), '2026-11-10');
-    await user.type(screen.getByLabelText('Check-out date'), '2026-11-12');
-    await user.click(await screen.findByLabelText('R01 — Room 1'));
-    await user.click(screen.getByRole('button', { name: 'Create booking' }));
-    expect(await screen.findByText('Santos (X-1) has the whole resort.')).toHaveAttribute('role', 'alert');
-    await user.click(screen.getByRole('button', { name: 'Book anyway' }));
-    await waitFor(() => expect(posted.map((p) => p.confirm ?? false)).toEqual([false, true]));
   });
 });

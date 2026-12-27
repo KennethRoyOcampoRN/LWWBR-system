@@ -5,7 +5,6 @@ import { sumMoney } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { resolvePlanForNight } from '../rateplans/nightPlans.js';
 import { inRoomTransaction, loadPostedCharges, syncCharges, type ChargeTarget, type LoadedCharge, type NightRate, type RateBand, type Tx } from './chargeSync.js';
-import { describeConflicts, findRoomConflicts, type RoomConflict } from './exclusiveConflicts.js';
 import type { NightChange } from './roomNights.js';
 import { amountOf, countOf, peso, planSuffix, type BillingActor, type ChargeLine } from './roomPricing.js';
 
@@ -385,26 +384,23 @@ export async function syncExclusive(tx: Tx, folio: ExclusiveFolio, desired: Excl
 // ————————————————————————————————————————————————————————————
 
 export interface ExclusiveConfirmation {
-  conflicts: RoomConflict[];
   // Set when the group is above the plan's highest step.
   needsPrice: boolean;
   guests: number;
 }
 
 // Prices a booking that doesn't exist yet. Refuses if any night has no
-// price; asks, naming rooms and dates, if the resort isn't empty.
+// price; asks for one if the group is above the plan's highest step.
 export async function planNewExclusive(params: {
-  bookingId?: string; fallbackPlanId: string; guests: number; from: string; to: string; rooms: HeldRoom[]; bracket: BandChoice; confirm: boolean;
+  bookingId?: string; fallbackPlanId: string; guests: number; from: string; to: string; rooms: HeldRoom[]; bracket: BandChoice;
 }): Promise<{ nights: ExclusiveNight[]; notices: string[] }> {
-  const conflicts = await findRoomConflicts(params);
   const ctx: PricingContext = { ...params, plans: await loadExclusivePlans() };
   const { nights, gaps } = splitGaps(nightsOfStay(params.from, params.to).map((date) => priceNight(ctx, date, undefined, params.bracket)));
   const unpriced = gaps.filter((g) => g.code !== 'ABOVE_TOP_BRACKET');
   if (unpriced.length > 0) throw gapError(unpriced);
-  if (gaps.length > 0 || (conflicts.length > 0 && !params.confirm)) {
-    const parts = [...(conflicts.length > 0 ? [describeConflicts(conflicts)] : []), ...(gaps[0] ? [gaps[0].message] : [])];
-    const details: ExclusiveConfirmation = { conflicts, needsPrice: gaps.length > 0, guests: params.guests };
-    throw new ApiError(409, 'EXCLUSIVE_CONFIRM', `${parts.join(' ')}${gaps.length > 0 ? '' : ' Confirm to book the whole resort anyway.'}`, details);
+  if (gaps[0]) {
+    const details: ExclusiveConfirmation = { needsPrice: true, guests: params.guests };
+    throw new ApiError(409, 'EXCLUSIVE_CONFIRM', gaps[0].message, details);
   }
   return { nights, notices: warningsFor(nights) };
 }
@@ -596,8 +592,6 @@ export async function changeExclusiveCheckout(bookingId: string, checkOut: strin
     throw new ApiError(409, 'ALREADY_RECEIPTED', `${listDates(locked.map((n) => n.date))} ${locked.length === 1 ? 'is' : 'are'} already on an issued receipt, so the stay can't be shortened here. Void that receipt first, or add a discount.`);
   }
   const charged = all.filter(isCharged);
-  const conflicts = checkOut > folio.end ? await findRoomConflicts({ bookingId, from: folio.end, to: checkOut }) : [];
-  const notes = conflicts.length > 0 ? [describeConflicts(conflicts)] : [];
   const notices: string[] = [];
 
   let added: ExclusiveNight[] = [];
@@ -625,14 +619,14 @@ export async function changeExclusiveCheckout(bookingId: string, checkOut: strin
   const changesBill = added.length > 0 || dropped.some(isCharged);
   const oldAmount = sumMoney(folio.charges.map((c) => c.amount));
   const newAmount = totalOf(desired);
-  if ((changesBill || conflicts.length > 0) && !confirm) {
+  if (changesBill && !confirm) {
     throw new ApiError(
       409,
       'STAY_CHANGE',
-      `Exclusive stay: ${countOf(charged.length, 'night')} → ${countOf(desired.length, 'night')}, ${peso(oldAmount)} → ${peso(newAmount)}. ${notes.map((n) => `${n} `).join('')}Confirm to change the checkout date.`,
+      `Exclusive stay: ${countOf(charged.length, 'night')} → ${countOf(desired.length, 'night')}, ${peso(oldAmount)} → ${peso(newAmount)}. Confirm to change the checkout date.`,
       {
         unitCode: 'Exclusive stay', oldNights: charged.length, newNights: desired.length, oldAmount, newAmount, added: exclusiveLines(added),
-        notes: [...notes, ...notices, ...droppedPrices],
+        notes: [...notices, ...droppedPrices],
       },
     );
   }
