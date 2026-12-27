@@ -3209,21 +3209,23 @@ function IssuedReceiptView({
 
           <h1 className="text-center text-lg font-semibold text-ink">ACKNOWLEDGEMENT RECEIPT</h1>
 
-          {/* The client's own paper format (decision 63). Every label always
-              prints: staff write in whatever is blank by hand. */}
-          <dl className="flex flex-col gap-1.5 text-sm">
+          {/* The client's own labels (decision 63), who on the left and the
+              stay on the right (decision 97). Every label always prints:
+              staff write in whatever is blank by hand. One column on a
+              phone, two on paper. */}
+          <dl className="grid gap-x-6 text-sm leading-tight sm:grid-cols-2 print:grid-cols-2">
             {[
-              ['Date', manilaDate(receipt.issuedAt)],
-              ['Bill to', receipt.guest.name],
-              ['Address', receipt.guest.address],
-              ['Contact No.', receipt.guest.contactNo],
-              ['Email', receipt.guest.email],
-              ['Check-in Date', stayDate(receipt.checkInDate, receipt.resort.checkInTime)],
-              ['Check-out Date', stayDate(receipt.checkOutDate, receipt.resort.checkOutTime)],
-              ['No. of Nights of Stay', [receipt.nightsOfStay, receipt.nightsNotHeld.length > 0 && `(${noRoomNote(receipt.nightsNotHeld)})`].filter((part) => part !== null && part !== false).join(' ')],
-            ].map(([label, value]) => (
-              <div key={label} className="flex">
-                <dt className="w-44 shrink-0">{label}:</dt>
+              ['Date', manilaDate(receipt.issuedAt), 'who'],
+              ['Bill to', receipt.guest.name, 'who'],
+              ['Contact No.', receipt.guest.contactNo, 'who'],
+              ['Email', receipt.guest.email, 'wide'],
+              ['Address', receipt.guest.address, 'wide'],
+              ['Check-in Date', stayDate(receipt.checkInDate, receipt.resort.checkInTime), 'stay', 'sm:row-start-1 print:row-start-1'],
+              ['Check-out Date', stayDate(receipt.checkOutDate, receipt.resort.checkOutTime), 'stay', 'sm:row-start-2 print:row-start-2'],
+              ['No. of Nights of Stay', [receipt.nightsOfStay, receipt.nightsNotHeld.length > 0 && `(${noRoomNote(receipt.nightsNotHeld)})`].filter((part) => part !== null && part !== false).join(' '), 'stay', 'sm:row-start-3 print:row-start-3'],
+            ].map(([label, value, place, row]) => (
+              <div key={label} className={`flex min-w-0 ${place === 'stay' ? `sm:col-start-2 print:col-start-2 ${row}` : place === 'wide' ? 'sm:col-span-2 print:col-span-2' : 'sm:col-start-1 print:col-start-1'}`}>
+                <dt className={`shrink-0 ${place === 'stay' ? 'w-36' : 'w-36 sm:w-24 print:w-24'}`}>{label}:</dt>
                 <dd className="min-w-0 break-words">{value}</dd>
               </div>
             ))}

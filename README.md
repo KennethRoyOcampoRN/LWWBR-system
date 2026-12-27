@@ -9936,3 +9936,6 @@ booking, on the bill, before or after check-in. A standing receipt must be voide
 a completed stay can't be deleted. Deleting one payment now asks for a reason. Deleted
 bookings, deleted payments and no-shows are under Reports, "Deleted bookings and payments",
 starting the day this goes live.
+
+**Guest details on the receipt take less space (97).** No database change. Same labels, in
+two columns with single spacing. Receipts already issued print this way too when opened again.

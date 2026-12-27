@@ -243,11 +243,11 @@ describe('Receipt guest and stay details (decision 63)', () => {
     await screen.findByRole('heading', { name: 'Receipt issued' });
   };
 
-  it('prints every label in the client\'s order, blank where nothing is known', async () => {
+  it('prints every label, who and then the stay, blank where nothing is known', async () => {
     const { ui } = await open(() => reply(200, withStay));
     await issue(ui);
     expect(rows()).toEqual([
-      'Date:12/22/2026', 'Bill to:Ana Cruz', 'Address:', 'Contact No.:', 'Email:', 'Check-in Date:', 'Check-out Date:', 'No. of Nights of Stay:',
+      'Date:12/22/2026', 'Bill to:Ana Cruz', 'Contact No.:', 'Email:', 'Address:', 'Check-in Date:', 'Check-out Date:', 'No. of Nights of Stay:',
     ]);
   });
 
@@ -259,7 +259,7 @@ describe('Receipt guest and stay details (decision 63)', () => {
     const { ui } = await open(() => reply(200, withStay));
     await issue(ui);
     expect(rows().slice(2)).toEqual([
-      'Address:Lian, Batangas', 'Contact No.:0917', 'Email:a@example.com', 'Check-in Date:12/29/2026', 'Check-out Date:12/30/2026', 'No. of Nights of Stay:1',
+      'Contact No.:0917', 'Email:a@example.com', 'Address:Lian, Batangas', 'Check-in Date:12/29/2026', 'Check-out Date:12/30/2026', 'No. of Nights of Stay:1',
     ]);
   });
 
