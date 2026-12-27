@@ -1,6 +1,7 @@
 # Exclusive rate: design
 
-Status: **for review, nothing built.** 2026-12-27.
+Status: **approved 2026-12-27, with the changes in section 9.** Where the two
+disagree, section 9 is right. Built in the four steps of section 7.
 
 A guest takes the whole resort at one price per night. Rooms are recorded
 but never priced or printed. Extra guests are charged by bracket, per night.
@@ -165,7 +166,7 @@ New tables and columns only; no existing row changes meaning, and room
 bookings bill exactly as they do now. Each step runs the existing room
 tests unchanged, plus the money scenarios on real Postgres.
 
-## 8. Questions for the client
+## 8. Questions for the client (answered, see section 9)
 
 1. **Two rates in one stay:** is one line per rate right, for example
    "Weekdays × 2" and "Weekends × 1"?
@@ -178,3 +179,40 @@ tests unchanged, plus the money scenarios on real Postgres.
    how he takes these bookings?
 6. **Exclusive day tours:** wanted? This design covers overnight only and
    refuses day tours.
+
+## 9. Changes on approval
+
+**Client's answers.** One line per rate. The top of each ladder is his choice
+per plan. Children count like adults. Cottages add no capacity but are part
+of the exclusive booking. Booking ahead with no rooms is right. Overnight
+only: an exclusive day tour is refused by name.
+
+**The guest count has its own column,** `Booking.exclusiveGuests`, not the old
+`Booking.pax`. A booking has a whole-booking count or per-room counts, never
+both:
+
+- An exclusive booking is refused if per-room counts are sent with it, and a
+  room's count can't be set on one later.
+- Switching a room booking to exclusive moves the counts into the one field
+  and clears them on the rooms.
+- Switching back clears the one field, and the rooms' counts are entered again.
+
+**No rooms means no capacity, not zero capacity.** Until a room is assigned,
+the nightly price is charged and extra guests are not, and the screen says
+so. Otherwise every guest of a booking made ahead would be "extra". Rooms are
+assigned together in one step for the same reason.
+
+**Rooms held by someone else.** Checked when an exclusive booking is made,
+when rooms are assigned to it, when its checkout date is extended, and when a
+room booking becomes exclusive.
+
+- *Rooms held by another booking:* the cashier sees each room, guest and
+  dates, and must confirm. Not refused, because a walk-up guest has no
+  checkout date, so one of them in-house would block every future exclusive
+  booking, and because only the resort can say whether that guest may stay on.
+- *Another exclusive booking on the same nights:* refused. Two parties can't
+  both have the whole resort, and its dates are always known.
+
+**The guest count is asked for whenever capacity changes,** even if the
+bracket would come out the same on the old count. The old count is what makes
+it look the same.

@@ -9742,3 +9742,17 @@ FROM "Receipt" r JOIN "ReceiptDeduction" d ON d."receiptId" = r.id
 WHERE d.type <> 'DOWNPAYMENT' AND r.status <> 'VOIDED'
 GROUP BY r.id ORDER BY r."issuedAt";
 ```
+
+### Exclusive rate (spec.md §13 decision 77 on), 2026-12-27
+
+**Run this first**, then deploy the API and web app together. It only adds
+tables and columns; no existing row changes.
+
+```bash
+cd apps/api && npx prisma db push
+```
+
+**Step 1, the plan.** Units → Rate Plans → Add a rate plan has a new
+"Charges" choice: per room, or exclusive (whole resort). An exclusive plan
+has one price a night and steps for extra guests. It never affects ordinary
+room bookings.

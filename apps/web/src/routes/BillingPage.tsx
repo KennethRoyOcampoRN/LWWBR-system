@@ -326,7 +326,7 @@ type RightPanelKey = 'addCharge' | 'addDiscount' | 'manageRooms' | 'stayDates' |
 // the Rooms section's own "Post room charge" action, never from this
 // generic form (postFolioChargeSchema itself rejects a client-submitted
 // unitPrice/qty for ROOM — see billing/service.ts's own comment).
-const NON_ROOM_SOURCE_KEYS = FOLIO_CHARGE_SOURCE_KEYS.filter((k) => k !== 'ROOM');
+const NON_ROOM_SOURCE_KEYS = FOLIO_CHARGE_SOURCE_KEYS.filter((k) => k !== 'ROOM' && k !== 'EXCLUSIVE');
 
 // Spec.md §13 decision 18 (2026-11-06): DOWNPAYMENT is now server-
 // derived from recorded payments, not cashier-typed — the API rejects

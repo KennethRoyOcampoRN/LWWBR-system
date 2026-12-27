@@ -1,9 +1,9 @@
-import type { ChargeTypeKey } from '@lwwbr/shared';
+import type { ChargeTypeKey, RatePlanKindKey } from '@lwwbr/shared';
 import { ApiError } from '../../lib/apiError.js';
 import { formatNight, manilaDateKey, resolveManilaDate } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
 import { findPlanTies, resolvePlanForNight } from './nightPlans.js';
-import type { CreateRatePlanInput, SetRatePlanRateInput, UpdateRatePlanInput } from './schema.js';
+import type { CreateRatePlanInput, SetExclusiveRateInput, SetRatePlanRateInput, UpdateRatePlanInput } from './schema.js';
 
 interface RatePlanActor {
   id: string;
@@ -18,12 +18,20 @@ function ratePlanRateToJson<T extends { rate: unknown; dayTourRate: unknown; ext
   };
 }
 
-function ratePlanToJson<T extends { rates?: { rate: unknown; dayTourRate: unknown; extraPersonRate: unknown }[] }>(plan: T) {
-  return { ...plan, rates: plan.rates?.map(ratePlanRateToJson) };
+function ratePlanToJson<
+  T extends { rates?: { rate: unknown; dayTourRate: unknown; extraPersonRate: unknown }[]; exclusiveRate: unknown; brackets?: { price: unknown }[] },
+>(plan: T) {
+  return {
+    ...plan,
+    exclusiveRate: plan.exclusiveRate == null ? null : Number(plan.exclusiveRate),
+    rates: plan.rates?.map(ratePlanRateToJson),
+    brackets: plan.brackets?.map((b) => ({ ...b, price: Number(b.price) })),
+  };
 }
 
 const RATE_PLAN_INCLUDE = {
   rates: { include: { unitType: { select: { id: true, name: true } } } },
+  brackets: { orderBy: { fromGuests: 'asc' } },
 } as const;
 
 // Lightweight listing for the cashier-facing picker (billing/router.ts's
@@ -34,8 +42,8 @@ const RATE_PLAN_INCLUDE = {
 // historically via a FolioCharge.ratePlanId that already points at one.
 export async function listActiveRatePlans() {
   return prisma.ratePlan.findMany({
-    where: { deletedAt: null, isActive: true },
-    select: { id: true, name: true },
+    where: { deletedAt: null, isActive: true, kind: 'ROOM' },
+    select: { id: true, name: true, kind: true },
     orderBy: { name: 'asc' },
   });
 }
@@ -49,7 +57,9 @@ export async function listRatePlans() {
   // Only active plans price anything, so only they can tie. Shown here
   // because this is where a tie can be fixed; the counter just gets the
   // winner.
-  const ties = findPlanTies(plans.filter((p) => p.isActive));
+  // Room and exclusive plans never compete (decision 77), so nor can they
+  // tie.
+  const ties = new Map([false, true].flatMap((exclusive) => [...findPlanTies(plans.filter((p) => p.isActive && (p.kind === 'EXCLUSIVE') === exclusive))]));
   return plans.map((p) => ({ ...ratePlanToJson(p), ties: ties.get(p.id) ?? [] }));
 }
 
@@ -72,6 +82,7 @@ export async function createRatePlan(input: CreateRatePlanInput, actor: RatePlan
       startDate: input.startDate ? resolveManilaDate(input.startDate) : null,
       endDate: input.endDate ? resolveManilaDate(input.endDate) : null,
       weekdayMask: input.weekdayMask ?? null,
+      kind: input.kind,
       createdById: actor.id,
     },
     include: RATE_PLAN_INCLUDE,
@@ -130,7 +141,8 @@ export async function deleteRatePlan(id: string, _actor: RatePlanActor) {
 // the schema's own doc comment — the Setup Rates editor always submits
 // its whole current draft row, never a partial one.
 export async function setRatePlanRate(ratePlanId: string, unitTypeId: string, input: SetRatePlanRateInput, _actor: RatePlanActor) {
-  await requireRatePlan(ratePlanId);
+  const plan = await requireRatePlan(ratePlanId);
+  if (plan.kind === 'EXCLUSIVE') throw new ApiError(422, 'VALIDATION_ERROR', `"${plan.name}" is an exclusive plan. It has one price for the whole resort, not a rate per room type.`);
   const unitType = await prisma.unitType.findFirst({ where: { id: unitTypeId, deletedAt: null } });
   if (!unitType) {
     throw new ApiError(404, 'NOT_FOUND', 'Unit type not found');
@@ -152,6 +164,17 @@ export async function setRatePlanRate(ratePlanId: string, unitTypeId: string, in
 // prices at zero or at UnitType.baseRate. Exists specifically so the
 // client's own two failure scenarios (every plan deactivated; a plan
 // missing a rate for one room type) are both reachable and testable.
+export async function setExclusiveRate(ratePlanId: string, input: SetExclusiveRateInput, _actor: RatePlanActor) {
+  const plan = await requireRatePlan(ratePlanId);
+  if (plan.kind !== 'EXCLUSIVE') throw new ApiError(422, 'VALIDATION_ERROR', `"${plan.name}" is priced per room type, not as an exclusive rate.`);
+  await prisma.$transaction(async (tx) => {
+    await tx.ratePlan.update({ where: { id: ratePlanId }, data: { exclusiveRate: input.rate } });
+    await tx.ratePlanBracket.deleteMany({ where: { ratePlanId } });
+    for (const bracket of input.brackets) await tx.ratePlanBracket.create({ data: { ratePlanId, ...bracket } });
+  });
+  return ratePlanToJson(await prisma.ratePlan.findUniqueOrThrow({ where: { id: ratePlanId }, include: RATE_PLAN_INCLUDE }));
+}
+
 export async function deleteRatePlanRate(ratePlanId: string, unitTypeId: string, _actor: RatePlanActor) {
   const existing = await prisma.ratePlanRate.findUnique({ where: { ratePlanId_unitTypeId: { ratePlanId, unitTypeId } } });
   if (!existing) {
@@ -238,12 +261,12 @@ interface RatePlanSuggestion {
 export async function suggestFallbackPlan(params: { bookingIds: string[]; dayTourDate: string | null }): Promise<RatePlanSuggestion> {
   if (params.dayTourDate) {
     const lastUsed = params.bookingIds.length > 0 ? await getLastUsedRatePlanId(params.bookingIds) : null;
-    const plans = await prisma.ratePlan.findMany({ where: { deletedAt: null, isActive: true } });
+    const plans = await prisma.ratePlan.findMany({ where: { deletedAt: null, isActive: true, kind: 'ROOM' } });
     if (lastUsed && plans.some((p) => p.id === lastUsed)) return { ratePlanId: lastUsed, reason: 'remembered' };
     const match = resolvePlanForNight(plans, params.dayTourDate);
     if (match) return { ratePlanId: match.plan.id, reason: 'date-match' };
   }
-  const standard = await prisma.ratePlan.findFirst({ where: { name: 'Standard', deletedAt: null, isActive: true } });
+  const standard = await prisma.ratePlan.findFirst({ where: { name: 'Standard', kind: 'ROOM', deletedAt: null, isActive: true } });
   return standard ? { ratePlanId: standard.id, reason: 'standard-default' } : { ratePlanId: null, reason: 'none' };
 }
 
@@ -331,6 +354,7 @@ export async function requirePlanCoversRooms(
 export interface RatePlanOption {
   id: string;
   name: string;
+  kind: RatePlanKindKey;
   // Spec.md §13 decision 53: annotated, never filtered out of the
   // picker — a plan right for some of a multi-room booking's rooms and
   // wrong for others is still a real, selectable choice (the cashier
@@ -342,7 +366,7 @@ export interface RatePlanOption {
 }
 
 export async function annotateRatePlanCoverage(
-  plans: { id: string; name: string }[],
+  plans: { id: string; name: string; kind: RatePlanKindKey }[],
   rooms: RatePlanCoverageRoom[],
 ): Promise<RatePlanOption[]> {
   if (rooms.length === 0 || plans.length === 0) {
@@ -359,11 +383,13 @@ export async function annotateRatePlanCoverage(
     coveredByPlan.get(rate.ratePlanId)!.add(rate.unitTypeId);
   }
   return plans.map((plan) => {
+    // An exclusive plan prices no room, so it can't be missing one.
+    if (plan.kind === 'EXCLUSIVE') return { id: plan.id, name: plan.name, kind: plan.kind, uncoveredUnits: [] };
     const covered = coveredByPlan.get(plan.id) ?? new Set<string>();
     const uncoveredUnits = rooms
       .filter((r) => !covered.has(r.unitTypeId))
       .map((r) => ({ unitCode: r.unitCode, unitTypeName: r.unitTypeName }));
-    return { id: plan.id, name: plan.name, uncoveredUnits };
+    return { id: plan.id, name: plan.name, kind: plan.kind, uncoveredUnits };
   });
 }
 

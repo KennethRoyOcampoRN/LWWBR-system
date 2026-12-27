@@ -45,7 +45,11 @@ export function createFakeBillingDb() {
       overrides: (r) => table('folioChargeOverride').filter((o) => o.folioChargeId === r.id),
     },
     roomNight: { ratePlan: (r) => table('ratePlan').find((p) => p.id === r.ratePlanId) ?? null },
-    ratePlan: { rates: (r) => table('ratePlanRate').filter((x) => x.ratePlanId === r.id) },
+    ratePlan: {
+      rates: (r) => table('ratePlanRate').filter((x) => x.ratePlanId === r.id),
+      brackets: (r) => table('ratePlanBracket').filter((x) => x.ratePlanId === r.id),
+    },
+    bookingNight: { ratePlan: (r) => table('ratePlan').find((p) => p.id === r.ratePlanId) ?? null },
     payment: { settlements: (r) => table('folioSettlement').filter((x) => x.paymentId === r.id) },
     folioSettlement: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
     receipt: {
@@ -55,7 +59,7 @@ export function createFakeBillingDb() {
     receiptDeduction: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
     receiptLine: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
   };
-  const targets: Record<string, string> = { unit: 'unit', booking: 'booking', nights: 'roomNight', units: 'bookingUnit', unitType: 'unitType', ratePlan: 'ratePlan', overrides: 'folioChargeOverride', rates: 'ratePlanRate', receipt: 'receipt', settlements: 'folioSettlement', lines: 'receiptLine', deductions: 'receiptDeduction' };
+  const targets: Record<string, string> = { unit: 'unit', booking: 'booking', nights: 'roomNight', units: 'bookingUnit', unitType: 'unitType', ratePlan: 'ratePlan', overrides: 'folioChargeOverride', rates: 'ratePlanRate', brackets: 'ratePlanBracket', receipt: 'receipt', settlements: 'folioSettlement', lines: 'receiptLine', deductions: 'receiptDeduction' };
 
   function matches(model: string, row: Row, where: Where): boolean {
     return Object.entries(where ?? {}).every(([key, want]) => {
@@ -111,8 +115,9 @@ export function createFakeBillingDb() {
       findUniqueOrThrow: async (args: Row) => expand(model, one(args), args),
       create: async ({ data, include }: Row) => {
         assertColumns(model, data);
+        if (model === 'bookingNight' && table(model).some((r) => r.bookingId === data.bookingId && r.date === data.date)) throw knownError('P2002');
         if (model === 'roomNight' && table(model).some((r) => r.bookingUnitId === data.bookingUnitId && r.date === data.date)) throw knownError('P2002');
-        const defaults: Row = model === 'payment' ? { status: 'PENDING', submittedAt: new Date() } : model === 'folioCharge' ? { status: 'POSTED', chargeType: 'OVERNIGHT', parentChargeId: null } : {};
+        const defaults: Row = model === 'ratePlan' ? { kind: 'ROOM', isActive: true, exclusiveRate: null } : model === 'payment' ? { status: 'PENDING', submittedAt: new Date() } : model === 'folioCharge' ? { status: 'POSTED', chargeType: 'OVERNIGHT', parentChargeId: null } : {};
         const { units, lines, deductions, ...plain } = data;
         const row: Row = { id: `${model}_${nextId++}`, deletedAt: null, releasedAt: null, createdAt: new Date(Date.now() + nextId), ...defaults, ...plain };
         table(model).push(row);
@@ -141,6 +146,9 @@ export function createFakeBillingDb() {
         for (const row of rows) Object.assign(row, args.data);
         return { count: rows.length };
       },
+      deleteMany: async (args: Row) => {
+        tables[model] = table(model).filter((r) => !matches(model, r, args.where));
+      },
       delete: async (args: Row) => {
         const row = one(args);
         tables[model] = table(model).filter((r) => r !== row);
@@ -167,7 +175,7 @@ export function createFakeBillingDb() {
     rows: (name: string) => table(name),
     insert: (name: string, row: Row) => {
       assertColumns(name, row);
-      const full = { deletedAt: null, createdAt: new Date('2026-01-01T00:00:00Z'), ...row };
+      const full = { ...(name === 'ratePlan' && { kind: 'ROOM' }), deletedAt: null, createdAt: new Date('2026-01-01T00:00:00Z'), ...row };
       table(name).push(full);
       return full;
     },

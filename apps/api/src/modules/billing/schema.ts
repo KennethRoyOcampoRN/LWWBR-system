@@ -27,7 +27,8 @@ import { guestContactSchema } from '../bookings/guestContact.js';
 // it would hide a caller that's still doing the wrong thing.
 export const postFolioChargeSchema = z
   .object({
-    source: z.enum(FOLIO_CHARGE_SOURCE_KEYS),
+    // An exclusive charge comes from the booking's nights, never by hand.
+    source: z.enum(FOLIO_CHARGE_SOURCE_KEYS).refine((s) => s !== 'EXCLUSIVE', 'An exclusive charge is posted from the booking itself.'),
     // For ROOM, this is the BookingUnit id being priced — required so
     // priceRoomCharge knows which assignment's date range/UnitType to
     // read. For every other source it stays what it always was: an

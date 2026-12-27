@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../lib/asyncHandler.js';
 import { requirePermission } from '../auth/requirePermission.js';
-import { createRatePlanSchema, setRatePlanRateSchema, updateRatePlanSchema } from './schema.js';
-import { createRatePlan, deleteRatePlan, deleteRatePlanRate, listRatePlans, setRatePlanRate, updateRatePlan } from './service.js';
+import { createRatePlanSchema, setExclusiveRateSchema, setRatePlanRateSchema, updateRatePlanSchema } from './schema.js';
+import { createRatePlan, deleteRatePlan, deleteRatePlanRate, listRatePlans, setExclusiveRate, setRatePlanRate, updateRatePlan } from './service.js';
 
 export const ratePlansRouter = Router();
 
@@ -70,5 +70,14 @@ ratePlansRouter.delete(
   asyncHandler(async (req, res) => {
     await deleteRatePlanRate(req.params.id as string, req.params.unitTypeId as string, { id: req.authUser!.id });
     res.status(204).end();
+  }),
+);
+
+ratePlansRouter.put(
+  '/rate-plans/:id/exclusive-rate',
+  requirePermission('rateplan:manage'),
+  asyncHandler(async (req, res) => {
+    const body = setExclusiveRateSchema.parse(req.body);
+    res.status(200).json({ ratePlan: await setExclusiveRate(req.params.id as string, body, { id: req.authUser!.id }) });
   }),
 );

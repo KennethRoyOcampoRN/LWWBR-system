@@ -282,6 +282,14 @@ model UnitType {
   ratePlanRates RatePlanRate[]
 }
 
+// ROOM prices each room. EXCLUSIVE prices the whole resort per night, and
+// its rooms are never priced (spec.md §13 decision 77). Fixed once the plan
+// exists: a booking is exclusive when its own plan is.
+enum RatePlanKind {
+  ROOM
+  EXCLUSIVE
+}
+
 // Spec.md §13 decision 29/§13.3 (2026-11-15): named rate plans the
 // cashier explicitly chooses at billing time, replacing the never-built
 // RateRule design (date-range/weekday rules resolved by a priority
@@ -301,22 +309,42 @@ model UnitType {
 // "December Xmas" needs to be able to raise the day-tour price too,
 // which a UnitType-level field could never express.
 model RatePlan {
-  id          String    @id @default(cuid())
-  name        String // "Weekdays", "Weekend", "December Xmas" — client's own words; shown on the cashier screen and, when not "Standard", on the room charge description/printed receipt (see FolioCharge.ratePlanId below).
-  startDate   DateTime?
-  endDate     DateTime?
-  weekdayMask Int?
-  isActive    Boolean   @default(true)
-  createdById String
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  deletedAt   DateTime?
+  id            String       @id @default(cuid())
+  name          String // "Weekdays", "Weekend", "December Xmas" — client's own words; shown on the cashier screen and, when not "Standard", on the room charge description/printed receipt (see FolioCharge.ratePlanId below).
+  startDate     DateTime?
+  endDate       DateTime?
+  weekdayMask   Int?
+  kind          RatePlanKind @default(ROOM)
+  // Per night, for the whole resort. EXCLUSIVE plans only.
+  exclusiveRate Decimal?     @db.Decimal(12, 2)
+  isActive      Boolean      @default(true)
+  createdById   String
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  deletedAt     DateTime?
 
-  createdBy User           @relation(fields: [createdById], references: [id])
-  rates     RatePlanRate[]
-  charges   FolioCharge[]
-  bookings  Booking[]
-  nights    RoomNight[]
+  createdBy     User              @relation(fields: [createdById], references: [id])
+  rates         RatePlanRate[]
+  charges       FolioCharge[]
+  bookings      Booking[]
+  nights        RoomNight[]
+  brackets      RatePlanBracket[]
+  bookingNights BookingNight[]
+}
+
+// One step of an exclusive plan's extra-guest ladder, charged per night
+// whatever the number of guests inside the step. Saved as a whole, from 1
+// with no gaps. Only the last step may have no upper end.
+model RatePlanBracket {
+  id         String  @id @default(cuid())
+  ratePlanId String
+  fromGuests Int
+  toGuests   Int?
+  price      Decimal @db.Decimal(12, 2)
+
+  ratePlan RatePlan @relation(fields: [ratePlanId], references: [id])
+
+  @@unique([ratePlanId, fromGuests])
 }
 
 // One row per (plan, unit type) — a plan is a complete price list, not
@@ -470,32 +498,36 @@ enum BookingStatus {
 // day-tour-vs-overnight and channel reporting concepts aren't lost if a
 // later milestone wants them back.
 model Booking {
-  id            String        @id @default(cuid())
-  referenceNo   String
-  guestName     String
-  guestPhone    String?
-  guestEmail    String?
+  id              String        @id @default(cuid())
+  referenceNo     String
+  guestName       String
+  guestPhone      String?
+  guestEmail      String?
   // Spec.md §13 decision 13, 2026-11-04: the Acknowledgement Receipt's
   // own Address line — nothing on Booking covered it before (Check-in
   // never collected one). Nullable: optional on the receipt's own
   // guest block too, and plenty of existing/historical bookings will
   // never have one.
-  guestAddress  String?
-  source        BookingSource
-  type          BookingType
-  status        BookingStatus
-  pax           Int?
-  childrenPax   Int           @default(0)
-  arrivalDate   DateTime
-  departureDate DateTime?
-  startAt       DateTime
-  endAt         DateTime?
-  totalAmount   Decimal?      @db.Decimal(12, 2)
-  notes         String?
-  createdById   String
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
-  deletedAt     DateTime?
+  guestAddress    String?
+  // Everyone in an exclusive booking, children included. Null on a room
+  // booking, whose guests are counted per room (BookingUnit.pax); a booking
+  // never has both (exclusiveNights.ts). Not the legacy pax below.
+  exclusiveGuests Int?
+  source          BookingSource
+  type            BookingType
+  status          BookingStatus
+  pax             Int?
+  childrenPax     Int           @default(0)
+  arrivalDate     DateTime
+  departureDate   DateTime?
+  startAt         DateTime
+  endAt           DateTime?
+  totalAmount     Decimal?      @db.Decimal(12, 2)
+  notes           String?
+  createdById     String
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  deletedAt       DateTime?
   // Spec.md §13 decision 53 (2026-12-21): the client's own requirement —
   // "the rates of every room selected will automatically change based
   // on the rate plan selected" — which needs a plan recorded somewhere
@@ -507,7 +539,7 @@ model Booking {
   // what keeps every live room's posted charges from silently
   // disagreeing with this column. Nullable: a historic booking from
   // before this column existed has none, and nothing here backfills it.
-  ratePlanId    String?
+  ratePlanId      String?
 
   createdBy        User              @relation("BookingCreatedBy", fields: [createdById], references: [id])
   ratePlan         RatePlan?         @relation(fields: [ratePlanId], references: [id])
@@ -515,6 +547,7 @@ model Booking {
   checkIn          CheckInRecord?
   checkOut         CheckOutRecord?
   folioCharges     FolioCharge[]
+  exclusiveNights  BookingNight[]
   folioSettlements FolioSettlement[]
   payments         Payment[]
   workOrders       WorkOrder[]
@@ -663,6 +696,43 @@ model RoomNight {
   @@index([folioChargeId])
 }
 
+// One night of an exclusive booking: the resort's price and the extra-guest
+// step for that night. Per booking, not per room, so moving or releasing a
+// room can't move the price, and (booking, date) can't be charged twice.
+model BookingNight {
+  id            String   @id @default(cuid())
+  bookingId     String
+  // Manila calendar date, "YYYY-MM-DD", as in RoomNight.
+  date          String
+  ratePlanId    String?
+  isPicked      Boolean  @default(false)
+  unitPrice     Decimal  @db.Decimal(12, 2)
+  planUnitPrice Decimal? @db.Decimal(12, 2)
+  isManual      Boolean  @default(false)
+  // What the rooms held that night sleep. Null while none is assigned, so
+  // nobody is counted as extra yet.
+  capacity      Int?
+  // Guests over that capacity, and the step
+  // they fall in. bandPrice is null when nothing is charged for them.
+  extraGuests   Int      @default(0)
+  bandFrom      Int?
+  bandTo        Int?
+  bandPrice     Decimal? @db.Decimal(12, 2)
+  // The cashier set or kept this night's step; capacity changes leave it.
+  isBandManual  Boolean  @default(false)
+  reason        String?
+  folioChargeId String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  booking     Booking      @relation(fields: [bookingId], references: [id])
+  ratePlan    RatePlan?    @relation(fields: [ratePlanId], references: [id])
+  folioCharge FolioCharge? @relation(fields: [folioChargeId], references: [id])
+
+  @@unique([bookingId, date])
+  @@index([folioChargeId])
+}
+
 model CheckInRecord {
   id                 String    @id @default(cuid())
   bookingId          String    @unique
@@ -706,6 +776,9 @@ model CheckOutRecord {
 
 enum FolioChargeSource {
   ROOM
+  // The whole resort, and its extra-guest step. Posted only by
+  // exclusiveNights.ts, never by hand.
+  EXCLUSIVE
   FNB
   AMENITY
   DEPOSIT
@@ -778,15 +851,16 @@ model FolioCharge {
   // detected and soft-warned on (see postFolioCharge's own comment).
   ratePlanId String?
 
-  booking      Booking               @relation(fields: [bookingId], references: [id])
-  postedBy     User                  @relation("ChargePostedBy", fields: [postedById], references: [id])
-  voidedBy     User?                 @relation("ChargeVoidedBy", fields: [voidedById], references: [id])
-  ratePlan     RatePlan?             @relation(fields: [ratePlanId], references: [id])
-  receiptLines ReceiptLine[]
-  overrides    FolioChargeOverride[]
-  parentCharge FolioCharge?          @relation("FolioChargeExtraPerson", fields: [parentChargeId], references: [id])
-  childCharges FolioCharge[]         @relation("FolioChargeExtraPerson")
-  nights       RoomNight[]
+  booking       Booking               @relation(fields: [bookingId], references: [id])
+  postedBy      User                  @relation("ChargePostedBy", fields: [postedById], references: [id])
+  voidedBy      User?                 @relation("ChargeVoidedBy", fields: [voidedById], references: [id])
+  ratePlan      RatePlan?             @relation(fields: [ratePlanId], references: [id])
+  receiptLines  ReceiptLine[]
+  overrides     FolioChargeOverride[]
+  parentCharge  FolioCharge?          @relation("FolioChargeExtraPerson", fields: [parentChargeId], references: [id])
+  childCharges  FolioCharge[]         @relation("FolioChargeExtraPerson")
+  nights        RoomNight[]
+  bookingNights BookingNight[]
 
   @@index([bookingId, status])
 }
@@ -1043,13 +1117,13 @@ model Receipt {
   // and audit before/after payloads). Cell/Contact kept as two
   // separate fields per the sample's own two separately labelled
   // numbers, not one combined "contact numbers" string.
-  resortName      String
-  resortAddress   String
-  resortCellNo    String?
-  resortContactNo String?
-  resortWebsite   String?
-  resortFacebook  String?
-  logoFileId      String?
+  resortName         String
+  resortAddress      String
+  resortCellNo       String?
+  resortContactNo    String?
+  resortWebsite      String?
+  resortFacebook     String?
+  logoFileId         String?
   // Resort policy, "HH:mm", printed beside the stay's dates and nothing
   // else (decision 64). NOT when anyone arrived or left: never read these
   // for pricing, nights or occupancy.

@@ -1,3 +1,4 @@
+import { RATE_PLAN_KIND_KEYS } from '@lwwbr/shared';
 import { z } from 'zod';
 
 // Spec.md §13 decision 29/§13.3 (2026-11-15): named rate plans the
@@ -13,6 +14,8 @@ export const createRatePlanSchema = z.object({
   // bit i = weekday i (Sun=0..Sat=6); 127 = every day. Suggestion input
   // only — see the model comment in schema.prisma.
   weekdayMask: z.number().int().min(0).max(127).optional(),
+  // Not in the update schema: bookings rely on it never changing.
+  kind: z.enum(RATE_PLAN_KIND_KEYS).optional().default('ROOM'),
 });
 export type CreateRatePlanInput = z.infer<typeof createRatePlanSchema>;
 
@@ -42,3 +45,28 @@ export const setRatePlanRateSchema = z.object({
   extraPersonRate: z.number().nonnegative().nullable().optional(),
 });
 export type SetRatePlanRateInput = z.infer<typeof setRatePlanRateSchema>;
+
+// An exclusive plan's price and its whole extra-guest ladder, saved
+// together. The steps run from 1 with no gap or overlap, so no group can
+// fall between two prices; only the last may be open ("and above").
+export const setExclusiveRateSchema = z
+  .object({
+    rate: z.number().nonnegative(),
+    brackets: z
+      .array(z.object({ fromGuests: z.number().int().positive(), toGuests: z.number().int().positive().nullable(), price: z.number().nonnegative() }))
+      .max(20),
+  })
+  .superRefine(({ brackets }, ctx) => {
+    const problem = (message: string) => ctx.addIssue({ code: 'custom', path: ['brackets'], message });
+    let next = 1;
+    for (const [i, b] of brackets.entries()) {
+      if (b.fromGuests !== next) return problem(`Step ${i + 1} must start at ${next} extra guest${next === 1 ? '' : 's'}.`);
+      if (b.toGuests === null) {
+        if (i < brackets.length - 1) return problem('Only the last step can cover everyone above it.');
+        return;
+      }
+      if (b.toGuests < b.fromGuests) return problem(`Step ${i + 1} must end at ${b.fromGuests} or more.`);
+      next = b.toGuests + 1;
+    }
+  });
+export type SetExclusiveRateInput = z.infer<typeof setExclusiveRateSchema>;

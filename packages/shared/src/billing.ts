@@ -4,10 +4,11 @@
 // Prisma enums in schema.prisma exactly; keep both in sync by hand,
 // same as every other enum pair in this codebase.
 
-export const FOLIO_CHARGE_SOURCE_KEYS = ['ROOM', 'FNB', 'AMENITY', 'DEPOSIT', 'DAMAGE', 'PENALTY', 'MISC'] as const;
+export const FOLIO_CHARGE_SOURCE_KEYS = ['ROOM', 'EXCLUSIVE', 'FNB', 'AMENITY', 'DEPOSIT', 'DAMAGE', 'PENALTY', 'MISC'] as const;
 export type FolioChargeSourceKey = (typeof FOLIO_CHARGE_SOURCE_KEYS)[number];
 export const FOLIO_CHARGE_SOURCE_LABELS: Record<FolioChargeSourceKey, string> = {
   ROOM: 'Room',
+  EXCLUSIVE: 'Exclusive use',
   FNB: 'Food & beverage',
   AMENITY: 'Amenity',
   DEPOSIT: 'Deposit',

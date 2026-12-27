@@ -239,8 +239,10 @@ function openNights(room: RoomFolio): RoomNightState[] {
 
 type PricingPlan = Awaited<ReturnType<typeof loadPricingPlans>>[number];
 
+// Room plans only. An exclusive plan covering a date must never win it for
+// a room booking, which it has no rate for (decision 77).
 export async function loadPricingPlans() {
-  return prisma.ratePlan.findMany({ where: { deletedAt: null, isActive: true }, include: { rates: true } });
+  return prisma.ratePlan.findMany({ where: { deletedAt: null, isActive: true, kind: 'ROOM' }, include: { rates: true } });
 }
 
 interface PricingRoom {

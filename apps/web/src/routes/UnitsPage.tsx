@@ -5,6 +5,8 @@ import {
   CHARGE_TYPE_KEYS,
   CHARGE_TYPE_LABELS,
   isBookableUnitKind,
+  RATE_PLAN_KIND_KEYS,
+  RATE_PLAN_KIND_LABELS,
   UNIT_KIND_GROUP_KEYS,
   UNIT_KIND_GROUP_LABELS,
   UNIT_KIND_KEYS,
@@ -14,6 +16,8 @@ import {
   type AnyUnitStatusKey,
   type BookingStatusKey,
   type ChargeTypeKey,
+  type GuestBracket,
+  type RatePlanKindKey,
   type UnitKindKey,
   type UnitStatusKey,
 } from '@lwwbr/shared';
@@ -23,7 +27,9 @@ import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
 import { EmptyState } from '../components/EmptyState.js';
+import { ExclusiveRateEditor } from '../components/ExclusiveRateEditor.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
+import { formatPeso } from '../components/RoomNights.js';
 import { Skeleton, SkeletonCard, SkeletonList } from '../components/Skeleton.js';
 import { StatusBadge } from '../components/StatusBadge.js';
 import { BODY, CAPTION, PAGE_TITLE, SECTION_TITLE } from '../components/typography.js';
@@ -1709,6 +1715,9 @@ interface RatePlanRow {
   startDate: string | null;
   endDate: string | null;
   weekdayMask: number | null;
+  kind: RatePlanKindKey;
+  exclusiveRate: number | null;
+  brackets: GuestBracket[];
   isActive: boolean;
   rates: RatePlanRateRow[];
   // Plans exactly as specific on a shared date, where only which one is
@@ -1738,7 +1747,13 @@ function appliesToSummary(plan: RatePlanRow): string {
   return parts.length > 0 ? parts.join(' · ') : 'Only when chosen';
 }
 
-const EMPTY_RATE_PLAN_FORM = { name: '', startDate: '', endDate: '', weekdays: new Set<number>() };
+function exclusiveSummary(plan: RatePlanRow): string {
+  if (plan.exclusiveRate === null) return 'Exclusive: no price yet';
+  const steps = plan.brackets.length;
+  return `Exclusive: ${formatPeso(plan.exclusiveRate)} a night, ${steps === 0 ? 'extra guests not charged' : `${steps} extra-guest step${steps === 1 ? '' : 's'}`}`;
+}
+
+const EMPTY_RATE_PLAN_FORM = { name: '', kind: 'ROOM' as RatePlanKindKey, startDate: '', endDate: '', weekdays: new Set<number>() };
 
 // Spec.md §13 decision 37 (2026-11-19): one draft per unit type in the
 // rate editor now carries all three prices, not just the nightly rate.
@@ -1841,6 +1856,7 @@ function RatePlansSection({
     try {
       await api.post('/rate-plans', {
         name: addForm.name.trim(),
+        kind: addForm.kind,
         startDate: addForm.startDate || undefined,
         endDate: addForm.endDate || undefined,
         weekdayMask: weekdayMaskOf(addForm.weekdays) ?? undefined,
@@ -1864,7 +1880,9 @@ function RatePlansSection({
   // block activating an otherwise-ready plan.
   async function toggleActive(plan: RatePlanRow) {
     const activating = !plan.isActive;
-    if (activating) {
+    if (activating && plan.kind === 'EXCLUSIVE') {
+      if (plan.exclusiveRate === null && !window.confirm(`"${plan.name}" has no price yet, so nothing can be booked on it. Activate anyway?`)) return;
+    } else if (activating) {
       const unitTypeIdsInUse = new Set(units.map((u) => u.unitTypeId));
       const uncoveredInUse = unitTypes.filter((ut) => unitTypeIdsInUse.has(ut.id) && !plan.rates.some((r) => r.unitTypeId === ut.id));
       if (uncoveredInUse.length > 0) {
@@ -1985,7 +2003,7 @@ function RatePlansSection({
         </div>
       ),
     },
-    { key: 'coverage', header: 'Rates set', render: (p) => `${p.rates.length} / ${unitTypes.length} room types` },
+    { key: 'coverage', header: 'Rates set', render: (p) => (p.kind === 'EXCLUSIVE' ? exclusiveSummary(p) : `${p.rates.length} / ${unitTypes.length} room types`) },
     {
       key: 'status',
       header: 'Status',
@@ -2036,7 +2054,7 @@ function RatePlansSection({
   const editingPlan = Array.isArray(ratePlans) ? ratePlans.find((p) => p.id === editingId) : undefined;
 
   return (
-    <Section title="Rate Plans" description='Price lists for each room type. A plan with dates or weekdays prices those nights by itself: a shorter date range beats a longer one, and any date range beats weekdays.'>
+    <Section title="Rate Plans" description='Price lists for each room type. A plan with dates or weekdays prices those nights by itself: a shorter date range beats a longer one, and any date range beats weekdays. An exclusive plan prices the whole resort instead, and never competes with the others.'>
       <div className="flex flex-col gap-4">
         {ratePlans === 'loading' && <SkeletonList items={3} />}
         {ratePlans === 'error' && <EmptyState message="Could not load rate plans." />}
@@ -2066,7 +2084,13 @@ function RatePlansSection({
           </Card>
         )}
 
-        {editingPlan && (
+        {editingPlan?.kind === 'EXCLUSIVE' && (
+          <Card className="border border-gray-200">
+            <ExclusiveRateEditor key={editingPlan.id} plan={editingPlan} onSaved={() => void fetchRatePlans()} onClose={() => setEditingId(null)} />
+          </Card>
+        )}
+
+        {editingPlan && editingPlan.kind !== 'EXCLUSIVE' && (
           <Card className="border border-gray-200">
             <div className="flex flex-col gap-3">
               <h3 className="text-sm font-semibold text-ink">Rates for "{editingPlan.name}"</h3>
@@ -2153,6 +2177,15 @@ function RatePlansSection({
             )}
             <Field label="Name">
               <input required className={INPUT_CLASSES} value={addForm.name} onChange={(e) => setAddForm((f) => ({ ...f, name: e.target.value }))} />
+            </Field>
+            <Field label="Charges" hint="This can't be changed later.">
+              <select className={INPUT_CLASSES} value={addForm.kind} onChange={(e) => setAddForm((f) => ({ ...f, kind: e.target.value as RatePlanKindKey }))}>
+                {RATE_PLAN_KIND_KEYS.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {RATE_PLAN_KIND_LABELS[kind]}
+                  </option>
+                ))}
+              </select>
             </Field>
             <PlanNightsFields value={addForm} onChange={(nights) => setAddForm((f) => ({ ...f, ...nights }))} />
             <Button type="submit" disabled={adding} className="w-fit">
