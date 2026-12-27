@@ -2,7 +2,7 @@ import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockPrisma = {
-  user: { findFirst: vi.fn() },
+  user: { findFirst: vi.fn(), findUniqueOrThrow: vi.fn(() => Promise.resolve({ fullName: 'Cashier' })) },
   fileObject: { findFirst: vi.fn() },
   setting: { findUnique: vi.fn() },
   booking: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
@@ -12,7 +12,7 @@ const mockPrisma = {
   folioChargeOverride: { create: vi.fn() },
   folioSettlement: { create: vi.fn(), findMany: vi.fn() },
   receiptDeduction: { findMany: vi.fn((): Promise<unknown[]> => Promise.resolve([])) },
-  payment: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+  payment: { findUniqueOrThrow: vi.fn(), findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   receipt: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   receiptLine: { findMany: vi.fn(), findFirst: vi.fn() },
   receiptBooking: { findMany: vi.fn(), create: vi.fn() },
@@ -21,6 +21,8 @@ const mockPrisma = {
   ratePlan: { findFirst: vi.fn(), findMany: vi.fn() },
   ratePlanRate: { findUnique: vi.fn(), findMany: vi.fn() },
   $transaction: vi.fn(),
+  $queryRaw: vi.fn(() => Promise.resolve([{ id: 'booking_1' }])),
+  deletionLog: { create: vi.fn() },
 };
 
 vi.mock('../../../src/lib/prisma.js', () => ({ prisma: mockPrisma }));
@@ -844,14 +846,16 @@ describe('Payments', () => {
   // deletion, the same "delete is for errors" trade-off decision 21
   // made for folio charges — gated on payment:submit, the same
   // permission that records one, not a manager-level key.
-  describe('DELETE /payments/:id', () => {
-    it('deletes a payment no FolioSettlement has drawn against, with no reason required', async () => {
+  describe('POST /payments/:id/delete', () => {
+    it('deletes a payment no FolioSettlement has drawn against, and logs it with its reason', async () => {
+      mockPrisma.payment.findUniqueOrThrow.mockResolvedValue({ amount: 500, method: 'CASH', kind: 'BALANCE', status: 'PENDING', referenceNo: null, submittedAt: new Date(), submittedBy: { fullName: 'C' }, booking: null });
       mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
       mockPrisma.payment.findFirst.mockResolvedValue({ id: 'payment_1', status: 'PENDING', amount: 500 });
 
-      const res = await request(createApp()).delete('/api/v1/payments/payment_1').set('Cookie', authCookie());
+      const res = await request(createApp()).post('/api/v1/payments/payment_1/delete').set('Cookie', authCookie()).send({ reason: 'WRONG_PAYMENT' });
 
       expect(res.status).toBe(204);
+      expect(mockPrisma.deletionLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'PAYMENT', reason: 'WRONG_PAYMENT', totalPaid: 500, cashPaid: 500 }) });
       expect(mockPrisma.payment.update).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 'payment_1' }, data: expect.objectContaining({ deletedAt: expect.any(Date) }) }),
       );
@@ -861,7 +865,7 @@ describe('Payments', () => {
       mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
       mockPrisma.payment.findFirst.mockResolvedValue(null);
 
-      const res = await request(createApp()).delete('/api/v1/payments/payment_1').set('Cookie', authCookie());
+      const res = await request(createApp()).post('/api/v1/payments/payment_1/delete').set('Cookie', authCookie()).send({ reason: 'WRONG_PAYMENT' });
 
       expect(res.status).toBe(404);
     });
@@ -871,7 +875,7 @@ describe('Payments', () => {
       mockPrisma.payment.findFirst.mockResolvedValue({ id: 'payment_1', status: 'PENDING', amount: 500 });
       mockPrisma.folioSettlement.findMany.mockResolvedValue([{ id: 'settlement_1', paymentId: 'payment_1', receipt: { billingNumberFull: 'X-01' } }]);
 
-      const res = await request(createApp()).delete('/api/v1/payments/payment_1').set('Cookie', authCookie());
+      const res = await request(createApp()).post('/api/v1/payments/payment_1/delete').set('Cookie', authCookie()).send({ reason: 'WRONG_PAYMENT' });
 
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe('ALREADY_SETTLED');
@@ -880,7 +884,7 @@ describe('Payments', () => {
 
     it('refuses without payment:submit', async () => {
       mockPrisma.user.findFirst.mockResolvedValue(userWithRole('OPS_SAFETY_SUPERVISOR'));
-      const res = await request(createApp()).delete('/api/v1/payments/payment_1').set('Cookie', authCookie());
+      const res = await request(createApp()).post('/api/v1/payments/payment_1/delete').set('Cookie', authCookie()).send({ reason: 'WRONG_PAYMENT' });
       expect(res.status).toBe(403);
       expect(mockPrisma.payment.findFirst).not.toHaveBeenCalled();
     });

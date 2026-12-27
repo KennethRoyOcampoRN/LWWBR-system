@@ -18,6 +18,7 @@ import {
   submitPaymentSchema,
   switchRatePlanSchema,
   voidReceiptSchema,
+  deletePaymentSchema,
   reissueReceiptSchema,
 } from './schema.js';
 import { listRatePlanOptionsForNewBooking } from '../rateplans/service.js';
@@ -255,11 +256,12 @@ billingRouter.post(
 // unilaterally," and delete is the lower-friction undo for a slip made
 // seconds earlier, same trade-off decision 21 made for folio:void vs.
 // folio:charge. No request body: no reason required.
-billingRouter.delete(
-  '/payments/:id',
+// Needs a reason and is logged since decision 96.
+billingRouter.post(
+  '/payments/:id/delete',
   requirePermission('payment:submit'),
   asyncHandler(async (req, res) => {
-    await deletePayment(req.params.id as string, { id: req.authUser!.id });
+    await deletePayment(req.params.id as string, deletePaymentSchema.parse(req.body), { id: req.authUser!.id });
     res.status(204).end();
   }),
 );

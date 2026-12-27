@@ -1785,7 +1785,7 @@ describe('BillingPage', () => {
       }
       if (url.endsWith('/bookings/booking_1/receipts') && (!init || init.method === undefined)) return jsonResponse(200, { receipts: [] });
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') return jsonResponse(200, emptyPreview);
-      if (url.endsWith('/payments/payment_1') && init?.method === 'DELETE') {
+      if (url.endsWith('/payments/payment_1/delete') && init?.method === 'POST') {
         deleted = true;
         payments = [];
         return jsonResponse(204, {});
@@ -1803,7 +1803,9 @@ describe('BillingPage', () => {
 
     await user.click(screen.getAllByRole('button', { name: 'Delete' })[0]!);
 
-    expect(window.confirm).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Delete this payment' })).toBeDisabled();
+    await user.click(screen.getByRole('radio', { name: 'Wrong payment' }));
+    await user.click(screen.getByRole('button', { name: 'Delete this payment' }));
     await waitFor(() => expect(deleted).toBe(true));
     await waitFor(() => expect(screen.getByText('No payments recorded yet.')).toBeInTheDocument());
   });

@@ -9,21 +9,7 @@ export const BOOKING_TYPE_LABELS: Record<BookingTypeKey, string> = {
   DAY_TOUR: 'Day tour',
 };
 
-// Cashier-tab plan, Stage C (2026-11-05): the unit card and booking
-// picker both need to show a booking's own status now that CONFIRMED
-// (pre-arrival) is a real, reachable state again — "distinguish a
-// CONFIRMED booking from a CHECKED_IN one... a label or a subtle visual
-// difference" (client's own words, spec.md §13 decision 16). PENDING
-// stays labeled even though it's legacy/unreachable going forward — a
-// pre-2026-08-24 row can still genuinely be stuck there.
-export const BOOKING_STATUS_LABELS: Record<BookingStatusKey, string> = {
-  PENDING: 'Pending',
-  CONFIRMED: 'Booked (not arrived)',
-  CHECKED_IN: 'Checked in',
-  CHECKED_OUT: 'Checked out',
-  CANCELLED: 'Cancelled',
-  NO_SHOW: 'No-show',
-};
+export { BOOKING_STATUS_LABELS } from '@lwwbr/shared';
 
 export const BOOKING_STATUS_BADGE_VARIANT: Record<BookingStatusKey, 'success' | 'warning' | 'danger' | 'info' | 'accent' | 'neutral'> = {
   PENDING: 'neutral',

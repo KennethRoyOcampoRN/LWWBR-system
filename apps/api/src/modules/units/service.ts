@@ -104,18 +104,37 @@ async function broadcastUnitStatusChanged(params: {
 // straight back to READY, not VACANT_DIRTY. The `toStatus ===
 // 'VACANT_DIRTY'` guard below already excludes READY from the
 // post-checkout HOUSEKEEPING ticket for free — no change needed there.
-export async function applyAutomaticUnitStatusChange(
+type AutomaticActor = { id: string; department: string; roles: readonly RoleKey[]; permissions: Partial<Record<PermissionKey, PermissionScope>> };
+type AutomaticStatus = 'OCCUPIED' | 'VACANT_DIRTY' | 'READY';
+export interface UnitStatusChange {
+  id: string;
+  code: string;
+  fromStatus: UnitStatusKey;
+  toStatus: AutomaticStatus;
+  version: number;
+}
+
+export async function applyAutomaticUnitStatusChange(unitId: string, toStatus: AutomaticStatus, actor: AutomaticActor): Promise<UnitStatusChange> {
+  const change = await writeAutomaticUnitStatus(prisma, unitId, toStatus, actor);
+  await announceUnitStatusChange(change, actor);
+  return change;
+}
+
+// The two halves, for a caller saving the change together with others in one
+// transaction (decision 96): write inside it, announce once it is saved.
+export async function writeAutomaticUnitStatus(
+  client: Pick<typeof prisma, 'unit' | 'unitStatusEvent'>,
   unitId: string,
-  toStatus: 'OCCUPIED' | 'VACANT_DIRTY' | 'READY',
-  actor: { id: string; department: string; roles: readonly RoleKey[]; permissions: Partial<Record<PermissionKey, PermissionScope>> },
-): Promise<{ id: string; code: string; fromStatus: UnitStatusKey; toStatus: UnitStatusKey; version: number }> {
-  const unit = await prisma.unit.findFirst({ where: { id: unitId, deletedAt: null } });
+  toStatus: AutomaticStatus,
+  actor: { id: string },
+): Promise<UnitStatusChange> {
+  const unit = await client.unit.findFirst({ where: { id: unitId, deletedAt: null } });
   if (!unit) {
     throw new ApiError(404, 'NOT_FOUND', 'Unit not found');
   }
   const fromStatus = unit.status as UnitStatusKey;
 
-  const result = await prisma.unit.updateMany({
+  const result = await client.unit.updateMany({
     where: { id: unitId, version: unit.version },
     data: { status: toStatus, version: { increment: 1 } },
   });
@@ -123,20 +142,15 @@ export async function applyAutomaticUnitStatusChange(
     throw new ApiError(409, 'VERSION_CONFLICT', 'This unit was changed by someone else — refresh and try again.');
   }
 
-  await prisma.unitStatusEvent.create({
+  await client.unitStatusEvent.create({
     data: { unitId, fromStatus, toStatus, actorId: actor.id, source: 'AUTOMATIC' },
   });
+  return { id: unitId, code: unit.code, fromStatus, toStatus, version: unit.version + 1 };
+}
 
-  const newVersion = unit.version + 1;
-  await broadcastUnitStatusChanged({
-    unitId,
-    code: unit.code,
-    fromStatus,
-    toStatus,
-    actorId: actor.id,
-    version: newVersion,
-    note: null,
-  });
+export async function announceUnitStatusChange(change: UnitStatusChange, actor: AutomaticActor, cleaningTitle = 'Post-checkout cleaning'): Promise<void> {
+  const { id: unitId, code, fromStatus, toStatus, version } = change;
+  await broadcastUnitStatusChanged({ unitId, code, fromStatus, toStatus, actorId: actor.id, version, note: null });
 
   // Spec §7.1: "auto-creates a HOUSEKEEPING work order for that unit."
   // Real gap found live-testing, 2026-08-24: the transition itself was
@@ -156,7 +170,7 @@ export async function applyAutomaticUnitStatusChange(
       await createWorkOrder(
         {
           type: 'HOUSEKEEPING',
-          title: `Post-checkout cleaning — ${unit.code}`,
+          title: `${cleaningTitle} — ${code}`,
           priority: 'NORMAL',
           department: 'HOUSEKEEPING',
           unitId,
@@ -168,8 +182,6 @@ export async function applyAutomaticUnitStatusChange(
       console.error('Auto-creating the post-checkout HOUSEKEEPING work order failed:', error);
     }
   }
-
-  return { id: unitId, code: unit.code, fromStatus, toStatus, version: newVersion };
 }
 
 // Spec.md §13 decision 37 (2026-11-19): baseRate/dayTourRate/

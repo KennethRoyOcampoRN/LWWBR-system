@@ -42,6 +42,22 @@ export type BookingSourceKey = (typeof BOOKING_SOURCE_KEYS)[number];
 export const BOOKING_STATUS_KEYS = ['PENDING', 'CONFIRMED', 'CHECKED_IN', 'CHECKED_OUT', 'CANCELLED', 'NO_SHOW'] as const;
 export type BookingStatusKey = (typeof BOOKING_STATUS_KEYS)[number];
 
+// Cashier-tab plan, Stage C (2026-11-05): the unit card and booking
+// picker both need to show a booking's own status now that CONFIRMED
+// (pre-arrival) is a real, reachable state again — "distinguish a
+// CONFIRMED booking from a CHECKED_IN one... a label or a subtle visual
+// difference" (client's own words, spec.md §13 decision 16). PENDING
+// stays labeled even though it's legacy/unreachable going forward — a
+// pre-2026-08-24 row can still genuinely be stuck there.
+export const BOOKING_STATUS_LABELS: Record<BookingStatusKey, string> = {
+  PENDING: 'Pending',
+  CONFIRMED: 'Booked (not arrived)',
+  CHECKED_IN: 'Checked in',
+  CHECKED_OUT: 'Checked out',
+  CANCELLED: 'Cancelled',
+  NO_SHOW: 'No-show',
+};
+
 export interface BookingTransition {
   to: BookingStatusKey;
   permission: PermissionKey;
@@ -51,10 +67,13 @@ export interface BookingTransition {
 // decision 16). Two live edges now:
 // - CHECKED_IN -> CHECKED_OUT: unchanged, the walk-up flow's own path
 //   (checkInBooking creates a Booking directly at CHECKED_IN).
-// - CONFIRMED -> CHECKED_IN/CANCELLED/NO_SHOW: the Cashier tab's
+// - Nothing leads to CANCELLED any more (decision 96): a booking entered
+//   wrong or called off is deleted, which is logged with its money. The
+//   status stays for bookings cancelled before that.
+// - CONFIRMED -> CHECKED_IN/NO_SHOW: the Cashier tab's
 //   pre-arrival flow — a booking created CONFIRMED by the new
-//   pre-arrival creation endpoint, resolved one of three ways by a
-//   manual front-desk action. All three gated on booking:checkin, the
+//   pre-arrival creation endpoint, resolved by a
+//   manual front-desk action. Both gated on booking:checkin, the
 //   same actor profile as check-in itself (no automatic no-show timer
 //   — considered, deferred). PENDING keeps an empty edge — nothing in
 //   the client's own description of this flow needs it.
@@ -62,7 +81,6 @@ export const BOOKING_TRANSITIONS: Record<BookingStatusKey, BookingTransition[]> 
   PENDING: [],
   CONFIRMED: [
     { to: 'CHECKED_IN', permission: 'booking:checkin' },
-    { to: 'CANCELLED', permission: 'booking:checkin' },
     { to: 'NO_SHOW', permission: 'booking:checkin' },
   ],
   CHECKED_IN: [{ to: 'CHECKED_OUT', permission: 'booking:checkout' }],

@@ -35,6 +35,7 @@ import { PageHeader } from '../components/PageHeader.js';
 import { OpenedForm, PanelButton } from '../components/PanelButton.js';
 import { PaymentKindPicker, PaymentKindTag } from '../components/PaymentKind.js';
 import { describeVoidCost, OutOfDateNotice, ReissueConfirm, VoidCostNotice, type ReceiptOutOfDate, type ReissueProposal, type VoidCost } from '../components/ReissueReceipt.js';
+import { DeleteBooking } from '../components/DeleteBooking.js';
 import { isReasonGiven, NO_REASON_YET, VoidReason } from '../components/VoidReason.js';
 import { StatusBadge } from '../components/StatusBadge.js';
 import { CAPTION, NUMERIC_HERO } from '../components/typography.js';
@@ -472,7 +473,9 @@ export function BillingPage() {
   const [replacedNumber, setReplacedNumber] = useState<string | null>(null);
   const [resolving, setResolving] = useState(false);
   const [resolveReason, setResolveReason] = useState('');
-  const [showReasonFor, setShowReasonFor] = useState<'CANCELLED' | 'NO_SHOW' | null>(null);
+  const [isMarkingNoShow, setIsMarkingNoShow] = useState(false);
+  const [isDeletingBooking, setIsDeletingBooking] = useState(false);
+  const [deletingPayment, setDeletingPayment] = useState<{ payment: PaymentRow; answer: typeof NO_REASON_YET; busy: boolean } | null>(null);
   const [movingFromUnitId, setMovingFromUnitId] = useState<string | null>(null);
   const [moveToUnitId, setMoveToUnitId] = useState('');
   // The server's answer to a move it won't make unasked: the split it
@@ -1024,24 +1027,23 @@ export function BillingPage() {
     }
   }
 
-  // Spec.md §13 decision 25 (2026-11-14): cashier-level delete for a
-  // misrecorded payment — same no-reason, plain-confirm shape as
-  // handleDeleteCharge, and the same line drawn server-side: a 409 if
-  // some issued receipt has already drawn on this payment (the error
-  // message names the real fix, voiding that receipt, rather than the
-  // UI silently allowing something that would desync an issued
-  // document's own totals).
-  async function handleDeletePayment(payment: PaymentRow) {
-    if (!window.confirm('Delete this payment record?')) return;
+  // A payment recorded by mistake (decision 25). It asks why and is logged
+  // for the manager (decision 96). Refused while a receipt shows it.
+  async function handleDeletePayment() {
+    if (!deletingPayment || !isReasonGiven(deletingPayment.answer)) return;
+    const { payment, answer } = deletingPayment;
+    setDeletingPayment({ ...deletingPayment, busy: true });
     setResult(null);
     try {
-      await api.delete(`/payments/${payment.id}`);
+      await api.post(`/payments/${payment.id}/delete`, { reason: answer.reason, note: answer.note.trim() || undefined });
       setRecordedPayment(null);
-      say('paymentHistory', `${formatPeso(payment.amount)} ${PAYMENT_METHOD_LABELS[payment.method]} ${payment.kind === 'REFUND' ? 'refund' : 'payment'} deleted.`);
+      say('paymentHistory', `${formatPeso(payment.amount)} ${PAYMENT_METHOD_LABELS[payment.method]} ${payment.kind === 'REFUND' ? 'refund' : 'payment'} deleted, and recorded for the manager.`);
       refetchPayments();
       void runPreview();
     } catch (err) {
       refuse('paymentHistory', err, 'Could not delete this payment.');
+    } finally {
+      setDeletingPayment(null);
     }
   }
 
@@ -1141,19 +1143,15 @@ export function BillingPage() {
     }
   }
 
-  async function handleResolve(toStatus: 'CHECKED_IN' | 'CANCELLED' | 'NO_SHOW') {
+  async function handleResolve(toStatus: 'CHECKED_IN' | 'NO_SHOW') {
     if (!bookingId) return;
-    if ((toStatus === 'CANCELLED' || toStatus === 'NO_SHOW') && showReasonFor !== toStatus) {
-      setShowReasonFor(toStatus);
-      return;
-    }
     setResolving(true);
     setResult(null);
     try {
       await api.post(`/bookings/${bookingId}/resolve`, { toStatus, reason: resolveReason.trim() || undefined });
-      setShowReasonFor(null);
+      setIsMarkingNoShow(false);
       setResolveReason('');
-      say('summary', { CHECKED_IN: 'The guest is checked in.', CANCELLED: 'This booking is cancelled.', NO_SHOW: 'This booking is marked no-show.' }[toStatus]);
+      say('summary', { CHECKED_IN: 'The guest is checked in.', NO_SHOW: 'This booking is marked no-show.' }[toStatus]);
       refetchBooking();
     } catch (err) {
       refuse('resolve', err, 'Could not update this booking.');
@@ -1359,6 +1357,12 @@ export function BillingPage() {
   // back to the folio for re-billing (decision 18's incremental
   // exclusion reads straight off a non-voided ReceiptLine, so nothing
   // special-case is needed here beyond refetching both lists).
+  function openVoid(id: string) {
+    setVoidingReceiptId(id);
+    setVoidAnswer(NO_REASON_YET);
+    setResult(null);
+  }
+
   async function handleVoidReceipt() {
     if (!voidingReceiptId || !isReasonGiven(voidAnswer)) return;
     const receipt = receipts.find((x) => x.id === voidingReceiptId);
@@ -1526,7 +1530,7 @@ export function BillingPage() {
       header: 'Actions',
       render: (p) =>
         Boolean(user?.permissions['payment:submit']) && (
-          <Button variant="secondary" onClick={() => void handleDeletePayment(p)}>
+          <Button variant="secondary" onClick={() => setDeletingPayment({ payment: p, answer: NO_REASON_YET, busy: false })}>
             Delete
           </Button>
         ),
@@ -1606,17 +1610,40 @@ export function BillingPage() {
   // receipted or voided row (see folioCharges's own state comment).
   const activeCharges = folioCharges.filter((c) => c.status !== 'VOIDED' && !c.hasBeenReceipted);
 
+  // Shown on a completed stay too, where it says why it can't be deleted.
+  const deleteButton = booking !== 'loading' && booking !== 'error' && Boolean(user?.permissions['booking:checkin']) && !['CANCELLED', 'NO_SHOW'].includes(booking.status) && (
+    <Button type="button" variant="secondary" aria-expanded={isDeletingBooking} onClick={() => setIsDeletingBooking(true)}>
+      Delete booking
+    </Button>
+  );
+
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Bill guest"
         description="Charges, payments and receipts for this booking."
         actions={
-          <Button type="button" variant="secondary" onClick={() => navigate('/cashier')}>
-            Back to Cashier
-          </Button>
+          <>
+            {booking !== 'loading' && booking !== 'error' && booking.status !== 'CONFIRMED' && deleteButton}
+            <Button type="button" variant="secondary" onClick={() => navigate('/cashier')}>
+              Back to Cashier
+            </Button>
+          </>
         }
       />
+      {isDeletingBooking && bookingId && (
+        <DeleteBooking
+          bookingId={bookingId}
+          version={JSON.stringify([receipts.map((r) => [r.id, r.status]), payments.map((p) => p.id), folioCharges.map((c) => [c.id, c.amount])])}
+          canVoid={Boolean(user?.permissions['folio:void'])}
+          onVoid={(id) => {
+            openVoid(id);
+            receiptRefs.current[id]?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+          }}
+          onClose={() => setIsDeletingBooking(false)}
+          onDeleted={(deleted) => navigate('/cashier', { state: { deleted } })}
+        />
+      )}
 
       {/* Re-plan, spec.md §13 decision 16: resolving a CONFIRMED
           (pre-arrival) booking — the guest actually arrives, or
@@ -1633,23 +1660,21 @@ export function BillingPage() {
               <Button type="button" onClick={() => void handleResolve('CHECKED_IN')} disabled={resolving}>
                 Check in guest
               </Button>
-              <Button type="button" variant="secondary" onClick={() => void handleResolve('CANCELLED')} disabled={resolving}>
-                Cancel booking
-              </Button>
-              <Button type="button" variant="secondary" onClick={() => void handleResolve('NO_SHOW')} disabled={resolving}>
+              <Button type="button" variant="secondary" onClick={() => setIsMarkingNoShow(true)} disabled={resolving}>
                 Mark no-show
               </Button>
+              {deleteButton}
             </div>
-            {showReasonFor && (
+            {isMarkingNoShow && (
               <div className="flex flex-wrap items-end gap-3">
-                <Field label={`Reason (optional) for ${showReasonFor === 'CANCELLED' ? 'cancelling' : 'marking no-show'}`}>
+                <Field label="Note (optional)" hint="The no-show is recorded with your name for the manager, with anything paid.">
                   <input className={INPUT_CLASSES} value={resolveReason} onChange={(e) => setResolveReason(e.target.value)} />
                 </Field>
-                <Button type="button" onClick={() => void handleResolve(showReasonFor)} disabled={resolving}>
-                  {resolving ? 'Confirming…' : 'Confirm'}
+                <Button type="button" onClick={() => void handleResolve('NO_SHOW')} disabled={resolving}>
+                  {resolving ? 'Saving…' : 'Confirm no-show'}
                 </Button>
-                <Button type="button" variant="secondary" onClick={() => setShowReasonFor(null)}>
-                  Cancel
+                <Button type="button" variant="secondary" onClick={() => setIsMarkingNoShow(false)}>
+                  Close
                 </Button>
               </div>
             )}
@@ -2752,6 +2777,24 @@ export function BillingPage() {
                   <DataTable columns={paymentColumns} rows={payments} rowKey={(p) => p.id} emptyMessage="No payments recorded yet." />
                 )}
                 {resultAt('paymentHistory')}
+                {deletingPayment && (
+                  <OpenedForm key={deletingPayment.payment.id}>
+                    <div className="flex flex-col items-start gap-3 text-sm text-ink">
+                      <p className="font-medium">
+                        Delete the {formatPeso(deletingPayment.payment.amount)} {PAYMENT_METHOD_LABELS[deletingPayment.payment.method]} {deletingPayment.payment.kind === 'REFUND' ? 'refund' : 'payment'}? It is recorded with your name for the manager.
+                      </p>
+                      <VoidReason question="Why is it being deleted?" value={deletingPayment.answer} onChange={(answer) => setDeletingPayment({ ...deletingPayment, answer })} />
+                      <div className="flex flex-wrap gap-2">
+                        <Button variant="secondary" onClick={() => setDeletingPayment(null)}>
+                          Keep payment
+                        </Button>
+                        <Button variant="danger" onClick={() => void handleDeletePayment()} disabled={deletingPayment.busy || !isReasonGiven(deletingPayment.answer)}>
+                          {deletingPayment.busy ? 'Deleting…' : 'Delete this payment'}
+                        </Button>
+                      </div>
+                    </div>
+                  </OpenedForm>
+                )}
               </Section>
             )}
 
@@ -3004,11 +3047,7 @@ export function BillingPage() {
                       {r.status !== 'VOIDED' && (
                         <Button
                           variant="secondary"
-                          onClick={() => {
-                            setVoidingReceiptId(r.id);
-                            setVoidAnswer(NO_REASON_YET);
-                            setResult(null);
-                          }}
+                          onClick={() => openVoid(r.id)}
                         >
                           Void
                         </Button>
@@ -3030,7 +3069,7 @@ export function BillingPage() {
                             void reissue(r.id);
                           }}
                         />
-                        <VoidReason value={voidAnswer} onChange={setVoidAnswer} />
+                        <VoidReason question="Why is it being voided?" value={voidAnswer} onChange={setVoidAnswer} />
                         <Button type="button" onClick={() => void handleVoidReceipt()} disabled={voidingReceipt || !isReasonGiven(voidAnswer)}>
                           {voidingReceipt ? 'Voiding…' : 'Confirm void'}
                         </Button>

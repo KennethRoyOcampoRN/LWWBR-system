@@ -463,4 +463,26 @@ describe('ReportsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Run report' }));
     expect(await screen.findByText(/By the date each receipt was issued/)).toBeInTheDocument();
   });
+
+  it('shows deletions with money first, and marks money that has not come back', async () => {
+    const user = userEvent.setup();
+    const row = {
+      id: '1', deletedMoment: 'Dec 27, 9:14 PM', deletedByName: 'J. Santos', kind: 'Booking deleted', bookingNumber: '11111', guestName: 'Ana', state: 'Checked in', rooms: 'R01, R03', arrival: '', departure: '', totalCharged: 9000, totalPaid: 5000,
+      hasPayments: true, isUnaccounted: true, payments: '₱5,000.00 Cash', removedPayments: '', reason: 'Room cancelled or changed', note: '', enteredAt: '', enteredByName: '', receipts: '', alsoOpen: '', enteredAgain: 'No, nothing paid on it since',
+    };
+    const summary = { withPayments: { count: 1, paid: 5000, cash: 5000 }, withoutPayments: 1, byPerson: [{ name: 'J. Santos', count: 1, paid: 5000, cash: 5000 }] };
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      if (String(input).endsWith('/auth/me')) return jsonResponse(200, { user: managerUser });
+      if (!String(input).includes('/reports/deletions')) return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'nf' } });
+      return jsonResponse(200, { report: { key: 'deletions', from: 'a', to: 'b', summary, csvColumns: [], rows: [row, { ...row, id: '2', bookingNumber: '22222', hasPayments: false, totalPaid: 0, payments: '' }] } });
+    }));
+    render(<App />);
+    await user.selectOptions(await screen.findByLabelText('Report'), 'deletions');
+    await user.click(screen.getByRole('button', { name: 'Run report' }));
+    expect(await screen.findByRole('row', { name: 'J. Santos 1 ₱5,000.00 ₱5,000.00' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Booking deleted: 11111, Ana' })).toBeInTheDocument();
+    expect(screen.getByText('No, nothing paid on it since')).toHaveClass('text-danger-600');
+    expect(screen.queryByRole('heading', { name: /22222/ })).not.toBeInTheDocument();
+    expect(screen.getByText('Booking deleted: 22222, Ana')).toBeInTheDocument();
+  });
 });

@@ -1,8 +1,8 @@
 # Void reasons and replacing a booking: design
 
-Status: section 2 and the voids report are **built** (spec.md §13 decision 95). The deletion
-log (section 4) is **waiting for approval**. Delete and the popup follow it. Questions are in
-section 9.
+Status: **built**: void reasons and their report (spec.md §13 decision 95), and deleting a
+booking or a payment with the log and its report (decision 96). **Not built**: the popup and
+Replace, sections 6 and 7.
 
 ## 1. What was checked, before any of this was built
 
@@ -76,8 +76,7 @@ deletion without a row. The app has no way to change or remove one.
 
 | Written on the row | Example |
 |---|---|
-| What was deleted | Booking, or one payment (see "The ways around it") |
-| How | Deleted, or replaced |
+| What was deleted | Booking, one payment, or marked no-show (see "The ways around it") |
 | Booking number, guest | 11111, Ana Cruz |
 | State, and stay | Booked, not arrived. Dec 27 to Dec 29 |
 | Rooms | R01, R02, R03 |
@@ -101,7 +100,7 @@ deletion without a row. The app has no way to change or remove one.
 
 ### What the manager sees
 
-A new report, **Deleted bookings**, next to the voids report and with the same access:
+A report, **Deleted bookings and payments**, next to the voids report and with the same access:
 
     Deleted bookings, Dec 1 to Dec 31        By the date of deletion, and who deleted
 
@@ -127,15 +126,16 @@ A new report, **Deleted bookings**, next to the voids report and with the same a
   when deleted: a payment disappears. A correction is followed by the same number with the
   payment recorded again. It is looked up when the report is opened, never stored on the row,
   and it is a hint: a number typed wrong comes back under a different one.
-- **In the CSV**, one row per deletion: Deleted at, Deleted by, What, How, Booking number,
+- **In the CSV**, one row per deletion: Deleted at, Deleted by, What, Booking number,
   Guest, State, Rooms, Arrival, Departure, Total charged, Total paid, Cash, Other methods, Each
-  payment, Reason, Note, Entered at, Entered by, Voided receipts, Entered again.
+  payment, Reason, Note, Entered at, Entered by, Receipts, Entered again, and what was paid on
+  the number since.
 
 ### The ways around it
 
-Checked in the code. A log of deleted bookings alone would miss the first two.
+A log of deleted bookings alone would miss the first two.
 
-| Route | Today | Proposed |
+| Route | Before | Now (approved, built) |
 |---|---|---|
 | **Delete only the payment**, then the now empty booking | Payment history has a Delete button for cashiers. It asks for no reason. The only trace is a raw line in the audit extract. | **The same log**, with a reason, as "one payment", in the With payments section. The booking's own row also lists payments deleted from it earlier. |
 | **Cancel or mark no-show** instead of deleting | The booking leaves the cashier's list with its payment. No report shows it. | **Delete replaces Cancel booking**, so there is one action to learn and one log. **No-show is logged too**, and stays a no-show. |
@@ -156,11 +156,12 @@ Where Cancel booking is now, at the top of the bill, before or after check-in:
 
     [Keep booking]   [Delete booking]
 
-- **A receipt still standing is the one hard stop.** It must be voided first, with a reason.
+- **A receipt still standing stops it.** It must be voided first, with a reason.
   "Void receipt…" is offered there. Someone who can't void is told: "Ask a cashier or manager
   to void it."
-- **A room that has already checked out is a warning**: "R03 has already stayed and checked
-  out." Its room status is left alone, since someone else may be in it by now.
+- **A completed stay can't be deleted**, by the client's decision: the guest stayed and money
+  changed hands. That includes a booking with one room already checked out. The message says so
+  and points at Void, which is how its bill is corrected.
 - **After check-in it asks if the rooms need cleaning.** Yes makes them Dirty with a
   housekeeping ticket, no makes them Ready.
 - **Meals not billed and items on loan are named**, because nothing will bill or chase them
@@ -202,7 +203,7 @@ Where Cancel booking is now, at the top of the bill, before or after check-in:
 |---|---|---|
 | Only deleted, cancelled or no-show bookings | No popup. It is entered (decision 94). | |
 | A booking, checked in or not | Yes | Yes |
-| A stay with a room checked out | Yes, with the dates warning | Yes, with the warning in section 5 |
+| A stay with a room checked out | Yes, with the dates warning | **Refused**: the stay is completed (section 5) |
 | Any of these, with a receipt standing | Yes | **After the receipt is voided** |
 | Exclusive on either side | **Refused with the explanation, as now.** The two can't share a bill. | Yes, if nothing else is under the number: only one booking is left. |
 
@@ -230,7 +231,7 @@ Record again what still applies."
 - **Two people entering one number at once**: the second gets the question.
 
 **Build order**: (1) void reasons and the voids report, built; (2) delete, with the log and its
-report; (3) the popup, using the same delete. Then stop.
+report, built; (3) the popup, using the same delete. Then stop.
 
 **Tests that matter most**, on Postgres: no deletion without its row, and no row when the
 deletion fails; the row unchanged after the guest, room and staff are renamed; a payment
@@ -238,9 +239,9 @@ deleted by itself is logged; a payment added while the popup is open stops it; a
 receipt stops it even when the popup is skipped; a replace that fails halfway leaves the old
 booking exactly as it was; a warning never blocks; decision 94's tests still pass.
 
-## 9. Questions
+## 9. Answered
 
-1. **Is the log's shape right?**
-2. **Deleting a single payment: log it, and ask for a reason?** Proposed: yes to both. It is the
-   easiest way around the log.
-3. **Delete in place of Cancel booking, and no-show logged too?** Proposed: yes to both.
+1. The log's shape: approved.
+2. Deleting a single payment: same log, with a reason.
+3. Delete replaces Cancel booking. No-show stays a status, because it is an outcome and not a
+   mistake, and is logged.

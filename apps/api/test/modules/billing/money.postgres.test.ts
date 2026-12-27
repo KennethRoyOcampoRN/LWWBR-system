@@ -27,7 +27,9 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
     const app = createApp();
     as = (userId) => (method, path, body) => request(app)[method](`/api/v1${path}`).set('Cookie', `lwwbr_access=${signAccessToken(userId)}`).send(body);
     const person = async (key: string, department: 'FRONT_OFFICE' | 'MANAGEMENT') => {
-      const role = await prisma.role.upsert({ where: { key }, update: {}, create: { key, label: key } });
+      // Not upsert: another test file may be adding the same role right now.
+      await prisma.role.createMany({ data: [{ key, label: key }], skipDuplicates: true });
+      const role = await prisma.role.findUniqueOrThrow({ where: { key } });
       const user = await prisma.user.create({
         data: { employeeCode: randomUUID().slice(0, 8), fullName: `Test ${key}`, passwordHash: 'x', mustChangePassword: false, department, roles: { create: { roleId: role.id } } },
       });
@@ -180,8 +182,8 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
   });
 
   // Decision 94, the client's own way to correct a booking when a room
-  // doesn't arrive: cancel it, then enter the same number again.
-  describe('cancelling and entering the same number again', () => {
+  // doesn't arrive. It was cancelled then, and is deleted since decision 96.
+  describe('deleting and entering the same number again', () => {
     async function setup() {
       const { manilaDateKey, addDays } = await import('../../../src/lib/manilaDate.js');
       const today = manilaDateKey(new Date());
@@ -202,13 +204,17 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
         expect([status, body.error?.message, body.roomChargeNotices]).toEqual([201, undefined, []]);
         return body.booking.id as string;
       };
-      const close = async (id: string, toStatus: string) => expect((await call('post', `/bookings/${id}/resolve`, { toStatus })).status).toBe(200);
+      const close = async (id: string, how: string) => {
+        const { deletion } = (await call('get', `/bookings/${id}/deletion`)).body;
+        const closed = how === 'DELETED' ? await call('post', `/bookings/${id}/delete`, { reason: 'ROOMS_CHANGED', seen: deletion.seen }) : await call('post', `/bookings/${id}/resolve`, { toStatus: how });
+        expect([closed.status, closed.body.error?.message]).toEqual([200, undefined]);
+      };
       const bill = async (id: string) => (await call('post', `/bookings/${id}/receipts/preview`, {})).body;
       const statuses = async () => (await prisma.unit.findMany({ where: { id: { in: rooms } } })).map((u) => u.status);
       return { call, rooms, exclusive, enter, made, close, bill, statuses };
     }
 
-    it.each(['CANCELLED', 'NO_SHOW'])('three rooms entered, then %s, then the two that arrived', async (closedAs) => {
+    it.each(['DELETED', 'NO_SHOW'])('three rooms entered, then %s, then the two that arrived', async (closedAs) => {
       const { call, rooms, enter, made, close, bill, statuses } = await setup();
       const old = await made(enter(rooms));
       expect(await bill(old)).toMatchObject({ chargesTotal: 12000 });
@@ -217,6 +223,7 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
       expect(oldReceipt).toMatchObject({ grandTotal: 12000, totalAmountDue: 7000, billingSeq: 1 });
 
       // Every room is Ready again, charged or not, and nothing holds it.
+      if (closedAs === 'DELETED') await call('post', `/receipts/${oldReceipt.id}/void`, { reason: 'ROOMS_CHANGED' });
       await close(old, closedAs);
       expect(await statuses()).toEqual(['READY', 'READY', 'READY']);
       expect(await prisma.bookingUnit.count({ where: { bookingId: old, releasedAt: null } })).toBe(0);
@@ -224,8 +231,8 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
       // The same number and the same rooms, starting clean.
       const next = await made(enter(rooms.slice(0, 2)));
       expect(await bill(next)).toMatchObject({ chargesTotal: 8000, paymentsTotal: 0, discountsTotal: 0, amountDue: 8000, availableCredit: [] });
-      // What was forfeited stays where it was, on its own.
-      expect(await bill(old)).toMatchObject({ chargesTotal: 12000, paymentsTotal: 5000, amountDue: 7000, lines: [] });
+      // What a no-show forfeited stays where it was, on its own.
+      if (closedAs === 'NO_SHOW') expect(await bill(old)).toMatchObject({ chargesTotal: 12000, paymentsTotal: 5000, amountDue: 7000, lines: [] });
       expect((await call('get', `/bookings/${next}/payments`)).body.payments).toEqual([]);
 
       await close(next, 'CHECKED_IN');
@@ -240,14 +247,14 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
 
     it('works again after a second mistake', async () => {
       const { rooms, enter, made, close, bill } = await setup();
-      await close(await made(enter(rooms)), 'CANCELLED');
-      await close(await made(enter(rooms.slice(0, 2))), 'CANCELLED');
+      await close(await made(enter(rooms)), 'DELETED');
+      await close(await made(enter(rooms.slice(0, 2))), 'DELETED');
       expect(await bill(await made(enter(rooms.slice(0, 1))))).toMatchObject({ chargesTotal: 4000, amountDue: 4000 });
     });
 
     // The rule about sharing a number only ever refuses when one side is
-    // exclusive, so these are where a cancelled booking could block.
-    it.each(['CANCELLED', 'NO_SHOW'])('is not refused when the %s booking or the new one is exclusive', async (closedAs) => {
+    // exclusive, so these are where an old booking could block.
+    it.each(['DELETED', 'NO_SHOW'])('is not refused when the %s booking or the new one is exclusive', async (closedAs) => {
       const { call, rooms, exclusive, enter, made, close, bill } = await setup();
       await close(await made(enter(rooms.slice(0, 1), true)), closedAs);
       const perRoom = await made(enter(rooms.slice(0, 2)));

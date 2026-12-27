@@ -1,6 +1,10 @@
 import { TZDate } from '@date-fns/tz';
 import {
   BOOKABLE_UNIT_KINDS,
+  BOOKING_STATUS_LABELS,
+  DELETION_KIND_LABELS,
+  PAYMENT_KIND_LABELS,
+  PAYMENT_METHOD_LABELS,
   RECEIPT_DEDUCTION_TYPE_LABELS,
   UNIT_KIND_GROUP_LABELS,
   VOID_REASON_KEYS,
@@ -25,6 +29,8 @@ import { ApiError } from '../../lib/apiError.js';
 import { toCsv } from '../../lib/csv.js';
 import { roundMoney, sumMoney } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
+import type { LoggedPayment } from '../billing/deletionLog.js';
+import { peso } from '../billing/roomPricing.js';
 import type { ReportQuery } from './schema.js';
 
 interface ReportActor {
@@ -1398,6 +1404,115 @@ async function buildReceiptVoidsReport(query: ReportQuery, actor: ReportActor): 
   };
 }
 
+// "Dec 27, 9:14 PM", as a manager would say it.
+const manilaMoment = (date: Date | string) =>
+  new Intl.DateTimeFormat('en-US', { timeZone: RESORT_TIMEZONE, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(date));
+
+const describePayment = (p: LoggedPayment) =>
+  `${peso(p.amount)} ${PAYMENT_METHOD_LABELS[p.method as keyof typeof PAYMENT_METHOD_LABELS]}, ${PAYMENT_KIND_LABELS[p.kind as keyof typeof PAYMENT_KIND_LABELS]}${p.status === 'REJECTED' ? ', rejected' : ''}${p.referenceNo ? `, ref ${p.referenceNo}` : ''}, recorded by ${p.recordedBy} ${manilaMoment(p.recordedAt)}`;
+
+// What was taken off the cashier's screens, and the money that went with it
+// (decision 96). Everything about the deletion comes from the log row. Only
+// "since then" is looked up now, because it happens afterwards: a correction
+// is followed by the same number with its payment recorded again, and
+// missing money isn't.
+async function buildDeletionsReport(query: ReportQuery, actor: ReportActor): Promise<ReportResult> {
+  if (actor.permissions['report:view'] === 'DEPARTMENT') {
+    throw new ApiError(403, 'FORBIDDEN', 'Deleted bookings is a property-wide report; your report access is department-scoped.');
+  }
+  const from = resolveDate(query.from);
+  const to = resolveDate(query.to);
+  if (from > to) {
+    throw new ApiError(422, 'VALIDATION_ERROR', 'from must not be after to');
+  }
+
+  const logs = await prisma.deletionLog.findMany({ where: { deletedAt: { gte: from, lt: addDays(to, 1) } }, orderBy: { deletedAt: 'desc' } });
+  const bookings = await prisma.booking.findMany({
+    where: { deletedAt: null, referenceNo: { in: [...new Set(logs.map((l) => l.bookingNumber))] } },
+    select: { id: true, referenceNo: true, createdAt: true, payments: { where: { deletedAt: null, status: { not: 'REJECTED' } }, select: { amount: true, kind: true, submittedAt: true } } },
+  });
+
+  const rows = logs.map((log) => {
+    const payments = log.payments as unknown as LoggedPayment[];
+    const removed = log.removedPayments as unknown as LoggedPayment[];
+    const receipts = log.receipts as unknown as { number: string; amount: number; status: string }[];
+    const same = bookings.filter((b) => b.referenceNo === log.bookingNumber);
+    const paidSince = sumMoney(same.flatMap((b) => b.payments).filter((p) => p.submittedAt > log.deletedAt).map((p) => (p.kind === 'REFUND' ? -Number(p.amount) : Number(p.amount))));
+    const isEnteredAgain = same.some((b) => b.createdAt > log.deletedAt);
+    const recorded = paidSince === 0 ? 'nothing paid on it since' : `${peso(paidSince)} paid on it since`;
+    return {
+      id: log.id,
+      deletedAt: manilaDateTimeLabel(log.deletedAt),
+      deletedMoment: manilaMoment(log.deletedAt),
+      deletedByName: log.deletedByName,
+      kind: DELETION_KIND_LABELS[log.kind],
+      bookingNumber: log.bookingNumber,
+      guestName: log.guestName,
+      state: log.bookingStatus ? BOOKING_STATUS_LABELS[log.bookingStatus as keyof typeof BOOKING_STATUS_LABELS] : '',
+      rooms: log.rooms.join(', '),
+      arrival: log.arrivalDate ? manilaDayLabel(log.arrivalDate) : '',
+      departure: log.departureDate ? manilaDayLabel(log.departureDate) : '',
+      totalCharged: log.totalCharged === null ? '' : Number(log.totalCharged),
+      totalPaid: Number(log.totalPaid),
+      cashPaid: Number(log.cashPaid),
+      otherPaid: roundMoney(Number(log.totalPaid) - Number(log.cashPaid)),
+      hasPayments: payments.some((p) => p.status !== 'REJECTED'),
+      payments: payments.map(describePayment).join('; '),
+      removedPayments: removed.map(describePayment).join('; '),
+      reason: log.reason ? VOID_REASON_LABELS[log.reason] : DELETION_KIND_LABELS.NO_SHOW,
+      note: log.note ?? '',
+      enteredAt: log.enteredAt ? manilaDateTimeLabel(log.enteredAt) : '',
+      enteredByName: log.enteredByName ?? '',
+      receipts: receipts.map((r) => `${r.number}, ${peso(r.amount)}${r.status === 'VOIDED' ? ', voided' : ''}`).join('; '),
+      alsoOpen: log.alsoOpen.join('; '),
+      enteredAgain: log.kind === 'BOOKING' ? `${isEnteredAgain ? 'Yes' : 'No'}, ${recorded}` : `${recorded.charAt(0).toUpperCase()}${recorded.slice(1)}`,
+      paidSince,
+      // The money hasn't come back under this number, so look first.
+      isUnaccounted: Number(log.totalPaid) > 0 && paidSince < Number(log.totalPaid),
+    };
+  });
+
+  const withPayments = rows.filter((r) => r.hasPayments);
+  const people = [...new Set(withPayments.map((r) => r.deletedByName))].map((name) => {
+    const theirs = withPayments.filter((r) => r.deletedByName === name);
+    return { name, count: theirs.length, paid: sumMoney(theirs.map((r) => r.totalPaid)), cash: sumMoney(theirs.map((r) => r.cashPaid)) };
+  });
+  return {
+    summary: {
+      withPayments: { count: withPayments.length, paid: sumMoney(withPayments.map((r) => r.totalPaid)), cash: sumMoney(withPayments.map((r) => r.cashPaid)) },
+      withoutPayments: rows.length - withPayments.length,
+      byPerson: people.sort((a, b) => b.cash - a.cash || b.paid - a.paid),
+    },
+    // The ones with money first, on screen and in Excel.
+    rows: [...withPayments, ...rows.filter((r) => !r.hasPayments)],
+    csvColumns: [
+      { key: 'deletedAt', label: 'Deleted at' },
+      { key: 'deletedByName', label: 'Deleted by' },
+      { key: 'kind', label: 'What' },
+      { key: 'bookingNumber', label: 'Booking number' },
+      { key: 'guestName', label: 'Guest' },
+      { key: 'totalPaid', label: 'Total paid' },
+      { key: 'cashPaid', label: 'Cash' },
+      { key: 'otherPaid', label: 'Other methods' },
+      { key: 'enteredAgain', label: 'Entered again' },
+      { key: 'paidSince', label: 'Paid on the number since' },
+      { key: 'reason', label: 'Reason' },
+      { key: 'note', label: 'Note' },
+      { key: 'payments', label: 'Each payment' },
+      { key: 'removedPayments', label: 'Payments deleted from it earlier' },
+      { key: 'totalCharged', label: 'Total charged' },
+      { key: 'rooms', label: 'Rooms' },
+      { key: 'state', label: 'State' },
+      { key: 'arrival', label: 'Arrival' },
+      { key: 'departure', label: 'Departure' },
+      { key: 'receipts', label: 'Receipts' },
+      { key: 'alsoOpen', label: 'Not billed or not returned' },
+      { key: 'enteredAt', label: 'Booking entered at' },
+      { key: 'enteredByName', label: 'Booking entered by' },
+    ],
+  };
+}
+
 export async function getReport(key: string, query: ReportQuery, actor: ReportActor): Promise<ReportResult> {
   if (key === 'occupancy') return buildOccupancyReport(query, actor);
   if (key === 'work-orders') return buildWorkOrderReport(query, actor);
@@ -1409,6 +1524,7 @@ export async function getReport(key: string, query: ReportQuery, actor: ReportAc
   if (key === 'receipts-detail') return buildReceiptsDetailReport(query, actor);
   if (key === 'receipts-summary') return buildReceiptsSummaryReport(query, actor);
   if (key === 'receipts-by-cashier') return buildReceiptsByCashierReport(query, actor);
+  if (key === 'deletions') return buildDeletionsReport(query, actor);
   if (key === 'receipts-voids') return buildReceiptVoidsReport(query, actor);
   throw new ApiError(404, 'NOT_FOUND', `Unknown report key: ${key}`);
 }

@@ -8,6 +8,7 @@ import {
   checkInBookingSchema,
   checkOutBookingSchema,
   createPreArrivalBookingSchema,
+  deleteBookingSchema,
   moveBookingUnitSchema,
   resolveConfirmedBookingSchema,
   searchBookingsQuerySchema,
@@ -27,6 +28,7 @@ import {
   searchBookings,
   setBookingUnitPax,
 } from './service.js';
+import { deleteBooking, previewBookingDeletion } from './deleteBooking.js';
 import { guestContactSchema, saveGuestContact } from './guestContact.js';
 
 export const bookingsRouter = Router();
@@ -142,7 +144,7 @@ bookingsRouter.post(
 
 // Resolves a CONFIRMED (pre-arrival) booking — guest actually checks in,
 // cancels, or never shows. See resolveConfirmedBooking in service.ts for
-// how CANCELLED/NO_SHOW release the unit back to READY.
+// how NO_SHOW releases the unit back to READY.
 bookingsRouter.post(
   '/bookings/:bookingId/resolve',
   requirePermission('booking:checkin'),
@@ -150,6 +152,23 @@ bookingsRouter.post(
     const body = resolveConfirmedBookingSchema.parse(req.body);
     const booking = await resolveConfirmedBooking(req.params.bookingId as string, body, req.authUser!);
     res.status(200).json({ booking });
+  }),
+);
+
+// Decision 96. The same people who could cancel a booking.
+bookingsRouter.get(
+  '/bookings/:bookingId/deletion',
+  requirePermission('booking:checkin'),
+  asyncHandler(async (req, res) => {
+    res.status(200).json({ deletion: await previewBookingDeletion(req.params.bookingId as string) });
+  }),
+);
+bookingsRouter.post(
+  '/bookings/:bookingId/delete',
+  requirePermission('booking:checkin'),
+  asyncHandler(async (req, res) => {
+    const body = deleteBookingSchema.parse(req.body);
+    res.status(200).json({ deleted: await deleteBooking(req.params.bookingId as string, body, req.authUser!) });
   }),
 );
 

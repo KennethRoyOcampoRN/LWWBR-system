@@ -319,12 +319,18 @@ export type ReissueReceiptInput = z.infer<typeof reissueReceiptSchema>;
 // A mistaken receipt is voided (status: VOIDED), never deleted, same
 // append-only reasoning as FolioCharge's own POSTED/VOIDED (see
 // Receipt's own schema.prisma comment for why it has no deletedAt).
-export const voidReceiptSchema = z
-  .object({
-    reason: z.enum(VOID_REASONS_TO_CHOOSE),
-    note: z.string().trim().max(500).optional(),
-  })
-  .refine((v) => v.reason !== 'OTHER' || Boolean(v.note), { path: ['note'], message: 'Write what the reason is.' });
+// A reason clicked from the list, with a note that only Other requires. For a
+// void (decision 95), and for deleting a booking or a payment (decision 96).
+export const chosenReasonShape = {
+  reason: z.enum(VOID_REASONS_TO_CHOOSE),
+  note: z.string().trim().max(500).optional(),
+};
+export const hasNoteIfOther = (v: { reason: string; note?: string | undefined }) => v.reason !== 'OTHER' || Boolean(v.note);
+export const NOTE_FOR_OTHER = { path: ['note'], message: 'Write what the reason is.' };
+
+export const voidReceiptSchema = z.object(chosenReasonShape).refine(hasNoteIfOther, NOTE_FOR_OTHER);
+export const deletePaymentSchema = voidReceiptSchema;
+export type DeletePaymentInput = z.infer<typeof deletePaymentSchema>;
 export type VoidReceiptInput = z.infer<typeof voidReceiptSchema>;
 
 // How an exclusive booking's extra guests are charged: the plan's own steps,

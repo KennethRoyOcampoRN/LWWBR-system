@@ -8,7 +8,7 @@ import { App } from '../src/App.js';
 // in the section its own button is in, exactly once.
 
 const reply = (status: number, body: unknown) => Promise.resolve({ status, ok: status < 300, json: () => Promise.resolve(body) } as Response);
-const user = { id: 'u', employeeCode: 'L', fullName: 'Cashier', email: null, department: 'FRONT_OFFICE', mustChangePassword: false, roles: ['CASHIER'], permissions: { 'receipt:issue': 'ALL', 'payment:submit': 'ALL' } };
+const user = { id: 'u', employeeCode: 'L', fullName: 'Cashier', email: null, department: 'FRONT_OFFICE', mustChangePassword: false, roles: ['CASHIER'], permissions: { 'receipt:issue': 'ALL', 'payment:submit': 'ALL', 'booking:checkin': 'ALL', 'folio:void': 'ALL' } as Record<string, string> };
 const room = (id: string, code: string) => ({ id: `bu_${id}`, unitId: id, releasedAt: null, occupiedTo: '2026-12-26T16:00:00.000Z', pax: 2, unit: { id, code, name: code, status: 'OCCUPIED', unitTypeName: 'Family' } });
 const line = { description: 'Towel', qty: 2, unitPrice: 100, amount: 200 };
 const guest = { name: 'Ana', address: null, contactNo: null, email: null };
@@ -35,6 +35,7 @@ let outOfDate: { notShown: number; refunded: number } | null = null;
 let voidCost: object | null = null;
 // Asked before a change goes through, once per reply queued here.
 let questions: object[] = [];
+let deletion: object | null = null;
 let sent: { method: string; url: string; body: Record<string, unknown> }[] = [];
 async function open(isCharged = true, isExclusive = false) {
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -45,9 +46,11 @@ async function open(isCharged = true, isExclusive = false) {
       const asked = questions.shift();
       if (asked) return reply(409, { error: asked });
     }
-    if ((init?.method ?? 'GET') !== 'GET') return refused ? reply(409, { error: { code: 'NO', message: 'Refused because.' } }) : reply(200, { roomChargeNotices: [], ...(url.endsWith('/reissue') && { receipt: ISSUED }), ...(url.endsWith('/rate-plan') && { ratePlanName: 'Whole resort', changes: [], notices: [], oldTotal: 0, newTotal: 0 }) });
+    if ((init?.method ?? 'GET') !== 'GET') return refused ? reply(409, { error: { code: 'NO', message: 'Refused because.' } }) : reply(200, { roomChargeNotices: [], ...(url.endsWith('b1/delete') && { deleted: { bookingNumber: '11111', guestName: 'Ana' } }), ...(url.endsWith('/reissue') && { receipt: ISSUED }), ...(url.endsWith('/rate-plan') && { ratePlanName: 'Whole resort', changes: [], notices: [], oldTotal: 0, newTotal: 0 }) });
     if (url === '/auth/me') return reply(200, { user });
     if (url === '/units') return reply(200, { units: [{ id: 'r2', code: 'R02', name: 'Two', type: 'ROOM', status: 'READY' }] });
+    if (url.endsWith('/deletion')) return reply(200, { deletion });
+    if (url.startsWith('/bookings/search')) return reply(200, { bookings: [] });
     if (url === '/bookings/b1') return reply(200, { booking: { id: 'b1', referenceNo: 'X', guestName: 'Ana', status: 'CONFIRMED', ratePlanId: 'p1', units: isExclusive ? [room('r1', 'R01')] : [room('r1', 'R01'), room('r3', 'R03')] } });
     if (url.endsWith('/room-nights')) return reply(200, isExclusive ? { rooms: [{ ...charged, nights: [], chargedNights: 0, chargedAmount: 0, isExclusive: true }], exclusive: { ...exclusiveView, ...(stayPlans && { plans: stayPlans }) } } : { exclusive: null, rooms: [{ ...charged, bookingUnitId: 'bu_r3' }, isCharged ? charged : { ...charged, nights: [], chargedNights: 0, chargedAmount: 0 }] });
     if (url.endsWith('/folio-charges')) return reply(200, { folioCharges: [{ id: 'c1', bookingId: 'b1', source: 'ROOM', sourceId: 'bu_r1', ratePlanId: 'p1', ...line, status: 'POSTED', overrides: [{ id: 'o', previousAmount: 1, newAmount: 2, reason: 'r', releasedToPlan: false }], hasBeenReceipted: false }] });
@@ -75,13 +78,14 @@ beforeEach(() => {
   refused = false;
   outOfDate = null;
   voidCost = null;
+  deletion = null;
   questions = [];
   sent = [];
   vi.stubGlobal('confirm', () => true);
 });
 
 const ACTIONS: [name: string, run: (ui: Ui) => Promise<void>, success: string, section: RegExp, isCharged?: boolean, isExclusive?: boolean][] = [
-  ['delete a payment', async (ui) => { await click(ui, 'Payment history'); await click(ui, 'Delete'); }, '₱500.00 Cash payment deleted.', /^Payment history/],
+  ['delete a payment', async (ui) => { await click(ui, 'Payment history'); await click(ui, 'Delete'); await ui.click(screen.getByRole('radio', { name: 'Wrong payment' })); await click(ui, 'Delete this payment'); }, '₱500.00 Cash payment deleted, and recorded for the manager.', /^Payment history/],
   ['add a charge', async (ui) => { await click(ui, 'Add charge'); fill('Description', 'Towel'); fill('Quantity/Days', '2'); fill('Price', '100'); await click(ui, 'Add to bill'); }, 'Towel added: 2 × ₱100.00 = ₱200.00.', /^Add charge/],
   ['add a restaurant order', async (ui) => { await click(ui, 'Add charge'); await ui.click((await screen.findAllByRole('button', { name: 'Add to bill' })).at(-1)!); }, 'Order F-1 added to the bill: ₱300.00.', /^Add charge/],
   ['override a price', async (ui) => { await click(ui, 'Change price'); fill('New price', '80'); fill('Reason', 'r'); await click(ui, 'Save price'); }, 'Towel: ₱100.00 → ₱80.00 each.', /^Next receipt/],
@@ -391,5 +395,83 @@ describe('panels, the strip and reissuing (decisions 87 to 90)', () => {
       }
       cleanup();
     }
+  });
+});
+
+describe('deleting a booking (decision 96)', () => {
+  const DELETION = {
+    bookingNumber: '11111', guestName: 'Ana', rooms: ['R01', 'R03'], totalCharged: 9000, totalPaid: 5000, payments: [{ amount: 5000, method: 'CASH', kind: 'DOWNPAYMENT', status: 'PENDING' }],
+    alsoOpen: ['Restaurant order F-1, ₱300.00, not billed'], seen: 'abc', completed: null, standingReceipts: [], asksAboutCleaning: false, others: [{ guestName: 'Ben', rooms: ['R05'] }],
+  };
+  const panel = () => screen.findByRole('group', { name: 'Delete booking' });
+
+  it('says what goes and what stays, needs a reason, then offers the number again', async () => {
+    deletion = DELETION;
+    const ui = await open();
+    expect(screen.queryByRole('button', { name: 'Cancel booking' })).not.toBeInTheDocument();
+    await click(ui, 'Delete booking');
+    await screen.findByText('R01 and R03 will be released.');
+    expect(await panel()).toHaveTextContent('₱5,000.00 Cash recorded on it will not move to another booking.');
+    expect(await panel()).toHaveTextContent('Restaurant order F-1, ₱300.00, not billed. Nothing will remind you of it afterwards.');
+    expect(await panel()).toHaveTextContent('Ben (R05) is also under 11111 and stays. Payments deleted here stop counting on that bill.');
+    const go = () => screen.getByRole('button', { name: 'Delete this booking' });
+    expect(go()).toBeDisabled();
+    await ui.click(screen.getByRole('radio', { name: 'Room cancelled or changed' }));
+    await ui.click(go());
+    expect(await screen.findByText(/Booking 11111, Ana, is deleted and its rooms are free/)).toHaveAttribute('role', 'status');
+    expect(sent.at(-1)).toMatchObject({ url: '/bookings/b1/delete', body: { reason: 'ROOMS_CHANGED', seen: 'abc' } });
+    await click(ui, 'Enter 11111 again');
+    expect(screen.getByDisplayValue('11111')).toBeInTheDocument();
+  });
+
+  it('a completed stay is refused, pointing at Void, with nothing to press', async () => {
+    deletion = { ...DELETION, completed: "This stay is completed, so it can't be deleted. To correct its bill, void the receipt and issue it again." };
+    const ui = await open();
+    await click(ui, 'Delete booking');
+    await screen.findByText(/This stay is completed/);
+    expect(screen.queryByRole('button', { name: 'Delete this booking' })).not.toBeInTheDocument();
+  });
+
+  it('a standing receipt is voided first, by someone who can', async () => {
+    deletion = { ...DELETION, standingReceipts: [{ id: 'rec', bookingId: 'b1', number: 'X-00', amount: 9000 }, { id: 'r9', bookingId: 'b9', number: 'X-09', amount: 10 }] };
+    const ui = await open();
+    await click(ui, 'Delete booking');
+    expect(await screen.findByText('Receipt X-00 (₱9,000.00) and X-09 (₱10.00) must be voided first. The guest may be holding it.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open the bill X-09 was issued from' })).toHaveAttribute('href', '/billing/b9');
+    await click(ui, 'Void X-00…');
+    expect(screen.getByText('Why is it being voided?')).toBeInTheDocument();
+    cleanup();
+
+    delete user.permissions['folio:void'];
+    try {
+      await click(await open(), 'Delete booking');
+      expect(await screen.findByText('Ask a cashier or manager to void it.')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Void X-00…' })).not.toBeInTheDocument();
+    } finally {
+      user.permissions['folio:void'] = 'ALL';
+    }
+  });
+
+  it('keeps the form and says why when the server refuses, and asks about cleaning after check-in', async () => {
+    deletion = { ...DELETION, asksAboutCleaning: true };
+    const ui = await open();
+    await click(ui, 'Delete booking');
+    await ui.click(await screen.findByRole('radio', { name: 'Room cancelled or changed' }));
+    expect(screen.getByRole('button', { name: 'Delete this booking' })).toBeDisabled();
+    await ui.click(screen.getByRole('radio', { name: 'Yes, send housekeeping' }));
+    refused = true;
+    await click(ui, 'Delete this booking');
+    expect(await screen.findByText('Refused because.')).toHaveAttribute('role', 'alert');
+    expect(sent.at(-1)!.body).toMatchObject({ roomsNeedCleaning: true });
+    expect(screen.getByRole('radio', { name: 'Room cancelled or changed' })).toBeChecked();
+  });
+
+  it('marks a no-show after saying it is recorded', async () => {
+    const ui = await open();
+    await click(ui, 'Mark no-show');
+    expect(sent).toEqual([]);
+    expect(screen.getByText(/recorded with your name for the manager/)).toBeInTheDocument();
+    await click(ui, 'Confirm no-show');
+    expect(sent).toMatchObject([{ url: '/bookings/b1/resolve', body: { toStatus: 'NO_SHOW' } }]);
   });
 });

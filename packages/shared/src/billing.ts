@@ -64,7 +64,8 @@ export const RECEIPT_STATUS_LABELS: Record<ReceiptStatusKey, string> = {
   VOIDED: 'Voided',
 };
 
-// Why a receipt was voided (decision 95). Chosen, not typed, so reports can
+// Why a receipt was voided (decision 95), or a booking or payment deleted
+// (decision 96). Chosen, not typed, so reports can
 // count it. Adding a reason is safe. Never change what an existing one means:
 // voids already recorded under it would change meaning too. To retire one,
 // leave it here and drop it from VOID_REASONS_TO_CHOOSE.
@@ -103,6 +104,15 @@ export const VOID_REASONS_TO_CHOOSE = [
   'WRONG_DETAILS',
   'OTHER',
 ] as const satisfies readonly VoidReasonKey[];
+
+// What a deletion log row records (decision 96).
+export const DELETION_KIND_KEYS = ['BOOKING', 'PAYMENT', 'NO_SHOW'] as const;
+export type DeletionKindKey = (typeof DELETION_KIND_KEYS)[number];
+export const DELETION_KIND_LABELS: Record<DeletionKindKey, string> = {
+  BOOKING: 'Booking deleted',
+  PAYMENT: 'Payment deleted',
+  NO_SHOW: 'Marked no-show',
+};
 
 // Client decision, 2026-11-04 (the sample receipt's own "Deductions"
 // block — see spec.md §13 decision 13 and Receipt's own schema.prisma

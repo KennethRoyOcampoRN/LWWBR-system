@@ -2,12 +2,19 @@ import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockPrisma = {
-  user: { findFirst: vi.fn() },
+  user: { findFirst: vi.fn(), findUniqueOrThrow: vi.fn(() => Promise.resolve({ fullName: 'Admin Staff One (Demo)' })) },
   setting: { findMany: vi.fn(), findUnique: vi.fn() },
   unit: { findMany: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
   unitStatusEvent: { create: vi.fn() },
   bookingUnit: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
-  booking: { create: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+  // What a no-show writes to the deletion log (decision 96) is tested on
+  // Postgres, in deletion.postgres.test.ts; here it only has to have been read.
+  $queryRaw: vi.fn(() => Promise.resolve([{ id: 'booking_1' }])),
+  deletionLog: { create: vi.fn() },
+  receipt: { findMany: vi.fn(() => Promise.resolve([])) },
+  amenityRequest: { findMany: vi.fn(() => Promise.resolve([])) },
+  fnbOrder: { findMany: vi.fn(() => Promise.resolve([])) },
+  booking: { create: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
   checkInRecord: { create: vi.fn() },
   checkOutRecord: { create: vi.fn() },
   // Spec §7.1's auto-created HOUSEKEEPING ticket on checkout — see
@@ -1422,7 +1429,7 @@ describe('POST /api/v1/bookings/:bookingId/resolve — resolving a CONFIRMED (pr
   // tests exercise the real shape, not a convenient null that would
   // hide a regression back to either of the first two bugs.
   function fakeConfirmedBooking(overrides: Partial<Record<string, unknown>> = {}) {
-    return {
+    const booking = {
       id: 'booking_1',
       referenceNo: 'EXT-200',
       guestName: 'Jane Dela Cruz',
@@ -1437,8 +1444,15 @@ describe('POST /api/v1/bookings/:bookingId/resolve — resolving a CONFIRMED (pr
           unit: { id: 'unit_1', code: 'R01', status: 'OCCUPIED' },
         },
       ],
+      createdAt: new Date(),
+      createdBy: { fullName: 'C' },
+      checkIn: null,
+      folioCharges: [],
+      payments: [],
       ...overrides,
     };
+    mockPrisma.booking.findUniqueOrThrow.mockResolvedValue(booking);
+    return booking;
   }
 
   it('requires booking:checkin', async () => {
@@ -1494,7 +1508,7 @@ describe('POST /api/v1/bookings/:bookingId/resolve — resolving a CONFIRMED (pr
   // comment) — flagged in the same review: otherwise a future
   // per-night rate lookup could see this row and a new booking's row
   // both claiming the same unit on the same date.
-  it.each(['CANCELLED', 'NO_SHOW'])('%s releases the unit back to READY, not VACANT_DIRTY, and closes the BookingUnit row via releasedAt', async (toStatus) => {
+  it.each(['NO_SHOW'])('%s releases the unit back to READY, not VACANT_DIRTY, and closes the BookingUnit row via releasedAt', async (toStatus) => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     mockPrisma.booking.findFirst.mockResolvedValueOnce(fakeConfirmedBooking()).mockResolvedValueOnce(
       fakeBookingWithUnits({ status: toStatus }, [{ unitId: 'unit_1', code: 'R01', status: 'READY' }]),
@@ -1505,7 +1519,7 @@ describe('POST /api/v1/bookings/:bookingId/resolve — resolving a CONFIRMED (pr
     const res = await request(createApp())
       .post('/api/v1/bookings/booking_1/resolve')
       .set('Cookie', authCookie())
-      .send({ toStatus, reason: 'Guest cancelled' });
+      .send({ toStatus, reason: 'Never came' });
 
     expect(res.status).toBe(200);
     expect(mockPrisma.booking.update).toHaveBeenCalledWith({ where: { id: 'booking_1' }, data: { status: toStatus } });
@@ -1568,20 +1582,20 @@ describe('POST /api/v1/bookings/:bookingId/resolve — resolving a CONFIRMED (pr
     );
   });
 
-  it('releases every unit of a multi-room pre-arrival booking on cancellation', async () => {
+  it('releases every unit of a multi-room pre-arrival booking on a no-show', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     const futureDate = new Date('2099-01-01T00:00:00.000Z');
     mockPrisma.booking.findFirst
       .mockResolvedValueOnce(
         fakeConfirmedBooking({
           units: [
-            { id: 'bu_1', unitId: 'unit_1', occupiedTo: futureDate, unit: { id: 'unit_1', code: 'R01', status: 'OCCUPIED' } },
-            { id: 'bu_2', unitId: 'unit_2', occupiedTo: futureDate, unit: { id: 'unit_2', code: 'R02', status: 'OCCUPIED' } },
+            { id: 'bu_1', unitId: 'unit_1', occupiedTo: futureDate, releasedAt: null, unit: { id: 'unit_1', code: 'R01', status: 'OCCUPIED' } },
+            { id: 'bu_2', unitId: 'unit_2', occupiedTo: futureDate, releasedAt: null, unit: { id: 'unit_2', code: 'R02', status: 'OCCUPIED' } },
           ],
         }),
       )
       .mockResolvedValueOnce(
-        fakeBookingWithUnits({ status: 'CANCELLED' }, [
+        fakeBookingWithUnits({ status: 'NO_SHOW' }, [
           { unitId: 'unit_1', code: 'R01', status: 'READY' },
           { unitId: 'unit_2', code: 'R02', status: 'READY' },
         ]),
@@ -1594,7 +1608,7 @@ describe('POST /api/v1/bookings/:bookingId/resolve — resolving a CONFIRMED (pr
     const res = await request(createApp())
       .post('/api/v1/bookings/booking_1/resolve')
       .set('Cookie', authCookie())
-      .send({ toStatus: 'CANCELLED' });
+      .send({ toStatus: 'NO_SHOW' });
 
     expect(res.status).toBe(200);
     expect(mockPrisma.unit.updateMany).toHaveBeenCalledTimes(2);
@@ -1608,7 +1622,7 @@ describe('POST /api/v1/bookings/:bookingId/resolve — resolving a CONFIRMED (pr
     const res = await request(createApp())
       .post('/api/v1/bookings/booking_1/resolve')
       .set('Cookie', authCookie())
-      .send({ toStatus: 'CANCELLED' });
+      .send({ toStatus: 'NO_SHOW' });
 
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe('INVALID_TRANSITION');
@@ -1622,7 +1636,7 @@ describe('POST /api/v1/bookings/:bookingId/resolve — resolving a CONFIRMED (pr
     const res = await request(createApp())
       .post('/api/v1/bookings/booking_bogus/resolve')
       .set('Cookie', authCookie())
-      .send({ toStatus: 'CANCELLED' });
+      .send({ toStatus: 'NO_SHOW' });
 
     expect(res.status).toBe(404);
   });

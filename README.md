@@ -9918,7 +9918,8 @@ a bill. Sort that out before deploying.
 **Cancelling and entering the same number again (94).** No database change. When a room
 of a pre-arrival booking doesn't come, cancel the booking and enter the number again with
 the rooms that did. The deposit stays with the cancelled booking. A number whose exclusive
-stay has checked out can no longer be used for another kind of booking, or the reverse.
+stay has checked out can no longer be used for another kind of booking, or the reverse. (Since 96 the
+booking is deleted, not cancelled.)
 
 **Void reasons, and a report of them (95).** **Database change:** run `npx prisma db push`
 before deploying. It adds one empty column (`Receipt.voidReasonKey`) and changes no existing
@@ -9926,3 +9927,12 @@ row. Deploy the API and web app together: a page left open from before can't voi
 reloaded. Counting starts the day this goes live, and earlier voids show as "Before reasons
 were recorded". The report is under Reports, "Receipts — voids by reason". Every CSV export
 now opens in Excel with "ñ" and "₱" intact.
+
+**Delete a booking, with a log for the manager (96).** **Database change:** run
+`npx prisma db push` before deploying. It adds one new table (`DeletionLog`) and changes no
+existing row. Deploy the API and web app together: a page left open from before can't delete
+a payment or cancel a booking until it is reloaded. **Delete booking** replaces Cancel
+booking, on the bill, before or after check-in. A standing receipt must be voided first, and
+a completed stay can't be deleted. Deleting one payment now asks for a reason. Deleted
+bookings, deleted payments and no-shows are under Reports, "Deleted bookings and payments",
+starting the day this goes live.

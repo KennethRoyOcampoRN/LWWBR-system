@@ -24,6 +24,7 @@ import {
 } from '../rateplans/service.js';
 import { getResortIdentityForSnapshot } from '../settings/service.js';
 import { amountOfCharge, inRoomTransaction } from './chargeSync.js';
+import { lockBooking, LOGGED, logPayment, requireBookingsNotDeleted, type LogClient } from './deletionLog.js';
 import { switchExclusivePlan, switchToExclusive, type ExclusiveChangeInput } from './exclusiveChanges.js';
 import { deleteExclusiveCharge, isExclusivePlan, loadExclusiveFolio, overrideExclusiveCharge, releaseExclusiveCharge } from './exclusiveNights.js';
 import {
@@ -53,6 +54,7 @@ import {
 } from './roomPricing.js';
 import type {
   ChangePaymentStatusInput,
+  DeletePaymentInput,
   IssueReceiptInput,
   ReissueReceiptInput,
   ListPaymentsQuery,
@@ -699,9 +701,12 @@ export async function listPayments(bookingId: string) {
 // Manager/Admin Head, none of whom necessarily have a reason to open
 // any one booking's billing page, so the queue is the only reachable
 // surface for the action that actually exists to serve it.
+// A deleted booking keeps its payments, but nobody is asked to verify them.
+const ON_A_LIVE_BOOKING = { OR: [{ bookingId: null }, { booking: { deletedAt: null } }] } satisfies Prisma.PaymentWhereInput;
+
 export async function listAllPayments(query: ListPaymentsQuery) {
   const payments = await prisma.payment.findMany({
-    where: { deletedAt: null, ...(query.status ? { status: query.status } : {}) },
+    where: { deletedAt: null, ...ON_A_LIVE_BOOKING, ...(query.status ? { status: query.status } : {}) },
     include: {
       submittedBy: { select: { fullName: true } },
       verifiedBy: { select: { fullName: true } },
@@ -715,17 +720,20 @@ export async function listAllPayments(query: ListPaymentsQuery) {
 export async function submitPayment(bookingId: string, input: SubmitPaymentInput, actor: BillingActor) {
   const booking = await requireBooking(bookingId);
   if (input.kind === 'REFUND' && !input.confirmRefundOverCredit) await assertRefundWithinCredit(booking, input.amount);
-  const payment = await prisma.payment.create({
-    data: {
-      bookingId,
-      amount: input.amount,
-      method: input.method,
-      referenceNo: input.referenceNo,
-      proofFileId: input.proofFileId,
-      kind: input.kind,
-      submittedById: actor.id,
-      submittedAt: new Date(),
-    },
+  const payment = await prisma.$transaction(async (tx) => {
+    await requireBookingsNotDeleted(tx as unknown as LogClient, [bookingId]);
+    return tx.payment.create({
+      data: {
+        bookingId,
+        amount: input.amount,
+        method: input.method,
+        referenceNo: input.referenceNo,
+        proofFileId: input.proofFileId,
+        kind: input.kind,
+        submittedById: actor.id,
+        submittedAt: new Date(),
+      },
+    });
   });
   return paymentToJson(payment);
 }
@@ -749,7 +757,7 @@ async function assertRefundWithinCredit(booking: { id: string; referenceNo: stri
 // Bidirectional, same shape as remittances' own
 // changeRemittanceRequestStatus — VERIFIED can revert to PENDING.
 export async function changePaymentStatus(id: string, input: ChangePaymentStatusInput, actor: BillingActor) {
-  const existing = await prisma.payment.findFirst({ where: { id, deletedAt: null } });
+  const existing = await prisma.payment.findFirst({ where: { id, deletedAt: null, ...ON_A_LIVE_BOOKING } });
   if (!existing) {
     throw new ApiError(404, 'NOT_FOUND', 'Payment not found');
   }
@@ -789,8 +797,8 @@ export async function changePaymentStatus(id: string, input: ChangePaymentStatus
 const standing = (except?: string) => ({ status: { not: 'VOIDED' }, ...(except && { id: { not: except } }) }) satisfies Prisma.ReceiptWhereInput;
 const STANDING_SETTLEMENT = { deletedAt: null, receipt: standing() } satisfies Prisma.FolioSettlementWhereInput;
 
-async function requireNotOnReceipt(paymentId: string, action: string) {
-  const settlements = await prisma.folioSettlement.findMany({
+async function requireNotOnReceipt(paymentId: string, action: string, client: Pick<LogClient, 'folioSettlement'> = prisma) {
+  const settlements = await client.folioSettlement.findMany({
     where: { paymentId, ...STANDING_SETTLEMENT },
     include: { receipt: { select: { billingNumberFull: true } } },
   });
@@ -800,25 +808,21 @@ async function requireNotOnReceipt(paymentId: string, action: string) {
   throw new ApiError(409, 'ALREADY_SETTLED', `This payment is on ${many} ${receipts.join(' and ')}. Void ${them} first, then ${action}.`);
 }
 
-// Spec.md §13 decision 25 (2026-11-14): cashier-level payment deletion
-// — the same "delete is for errors, don't make it hard to delete
-// errors" trade-off decision 21 made for a folio charge, applied to
-// its own sibling mistake (a misrecorded payment). The line is drawn
-// by the equivalent fact: whether any FolioSettlement has already
-// drawn against this payment, i.e. whether some issued receipt's own
-// totals already depend on it. Never referenced yet: delete outright,
-// no reason required — a slip corrected seconds later shouldn't need
-// one. Already drawn on: 409, pointing at the real fix (void the
-// receipt that drew on it, which releases the payment) rather than
-// silently invalidating
-// an already-issued document's own persisted totals.
-export async function deletePayment(id: string, _actor: BillingActor) {
-  const existing = await prisma.payment.findFirst({ where: { id, deletedAt: null } });
-  if (!existing) {
-    throw new ApiError(404, 'NOT_FOUND', 'Payment not found');
-  }
-  await requireNotOnReceipt(id, 'delete the payment');
-  await prisma.payment.update({ where: { id }, data: { deletedAt: new Date() } });
+// A payment recorded by mistake (decision 25). Refused while a receipt shows
+// it. It needs a reason and goes in the deletion log: removing one payment is
+// less work than removing a booking, so without this the log on bookings
+// would be easy to walk around (decision 96).
+export async function deletePayment(id: string, input: DeletePaymentInput, actor: BillingActor) {
+  await prisma.$transaction(async (transaction) => {
+    const tx = transaction as unknown as LogClient;
+    const existing = await tx.payment.findFirst({ where: { id, deletedAt: null } });
+    if (existing?.bookingId) await lockBooking(tx, existing.bookingId);
+    // Read again under the lock: only one of two people deleting it is logged.
+    if (!existing || !(await tx.payment.findFirst({ where: { id, deletedAt: null } }))) throw new ApiError(404, 'NOT_FOUND', 'Payment not found');
+    await requireNotOnReceipt(id, 'delete the payment', tx);
+    await logPayment(tx, id, { reason: input.reason, note: input.note }, actor);
+    await tx.payment.update({ where: { id }, data: { deletedAt: new Date() } });
+  }, LOGGED);
   return { id };
 }
 
@@ -1556,6 +1560,7 @@ export async function issueReceipt(bookingId: string, input: IssueReceiptInput, 
       // a retry re-reads the pre-attempt ReferenceSequence row rather
       // than burning a number the failed attempt never actually used.
       const receipt = await prisma.$transaction(async (tx) => {
+        await requireBookingsNotDeleted(tx as unknown as LogClient, bookingIds);
         const { seq } = await tx.referenceSequence.upsert({
           where: { scope },
           update: { seq: { increment: 1 } },

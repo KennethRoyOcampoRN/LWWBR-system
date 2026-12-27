@@ -40,6 +40,7 @@ export function createFakeBillingDb() {
     },
     booking: {
       units: (r) => table('bookingUnit').filter((u) => u.bookingId === r.id),
+      createdBy: () => ({ fullName: 'Test Person' }),
       ratePlan: (r) => table('ratePlan').find((p) => p.id === r.ratePlanId) ?? null,
       exclusiveNights: (r) => table('bookingNight').filter((n) => n.bookingId === r.id),
     },
@@ -57,7 +58,7 @@ export function createFakeBillingDb() {
       ratePlan: (r) => table('ratePlan').find((p) => p.id === r.ratePlanId) ?? null,
       bands: (r) => table('bookingNightBand').filter((b) => b.bookingNightId === r.id),
     },
-    payment: { settlements: (r) => table('folioSettlement').filter((x) => x.paymentId === r.id) },
+    payment: { booking: (r) => table('booking').find((b) => b.id === r.bookingId) ?? null, submittedBy: () => ({ fullName: 'Test Person' }), settlements: (r) => table('folioSettlement').filter((x) => x.paymentId === r.id) },
     folioSettlement: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
     receipt: {
       lines: (r) => table('receiptLine').filter((x) => x.receiptId === r.id),
@@ -67,7 +68,7 @@ export function createFakeBillingDb() {
     receiptDeduction: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
     receiptLine: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
   };
-  const targets: Record<string, string> = { unit: 'unit', booking: 'booking', nights: 'roomNight', exclusiveNights: 'bookingNight', bands: 'bookingNightBand', units: 'bookingUnit', unitType: 'unitType', ratePlan: 'ratePlan', overrides: 'folioChargeOverride', rates: 'ratePlanRate', brackets: 'ratePlanBracket', receipt: 'receipt', settlements: 'folioSettlement', lines: 'receiptLine', deductions: 'receiptDeduction' };
+  const targets: Record<string, string> = { unit: 'unit', booking: 'booking', nights: 'roomNight', exclusiveNights: 'bookingNight', bands: 'bookingNightBand', units: 'bookingUnit', unitType: 'unitType', ratePlan: 'ratePlan', overrides: 'folioChargeOverride', rates: 'ratePlanRate', brackets: 'ratePlanBracket', receipt: 'receipt', settlements: 'folioSettlement', createdBy: 'user', submittedBy: 'user', lines: 'receiptLine', deductions: 'receiptDeduction' };
 
   function matches(model: string, row: Row, where: Where): boolean {
     return Object.entries(where ?? {}).every(([key, want]) => {
@@ -174,6 +175,8 @@ export function createFakeBillingDb() {
   }
 
   const db: Record<string, any> = {
+    // Only for locking a booking that isn't deleted.
+    $queryRaw: async (_sql: unknown, id: string) => table('booking').filter((b) => b.id === id && !b.deletedAt),
     $transaction: async (work: (tx: unknown) => Promise<unknown>) => {
       const before = structuredClone(Object.fromEntries(Object.entries(tables)));
       try {

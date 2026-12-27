@@ -156,6 +156,36 @@ interface ReceiptVoidsSummary {
   byPerson: VoidTotal[];
   total: { count: number; amount: number };
 }
+interface DeletionsSummary {
+  withPayments: { count: number; paid: number; cash: number };
+  withoutPayments: number;
+  byPerson: { name: string; count: number; paid: number; cash: number }[];
+}
+interface DeletionRow extends Record<string, unknown> {
+  id: string;
+  deletedMoment: string;
+  deletedByName: string;
+  kind: string;
+  bookingNumber: string;
+  guestName: string;
+  state: string;
+  rooms: string;
+  arrival: string;
+  departure: string;
+  totalCharged: number | '';
+  totalPaid: number;
+  hasPayments: boolean;
+  isUnaccounted: boolean;
+  payments: string;
+  removedPayments: string;
+  reason: string;
+  note: string;
+  enteredAt: string;
+  enteredByName: string;
+  receipts: string;
+  alsoOpen: string;
+  enteredAgain: string;
+}
 interface VoidTotal {
   name: string;
   count: number;
@@ -170,6 +200,7 @@ const REPORT_BASIS: Partial<Record<ReportKey, string>> = {
   'receipts-summary': BY_ISSUE,
   'receipts-by-cashier': `${BY_ISSUE} Voids are counted under whoever issued the receipt.`,
   'receipts-voids': 'By the date each receipt was voided, and who voided it. The other receipt reports go by the date of issue, so their void counts can differ.',
+  deletions: 'By the date each was deleted or marked no-show, and who did it. The amounts are what was recorded at that moment. What happened on the number since is looked up now.',
 };
 
 // Build plan stage 5 (spec.md §13 decision 13, 2026-11-04): the three
@@ -191,7 +222,8 @@ type SpecificReportKey =
   | 'fnb-orders'
   | 'amenity-utilisation'
   | 'audit-extract'
-  | 'receipts-voids';
+  | 'receipts-voids'
+  | 'deletions';
 
 interface GenericReportResponse {
   // Excludes the literal keys above so this stays a true discriminated
@@ -221,6 +253,7 @@ type ReportResponse =
     }
   | { key: 'audit-extract'; from: string; to: string; summary: AuditExtractSummary; rows: AuditExtractRow[] }
   | { key: 'receipts-voids'; from: string; to: string; summary: ReceiptVoidsSummary; rows: Record<string, unknown>[]; csvColumns: { key: string; label: string }[] }
+  | { key: 'deletions'; from: string; to: string; summary: DeletionsSummary; rows: DeletionRow[] }
   | GenericReportResponse;
 
 const SPECIFIC_REPORT_KEYS = [
@@ -232,6 +265,7 @@ const SPECIFIC_REPORT_KEYS = [
   'amenity-utilisation',
   'audit-extract',
   'receipts-voids',
+  'deletions',
 ] as const;
 
 function todayIso(): string {
@@ -425,6 +459,7 @@ export function ReportsPage() {
       {report?.key === 'fnb-orders' && <FnbOrderReportView report={report} />}
       {report?.key === 'amenity-utilisation' && <AmenityUtilisationReportView report={report} />}
       {report?.key === 'audit-extract' && <AuditExtractReportView report={report} />}
+      {report?.key === 'deletions' && <DeletionsReportView report={report} />}
       {report?.key === 'receipts-voids' && <ReceiptVoidsReportView report={report} />}
       {report && isGenericReport(report) && <GenericReportView report={report} />}
     </div>
@@ -510,6 +545,96 @@ function ReceiptVoidsReportView({ report }: { report: Extract<ReportResponse, { 
         </>
       )}
       <GenericReportView report={{ ...report, rows: report.rows.map(amount) }} />
+    </div>
+  );
+}
+
+// Decision 96. What had money on it comes first, one card each, because that
+// is what a manager has to check. The rest is a plain list below.
+function DeletionsReportView({ report }: { report: Extract<ReportResponse, { key: 'deletions' }> }) {
+  const { withPayments, withoutPayments, byPerson } = report.summary;
+  const paid = report.rows.filter((r) => r.hasPayments);
+  const unpaid = report.rows.filter((r) => !r.hasPayments);
+  return (
+    <div className="flex flex-col gap-6">
+      <p className="text-sm text-ink-secondary">{REPORT_BASIS.deletions}</p>
+      <section className="flex flex-col gap-3">
+        <h2 className={SECTION_TITLE}>With payments recorded ({withPayments.count})</h2>
+        {paid.length === 0 && <p className="text-sm text-ink-secondary">None in these dates.</p>}
+        {byPerson.length > 0 && (
+          <table className="w-full max-w-2xl divide-y divide-gray-200 text-sm">
+            <thead>
+              <tr className="text-left text-xs font-medium uppercase text-ink-muted">
+                <th className="py-2 pr-4">Deleted by</th>
+                <th className="py-2 pr-4 text-right">How many</th>
+                <th className="py-2 pr-4 text-right">Paid on them</th>
+                <th className="py-2 text-right">In cash</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {[...byPerson, { name: 'Total', ...withPayments }].map((p, i) => (
+                <tr key={i} className={i === byPerson.length ? 'font-semibold' : ''}>
+                  <td className="py-2 pr-4">{p.name}</td>
+                  <td className="py-2 pr-4 text-right tabular-nums">{p.count}</td>
+                  <td className="py-2 pr-4 text-right tabular-nums">{formatPeso(p.paid)}</td>
+                  <td className="py-2 text-right tabular-nums">{formatPeso(p.cash)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {paid.map((r) => (
+          <DeletionCard key={r.id} row={r} />
+        ))}
+      </section>
+      <section className="flex flex-col gap-3">
+        <h2 className={SECTION_TITLE}>Nothing paid ({withoutPayments})</h2>
+        {unpaid.length === 0 && <p className="text-sm text-ink-secondary">None in these dates.</p>}
+        <ul className="flex flex-col divide-y divide-gray-100 text-sm text-ink">
+          {unpaid.map((r) => (
+            <li key={r.id} className="py-2">
+              <span className="font-medium">{r.kind}: {r.bookingNumber}, {r.guestName}</span>
+              {r.rooms && ` (${r.rooms})`}. {[r.kind !== r.reason && r.reason, r.note && `"${r.note}"`].filter(Boolean).map((part) => `${part}. `)}{r.deletedByName}, {r.deletedMoment}.
+              {r.removedPayments && <span className="block">Payments deleted from it earlier: {r.removedPayments}</span>}
+              {r.alsoOpen && <span className="block">{r.alsoOpen}</span>}
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
+function DeletionCard({ row }: { row: DeletionRow }) {
+  const lines: [string, string][] = [
+    ['Paid', row.payments],
+    ['Deleted from it earlier', row.removedPayments],
+    ['Reason', row.kind === row.reason ? row.note : `${row.reason}${row.note ? `: "${row.note}"` : ''}`],
+    ['Booking', [row.rooms, row.arrival && `${row.arrival} to ${row.departure || 'no departure date'}`, row.state, row.totalCharged !== '' && `${formatPeso(row.totalCharged)} charged`].filter(Boolean).join(', ')],
+    ['Entered by', row.enteredByName && `${row.enteredByName}, ${row.enteredAt}`],
+    ['Receipts', row.receipts],
+    ['Left open', row.alsoOpen],
+    [row.kind === 'Booking deleted' ? 'Entered again' : 'Since then', row.enteredAgain],
+  ];
+  return (
+    <div className="rounded-lg border border-gray-300 p-4 text-sm text-ink">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="font-semibold">
+          {row.kind}: {row.bookingNumber}, {row.guestName}
+        </h3>
+        <span className="text-base font-semibold tabular-nums text-danger-600">{formatPeso(row.totalPaid)} paid</span>
+      </div>
+      <p className="text-ink-secondary">
+        By {row.deletedByName}, {row.deletedMoment}
+      </p>
+      <dl className="mt-2 flex flex-col gap-1">
+        {lines.filter(([, value]) => value).map(([label, value]) => (
+          <div key={label} className="sm:flex sm:gap-3">
+            <dt className="shrink-0 text-ink-secondary sm:w-44">{label}</dt>
+            <dd className={label === 'Entered again' || label === 'Since then' ? (row.isUnaccounted ? 'font-semibold text-danger-600' : 'font-semibold') : ''}>{value}</dd>
+          </div>
+        ))}
+      </dl>
     </div>
   );
 }

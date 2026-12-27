@@ -10,7 +10,7 @@ import {
   type RatePlanKindKey,
 } from '@lwwbr/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { EmptyState } from '../components/EmptyState.js';
@@ -82,6 +82,10 @@ export function CashierPage() {
   const [q, setQ] = useState('');
   const [bookings, setBookings] = useState<BookingRow[] | 'loading' | 'error'>('loading');
   const [showNewForm, setShowNewForm] = useState(false);
+  // Set by the bill of a booking that was just deleted.
+  const { state } = useLocation() as { state: { deleted?: { bookingNumber: string; guestName: string } } | null };
+  const deleted = state?.deleted;
+  const [numberAgain, setNumberAgain] = useState<string | undefined>();
 
   function fetchBookings() {
     setBookings('loading');
@@ -117,14 +121,33 @@ export function CashierPage() {
                 Edit receipt header
               </Link>
             )}
-            <Button type="button" onClick={() => setShowNewForm((v) => !v)}>
+            <Button type="button" onClick={() => {
+                setNumberAgain(undefined);
+                setShowNewForm((v) => !v);
+              }}>
               {showNewForm ? 'Cancel' : 'New pre-arrival booking'}
             </Button>
           </>
         }
       />
 
-      {showNewForm && <NewPreArrivalBookingForm onCreated={() => setShowNewForm(false)} />}
+      {deleted && (
+        <div role="status" className="flex flex-wrap items-center gap-3 rounded-lg border border-gray-300 bg-gray-50 p-3 text-sm font-medium text-ink">
+          Booking {deleted.bookingNumber}, {deleted.guestName}, is deleted and its rooms are free. It is recorded for the manager.
+          {!showNewForm && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setNumberAgain(deleted.bookingNumber);
+                setShowNewForm(true);
+              }}
+            >
+              Enter {deleted.bookingNumber} again
+            </Button>
+          )}
+        </div>
+      )}
+      {showNewForm && <NewPreArrivalBookingForm bookingNumber={numberAgain} onCreated={() => setShowNewForm(false)} />}
 
       <Section title="Find a booking">
         <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-end gap-3">
@@ -191,9 +214,10 @@ export function CashierPage() {
 // can be billed) before the guest arrives. Takes every room of a group
 // at once (decision 54); one that joins later is added from the billing
 // page.
-function NewPreArrivalBookingForm({ onCreated }: { onCreated: () => void }) {
+function NewPreArrivalBookingForm({ bookingNumber, onCreated }: { bookingNumber?: string | undefined; onCreated: () => void }) {
   const navigate = useNavigate();
-  const [form, setForm] = useState(emptyPreArrivalForm);
+  // Filled in when a deleted booking's number is entered again (decision 96).
+  const [form, setForm] = useState(() => ({ ...emptyPreArrivalForm(), externalBookingId: bookingNumber ?? '' }));
   const [readyUnits, setReadyUnits] = useState<ReadyUnit[]>([]);
   // Selected rooms, in the order picked: unit id → guest count as typed.
   const [rooms, setRooms] = useState<{ unitId: string; pax: string }[]>([]);

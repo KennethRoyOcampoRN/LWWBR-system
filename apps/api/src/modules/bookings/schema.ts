@@ -1,6 +1,6 @@
 import { CHARGE_TYPE_KEYS } from '@lwwbr/shared';
 import { z } from 'zod';
-import { bandChoiceSchema } from '../billing/schema.js';
+import { bandChoiceSchema, chosenReasonShape, hasNoteIfOther, NOTE_FOR_OTHER } from '../billing/schema.js';
 import { guestContactSchema } from './guestContact.js';
 
 // Redesign, 2026-08-24 (client decision, live-testing feedback): "this
@@ -185,15 +185,27 @@ export const setBookingUnitPaxSchema = z.object({
 });
 export type SetBookingUnitPaxInput = z.infer<typeof setBookingUnitPaxSchema>;
 
-// Resolves a CONFIRMED (pre-arrival) booking one of three ways — the
-// guest actually arrives, or doesn't. All three gated booking:checkin
+// Resolves a CONFIRMED (pre-arrival) booking — the guest actually arrives,
+// or doesn't. Cancelling is gone: a booking is deleted instead, with a log
+// (decision 96). Both gated booking:checkin
 // (BOOKING_TRANSITIONS, packages/shared/src/booking.ts) — manual
 // front-desk actions only, no automatic no-show timer.
 export const resolveConfirmedBookingSchema = z.object({
-  toStatus: z.enum(['CHECKED_IN', 'CANCELLED', 'NO_SHOW']),
+  toStatus: z.enum(['CHECKED_IN', 'NO_SHOW']),
   reason: z.string().trim().max(500).optional(),
 });
 export type ResolveConfirmedBookingInput = z.infer<typeof resolveConfirmedBookingSchema>;
+
+export const deleteBookingSchema = z
+  .object({
+    ...chosenReasonShape,
+    // What the cashier was shown (DeletionPreview.seen).
+    seen: z.string().min(1),
+    // Asked only after check-in.
+    roomsNeedCleaning: z.boolean().optional(),
+  })
+  .refine(hasNoteIfOther, NOTE_FOR_OTHER);
+export type DeleteBookingInput = z.infer<typeof deleteBookingSchema>;
 
 // Add-room-to-booking (spec.md §13 decision 16) — distinct from
 // moveBookingUnitSchema above: this never closes an existing

@@ -25,15 +25,14 @@ describe('BOOKING_TRANSITIONS (redesign 2026-08-24, partially reversed 2026-11-0
 
   // Decision 16: the Cashier tab's pre-arrival flow resurrects CONFIRMED
   // as a real, reachable state — a booking created by the new
-  // pre-arrival endpoint, resolved one of three ways by a manual
-  // front-desk action, all gated booking:checkin (same actor profile as
+  // pre-arrival endpoint, resolved by a manual
+  // front-desk action, both gated booking:checkin (same actor profile as
   // check-in itself).
-  it('CONFIRMED can resolve to CHECKED_IN, CANCELLED, or NO_SHOW, all requiring booking:checkin', () => {
+  it('CONFIRMED can resolve to CHECKED_IN or NO_SHOW, both requiring booking:checkin; it is deleted, not cancelled (decision 96)', () => {
     expect(canTransitionBooking('CONFIRMED', 'CHECKED_IN')).toBe(true);
-    expect(canTransitionBooking('CONFIRMED', 'CANCELLED')).toBe(true);
+    expect(canTransitionBooking('CONFIRMED', 'CANCELLED')).toBe(false);
     expect(canTransitionBooking('CONFIRMED', 'NO_SHOW')).toBe(true);
     expect(getBookingTransition('CONFIRMED', 'CHECKED_IN')?.permission).toBe('booking:checkin');
-    expect(getBookingTransition('CONFIRMED', 'CANCELLED')?.permission).toBe('booking:checkin');
     expect(getBookingTransition('CONFIRMED', 'NO_SHOW')?.permission).toBe('booking:checkin');
   });
 

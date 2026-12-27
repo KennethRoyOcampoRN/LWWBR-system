@@ -16,11 +16,12 @@ import { prisma } from '../../lib/prisma.js';
 // for why: Unit/UnitStatusEvent lifecycle is owned there, check-in/
 // check-out are the trigger, and this avoids a second copy of the
 // version-increment / event-write / broadcast logic.
-import { applyAutomaticUnitStatusChange } from '../units/service.js';
+import { announceUnitStatusChange, applyAutomaticUnitStatusChange } from '../units/service.js';
 // Spec.md §13 decision 18 (2026-11-06): checkout's own warn-but-allow
 // balance check reads the same whole-account truth the printed receipt
 // does — one computation, not two independently-maintained ones.
 import { inRoomTransaction } from '../billing/chargeSync.js';
+import { lockBooking, logBooking, LOGGED, readBookingForLog, type LogClient } from '../billing/deletionLog.js';
 import { exclusiveRoomStay } from '../billing/exclusiveChanges.js';
 import { asNotice, emptyFolio, isExclusivePlan, loadExclusiveFolio, planNewExclusive, requireExclusiveFolio, syncExclusive } from '../billing/exclusiveNights.js';
 import { describeRoomMove, planRoomMove, requireNightsPriceable } from '../billing/roomNights.js';
@@ -28,6 +29,7 @@ import type { RoomChargeNotice } from '../billing/roomPricing.js';
 import { getFolioOutstandingBalance, postFolioCharge } from '../billing/service.js';
 import { requireNoSharedNumber } from '../billing/sharedBookingNumber.js';
 import { requirePlanCoversRooms } from '../rateplans/service.js';
+import { releaseRooms } from './deleteBooking.js';
 import { newBookingContact } from './guestContact.js';
 import type {
   AddUnitToBookingInput,
@@ -599,8 +601,8 @@ async function createExclusiveBooking(input: CreatePreArrivalBookingInput, plan:
   return { booking: await getBooking(booking.id), roomChargeNotices: notices.map(asNotice) };
 }
 
-// Resolves a CONFIRMED (pre-arrival) booking one of three ways. All
-// three are manual front-desk actions (no automatic no-show timer —
+// Resolves a CONFIRMED (pre-arrival) booking. Both ways are manual
+// front-desk actions (no automatic no-show timer —
 // considered, deferred per decision 16) and all gated booking:checkin
 // (BOOKING_TRANSITIONS, packages/shared/src/booking.ts).
 //
@@ -608,7 +610,12 @@ async function createExclusiveBooking(input: CreatePreArrivalBookingInput, plan:
 // the moment the booking was created, so there's no unit-status side
 // effect here, unlike checkInBooking's own walk-up path.
 //
-// CANCELLED/NO_SHOW both release the unit. A room that was booked but
+// Cancelling is gone: a booking is deleted instead (deleteBooking.ts).
+// NO_SHOW stays, because it is an outcome and not a mistake, but it takes a
+// booking and any deposit off the cashier's list just the same, so it is
+// written to the same log (decision 96).
+//
+// NO_SHOW releases the unit. A room that was booked but
 // never actually slept in isn't dirty — it goes straight back to
 // READY, not VACANT_DIRTY (no HOUSEKEEPING ticket either, the same
 // toStatus === 'VACANT_DIRTY' guard in applyAutomaticUnitStatusChange
@@ -631,7 +638,6 @@ export async function resolveConfirmedBooking(
   input: ResolveConfirmedBookingInput,
   actor: BookingActor,
 ) {
-  const now = new Date();
   const booking = await prisma.booking.findFirst({
     where: { id: bookingId, deletedAt: null },
     include: { units: { where: { deletedAt: null, ...ACTIVE_BOOKING_UNIT_WHERE }, include: { unit: true } } },
@@ -647,13 +653,19 @@ export async function resolveConfirmedBooking(
     throw new ApiError(422, 'ROOMS_REQUIRED', 'No room is assigned to this booking yet. Assign its rooms in Billing, then check it in.');
   }
 
-  await prisma.booking.update({ where: { id: bookingId }, data: { status: input.toStatus } });
-
-  if (input.toStatus === 'CANCELLED' || input.toStatus === 'NO_SHOW') {
-    for (const bu of booking.units) {
-      await prisma.bookingUnit.update({ where: { id: bu.id }, data: { releasedAt: now, occupiedTo: now } });
-      await applyAutomaticUnitStatusChange(bu.unit.id, 'READY', actor);
-    }
+  if (input.toStatus === 'NO_SHOW') {
+    const changes = await prisma.$transaction(async (transaction) => {
+      const tx = transaction as unknown as LogClient;
+      await lockBooking(tx, bookingId);
+      const read = await readBookingForLog(tx, bookingId);
+      if (read.snapshot.bookingStatus !== 'CONFIRMED') throw new ApiError(409, 'BOOKING_CHANGED', 'Someone else just changed this booking. Reload the page.');
+      await logBooking(tx, read, { kind: 'NO_SHOW', reason: null, note: input.reason }, actor);
+      await tx.booking.update({ where: { id: bookingId }, data: { status: 'NO_SHOW' } });
+      return releaseRooms(tx, read.held, 'READY', actor);
+    }, LOGGED);
+    for (const change of changes) await announceUnitStatusChange(change, actor);
+  } else {
+    await prisma.booking.update({ where: { id: bookingId }, data: { status: input.toStatus } });
   }
 
   try {
@@ -661,7 +673,7 @@ export async function resolveConfirmedBooking(
       entityId: bookingId,
       actorId: actor.id,
       at: new Date().toISOString(),
-      summary: `${booking.referenceNo} ${input.toStatus === 'CHECKED_IN' ? 'checked in' : input.toStatus === 'CANCELLED' ? 'cancelled' : 'marked no-show'} — ${booking.guestName}`,
+      summary: `${booking.referenceNo} ${input.toStatus === 'CHECKED_IN' ? 'checked in' : 'marked no-show'} — ${booking.guestName}`,
       fromStatus: 'CONFIRMED',
       toStatus: input.toStatus,
     });
