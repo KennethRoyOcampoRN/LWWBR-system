@@ -170,7 +170,7 @@ export async function setExclusiveRate(ratePlanId: string, input: SetExclusiveRa
   const plan = await requireRatePlan(ratePlanId);
   if (plan.kind !== 'EXCLUSIVE') throw new ApiError(422, 'VALIDATION_ERROR', `"${plan.name}" is priced per room type, not as an exclusive rate.`);
   await prisma.$transaction(async (tx) => {
-    await tx.ratePlan.update({ where: { id: ratePlanId }, data: { exclusiveRate: input.rate } });
+    await tx.ratePlan.update({ where: { id: ratePlanId }, data: { exclusiveRate: input.rate, includedGuests: input.includedGuests } });
     await tx.ratePlanBracket.deleteMany({ where: { ratePlanId } });
     for (const bracket of input.brackets) await tx.ratePlanBracket.create({ data: { ratePlanId, ...bracket } });
   });

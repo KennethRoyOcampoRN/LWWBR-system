@@ -157,7 +157,7 @@ describe('every action on the Billing page says what happened', () => {
 
 describe('a booking with the whole resort', () => {
   const lines = (from: string, amount: number) => [{ description: `Extra guests, ${from}`, qty: 1, amount }];
-  const change = { code: 'EXCLUSIVE_CHANGE', message: 'The rooms sleep 18 → 24, with 22 guests.', details: { guests: 22, needsPrice: false, canKeep: true, before: lines('1–10', 5000), after: [], notes: [], conflicts: [] } };
+  const change = { code: 'EXCLUSIVE_CHANGE', message: 'Guests: 22 → 25.', details: { guests: 25, needsPrice: false, canKeep: true, before: lines('1–10', 5000), after: [], notes: [], conflicts: [] } };
 
   it('shows the booking, its nights and what is missing; rooms carry no charge controls', async () => {
     const ui = await open(true, true);
@@ -172,24 +172,33 @@ describe('a booking with the whole resort', () => {
     expect([...(screen.getByLabelText('Rate plan for this night') as HTMLSelectElement).options].map((o) => o.text)).toEqual(['Choose…', 'Whole resort']);
   });
 
+  it('assigns rooms without asking about guests or money', async () => {
+    const ui = await open(true, true);
+    await click(ui, 'Manage rooms');
+    await click(ui, 'Select all 1 Ready rooms');
+    await click(ui, 'Assign rooms');
+    expect(await screen.findByText('R02 assigned.')).toHaveAttribute('role', 'status');
+    expect(sent.at(-1)).toMatchObject({ url: '/bookings/b1/exclusive/rooms', body: { unitIds: ['r2'] } });
+  });
+
   it('asks before the extra guests change, and works a new count out again before confirming it', async () => {
     const ui = await open(true, true);
     questions = [change, { ...change, message: 'Now 30.', details: { ...change.details, guests: 30 } }];
     await click(ui, 'Manage rooms');
-    await click(ui, 'Select all 1 Ready rooms');
-    await click(ui, 'Assign rooms');
+    fill('Guests in total, children included', '25');
+    await click(ui, 'Save guests');
     expect(await screen.findByText(change.message)).toHaveAttribute('role', 'alert');
     expect(screen.getByText('Extra guests, 1–10, 1 night: ₱5,000.00')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Confirm rooms' })).toBeEnabled();
-    fill('Guests in total, children included', '30');
+    expect(screen.getByRole('button', { name: 'Confirm guests' })).toBeEnabled();
+    fireEvent.change(screen.getAllByLabelText('Guests in total, children included').at(-1)!, { target: { value: '30' } });
     await click(ui, 'Work it out');
     await screen.findByText('Now 30.');
-    await click(ui, 'Confirm rooms');
-    expect(await screen.findByText('R02 assigned.')).toHaveAttribute('role', 'status');
-    expect(sent.filter((r) => r.url.endsWith('/exclusive/rooms')).map((r) => r.body)).toEqual([
-      { unitIds: ['r2'], bracket: { kind: 'AUTO' }, confirm: false },
-      { unitIds: ['r2'], guests: 30, bracket: { kind: 'AUTO' }, confirm: false },
-      { unitIds: ['r2'], guests: 30, bracket: { kind: 'AUTO' }, confirm: true },
+    await click(ui, 'Confirm guests');
+    expect(await screen.findByText('30 guests saved.')).toHaveAttribute('role', 'status');
+    expect(sent.filter((r) => r.url.endsWith('/exclusive/guests')).map((r) => r.body)).toEqual([
+      { guests: 25, bracket: { kind: 'AUTO' }, confirm: false },
+      { guests: 30, bracket: { kind: 'AUTO' }, confirm: false },
+      { guests: 30, bracket: { kind: 'AUTO' }, confirm: true },
     ]);
   });
 

@@ -22,8 +22,6 @@ export interface ExclusiveNight {
   planUnitPrice: number | null;
   isManual: boolean;
   reason: string | null;
-  // What the rooms held that night sleep; null while none is assigned.
-  capacity: number | null;
   extraGuests: number;
   bandFrom: number | null;
   bandTo: number | null;
@@ -128,7 +126,6 @@ export async function loadExclusiveFolio(bookingId: string): Promise<ExclusiveFo
             planUnitPrice: nullable(n.planUnitPrice),
             isManual: n.isManual,
             reason: n.reason,
-            capacity: n.capacity,
             extraGuests: n.extraGuests,
             bandFrom: n.bandFrom,
             bandTo: n.bandTo,
@@ -181,47 +178,50 @@ interface Gap {
   date: string;
   code: 'RATE_PLAN_INACTIVE' | 'RATE_PLAN_RATE_MISSING' | 'ABOVE_TOP_BRACKET';
   message: string;
+  extraGuests?: number;
 }
 const isGap = (x: object): x is Gap => 'code' in x;
 
-type Band = Pick<ExclusiveNight, 'capacity' | 'extraGuests' | 'bandFrom' | 'bandTo' | 'bandPrice' | 'planBandPrice' | 'isBandManual' | 'bandReason'>;
+type Band = Pick<ExclusiveNight, 'extraGuests' | 'bandFrom' | 'bandTo' | 'bandPrice' | 'planBandPrice' | 'isBandManual' | 'bandReason'>;
 
 const NO_BAND = { bandFrom: null, bandTo: null, bandPrice: null, planBandPrice: null, isBandManual: false, bandReason: null };
 
-// The extra-guest step for one night. The price is for the whole step,
-// whatever the number of guests inside it.
-function bandFor(plan: ExclusivePlan | undefined, date: string, guests: number, capacity: number | null, choice: BandChoice, current?: ExclusiveNight): Band | Gap {
-  if (capacity === null) return { ...NO_BAND, capacity, extraGuests: 0 };
-  const extraGuests = Math.max(0, guests - capacity);
-  if (choice.kind === 'KEEP' && current && current.capacity !== null) {
+// The extra-guest step for one night: everyone above the guests the plan
+// includes. The rooms held have no part in it (spec.md §13 decision 84). The
+// price is for the whole step, whatever the number of guests inside it.
+function bandFor(plan: ExclusivePlan | undefined, date: string, guests: number, choice: BandChoice, current?: ExclusiveNight): Band | Gap {
+  const included = plan?.includedGuests ?? null;
+  const extraGuests = included === null ? null : Math.max(0, guests - included);
+  if (choice.kind === 'KEEP' && current) {
     const { bandFrom, bandTo, bandPrice, planBandPrice, bandReason } = current;
-    return { bandFrom, bandTo, bandPrice, planBandPrice, capacity, extraGuests, isBandManual: true, bandReason: bandReason ?? 'Extra-guest step kept by the cashier' };
+    return { bandFrom, bandTo, bandPrice, planBandPrice, extraGuests: extraGuests ?? current.extraGuests, isBandManual: true, bandReason: bandReason ?? 'Extra-guest step kept by the cashier' };
   }
-  if (extraGuests === 0) return { ...NO_BAND, capacity, extraGuests };
-  const ladder = plan?.brackets ?? [];
+  if (!plan) return { date, code: 'RATE_PLAN_INACTIVE', message: `The exclusive plan for ${formatNight(date)} no longer exists. Pick a different one.` };
+  if (extraGuests === null) return { date, code: 'RATE_PLAN_RATE_MISSING', message: `"${plan.name}" doesn't say how many guests its price includes. Set it in Rate Plans.` };
+  if (extraGuests === 0) return { ...NO_BAND, extraGuests };
+  const ladder = plan.brackets;
   const step = ladder.find((b) => b.fromGuests <= extraGuests && (b.toGuests === null || extraGuests <= b.toGuests));
   const top = ladder.at(-1);
   if (choice.kind === 'PRICE') {
     return {
-      capacity, extraGuests, isBandManual: true, bandReason: choice.reason, bandPrice: choice.unitPrice, planBandPrice: step ? Number(step.price) : null,
+      extraGuests, isBandManual: true, bandReason: choice.reason, bandPrice: choice.unitPrice, planBandPrice: step ? Number(step.price) : null,
       bandFrom: step?.fromGuests ?? (top?.toGuests ? top.toGuests + 1 : 1), bandTo: step?.toGuests ?? null,
     };
   }
   if (!step && top) {
     return {
-      date, code: 'ABOVE_TOP_BRACKET',
-      message: `${countOf(extraGuests, 'extra guest')} on ${formatNight(date)} is above the highest step of "${plan!.name}" (${top.fromGuests}–${top.toGuests}). Assign more rooms, or set a price for them.`,
+      date, code: 'ABOVE_TOP_BRACKET', extraGuests,
+      message: `${countOf(extraGuests, 'extra guest')} on ${formatNight(date)} is above the highest step of "${plan.name}" (${top.fromGuests}–${top.toGuests}). Set a price for them.`,
     };
   }
-  if (!step) return { ...NO_BAND, capacity, extraGuests };
-  return { capacity, extraGuests, bandFrom: step.fromGuests, bandTo: step.toGuests, bandPrice: Number(step.price), planBandPrice: Number(step.price), isBandManual: false, bandReason: null };
+  if (!step) return { ...NO_BAND, extraGuests };
+  return { extraGuests, bandFrom: step.fromGuests, bandTo: step.toGuests, bandPrice: Number(step.price), planBandPrice: Number(step.price), isBandManual: false, bandReason: null };
 }
 
 interface PricingContext {
   plans: ExclusivePlan[];
   fallbackPlanId: string;
   guests: number;
-  rooms: HeldRoom[];
 }
 
 function priceNight(ctx: PricingContext, date: string, choice?: ExclusiveNight, band: BandChoice = { kind: 'AUTO' }): ExclusiveNight | Gap {
@@ -232,13 +232,15 @@ function priceNight(ctx: PricingContext, date: string, choice?: ExclusiveNight, 
   if (!isManual && !plan) return { date, code: 'RATE_PLAN_INACTIVE', message: `The exclusive plan for ${formatNight(date)} is no longer active. Pick a different one.` };
   if (!isManual && plan!.exclusiveRate === null) return { date, code: 'RATE_PLAN_RATE_MISSING', message: `"${plan!.name}" has no exclusive price yet (${formatNight(date)}). Set it in Rate Plans.` };
   const planUnitPrice = plan?.exclusiveRate == null ? null : Number(plan.exclusiveRate);
-  const capacity = capacityOn(ctx.rooms, date);
-  const bands = choice?.isBandManual && band.kind === 'AUTO' ? bandFor(plan, date, ctx.guests, capacity, { kind: 'KEEP' }, choice) : bandFor(plan, date, ctx.guests, capacity, band, choice);
+  // A typed price can outlive its plan being switched off. The guests it
+  // includes are still that plan's.
+  const own = plan ?? ctx.plans.find((p) => p.id === (choice?.ratePlanId ?? ctx.fallbackPlanId));
+  const bands = bandFor(own, date, ctx.guests, choice?.isBandManual && band.kind === 'AUTO' ? { kind: 'KEEP' } : band, choice);
   if (isGap(bands)) return bands;
   return {
     date,
-    ratePlanId: plan?.id ?? choice?.ratePlanId ?? null,
-    ratePlanName: plan?.name ?? choice?.ratePlanName ?? null,
+    ratePlanId: own?.id ?? choice?.ratePlanId ?? null,
+    ratePlanName: own?.name ?? choice?.ratePlanName ?? null,
     isPicked: picked !== null,
     unitPrice: isManual ? choice!.unitPrice : planUnitPrice!,
     planUnitPrice,
@@ -262,9 +264,9 @@ function listDates(dates: string[]): string {
 }
 
 // What the cashier should know about nights that are, or would be, charged.
-function warningsFor(nights: ExclusiveNight[]): string[] {
+function warningsFor(nights: ExclusiveNight[], rooms: HeldRoom[]): string[] {
   const warnings: string[] = [];
-  const unassigned = nights.filter((n) => n.capacity === null);
+  const unassigned = nights.filter((n) => capacityOn(rooms, n.date) === null);
   if (unassigned.length > 0) warnings.push(NO_ROOMS_NOTICE);
   const unbilled = nights.filter((n) => n.extraGuests > 0 && n.bandPrice === null && !n.isBandManual);
   if (unbilled.length > 0) {
@@ -332,8 +334,8 @@ function totalOf(nights: ExclusiveNight[]): number {
 }
 
 function rowOf(n: ExclusiveNight, folioChargeId: string | null, bandChargeId: string | null) {
-  const { ratePlanId, isPicked, unitPrice, planUnitPrice, isManual, reason, capacity, extraGuests, bandFrom, bandTo, bandPrice, planBandPrice, isBandManual, bandReason } = n;
-  return { ratePlanId, isPicked, unitPrice, planUnitPrice, isManual, reason, capacity, extraGuests, bandFrom, bandTo, bandPrice, planBandPrice, isBandManual, bandReason, folioChargeId, bandChargeId };
+  const { ratePlanId, isPicked, unitPrice, planUnitPrice, isManual, reason, extraGuests, bandFrom, bandTo, bandPrice, planBandPrice, isBandManual, bandReason } = n;
+  return { ratePlanId, isPicked, unitPrice, planUnitPrice, isManual, reason, extraGuests, bandFrom, bandTo, bandPrice, planBandPrice, isBandManual, bandReason, folioChargeId, bandChargeId };
 }
 
 async function writeRow(tx: Tx, folio: ExclusiveFolio, n: ExclusiveNight, chargeId: string | null, bandChargeId: string | null) {
@@ -402,7 +404,7 @@ export async function planNewExclusive(params: {
     const details: ExclusiveConfirmation = { needsPrice: true, guests: params.guests };
     throw new ApiError(409, 'EXCLUSIVE_CONFIRM', gaps[0].message, details);
   }
-  return { nights, notices: warningsFor(nights) };
+  return { nights, notices: warningsFor(nights, params.rooms) };
 }
 
 export function emptyFolio(bookingId: string, rest: Pick<ExclusiveFolio, 'fallbackPlanId' | 'guests' | 'start' | 'end' | 'rooms' | 'status'>): ExclusiveFolio {
@@ -410,7 +412,7 @@ export function emptyFolio(bookingId: string, rest: Pick<ExclusiveFolio, 'fallba
 }
 
 function pricingOf(folio: ExclusiveFolio, plans: ExclusivePlan[]): PricingContext {
-  return { plans, fallbackPlanId: folio.fallbackPlanId, guests: folio.guests, rooms: folio.rooms };
+  return { plans, fallbackPlanId: folio.fallbackPlanId, guests: folio.guests };
 }
 
 // Charges every night not charged yet, after a revert or a deleted line.
@@ -422,7 +424,7 @@ export async function chargeExclusive(bookingId: string, actor: BillingActor) {
   const { nights, gaps } = splitGaps(missing.map((date) => priceNight(ctx, date, folio.nights.get(date))));
   if (gaps.length > 0) throw gapError(gaps);
   await inRoomTransaction((tx) => syncExclusive(tx, folio, [...sortedNights(folio).filter(isCharged), ...nights], actor));
-  return { notices: warningsFor(nights) };
+  return { notices: warningsFor(nights, folio.rooms) };
 }
 
 // ————————————————————————————————————————————————————————————
@@ -464,7 +466,7 @@ export async function getExclusiveView(bookingId: string) {
     totalNights: stay.length,
     chargedAmount: sumMoney(folio.charges.map((c) => c.amount)),
     isReceipted: charged.length > 0 && charged.every((n) => n.isReceipted),
-    warnings: warningsFor(charged),
+    warnings: warningsFor(charged, folio.rooms),
   };
 }
 
@@ -473,7 +475,7 @@ export async function getExclusiveView(bookingId: string) {
 // ————————————————————————————————————————————————————————————
 
 function blankNight(date: string): ExclusiveNight {
-  return { date, ratePlanId: null, ratePlanName: null, isPicked: false, unitPrice: 0, planUnitPrice: null, isManual: false, reason: null, ...NO_BAND, capacity: null, extraGuests: 0 };
+  return { date, ratePlanId: null, ratePlanName: null, isPicked: false, unitPrice: 0, planUnitPrice: null, isManual: false, reason: null, ...NO_BAND, extraGuests: 0 };
 }
 
 export async function setExclusiveNight(bookingId: string, date: string, change: NightChange, actor: BillingActor) {
@@ -524,7 +526,7 @@ export async function releaseExclusiveCharge(charge: ExclusiveCharge, actor: Bil
     nights.map((n) => {
       if (!isOn(n)) return n;
       if (!isBand) return priceNight(ctx, n.date, { ...n, isManual: false, reason: null }, { kind: 'KEEP' });
-      const band = bandFor(plans.find((p) => p.id === n.ratePlanId), n.date, folio.guests, capacityOn(folio.rooms, n.date), { kind: 'AUTO' });
+      const band = bandFor(plans.find((p) => p.id === n.ratePlanId), n.date, folio.guests, { kind: 'AUTO' });
       return isGap(band) ? band : { ...n, ...band };
     }),
   );
@@ -541,8 +543,8 @@ export async function releaseExclusiveCharge(charge: ExclusiveCharge, actor: Bil
 }
 
 function bandOf(n: ExclusiveNight): Band {
-  const { capacity, extraGuests, bandFrom, bandTo, bandPrice, planBandPrice, isBandManual, bandReason } = n;
-  return { capacity, extraGuests, bandFrom, bandTo, bandPrice, planBandPrice, isBandManual, bandReason };
+  const { extraGuests, bandFrom, bandTo, bandPrice, planBandPrice, isBandManual, bandReason } = n;
+  return { extraGuests, bandFrom, bandTo, bandPrice, planBandPrice, isBandManual, bandReason };
 }
 
 // Takes nights off both their lines, keeping what a cashier chose for them
@@ -598,7 +600,7 @@ export async function changeExclusiveCheckout(bookingId: string, checkOut: strin
   if (charged.length > 0) {
     // Rooms still held stay for the added nights.
     const rooms = folio.rooms.map((r) => (r.isReleased ? r : { ...r, to: checkOut }));
-    const ctx = { ...pricingOf(folio, await loadExclusivePlans()), rooms };
+    const ctx = pricingOf(folio, await loadExclusivePlans());
     const results = stay
       .filter((d) => !isCharged(folio.nights.get(d)))
       .map((date) => {
@@ -606,13 +608,12 @@ export async function changeExclusiveCheckout(bookingId: string, checkOut: strin
         if (!isGap(priced) || priced.code !== 'ABOVE_TOP_BRACKET') return priced;
         // The night itself has a price. Charge it; warningsFor says what is
         // left uncharged.
-        const capacity = capacityOn(rooms, date);
-        const base = priceNight({ ...ctx, rooms: [] }, date, folio.nights.get(date));
-        return isGap(base) ? base : { ...base, capacity, extraGuests: Math.max(0, folio.guests - (capacity ?? 0)) };
+        const base = priceNight({ ...ctx, guests: 0 }, date, folio.nights.get(date));
+        return isGap(base) ? base : { ...base, extraGuests: priced.extraGuests! };
       });
     const split = splitGaps(results);
     added = split.nights;
-    notices.push(...split.gaps.map((g) => `Not charged yet: ${g.message}`), ...warningsFor(added));
+    notices.push(...split.gaps.map((g) => `Not charged yet: ${g.message}`), ...warningsFor(added, rooms));
   }
   const desired = [...charged.filter((n) => n.date < checkOut), ...added];
   const droppedPrices = dropped.filter((n) => n.isManual).map((n) => `The typed price of ${peso(n.unitPrice)} for ${formatNight(n.date)} goes with that night.`);
@@ -646,4 +647,4 @@ export async function changeExclusiveCheckout(bookingId: string, checkOut: strin
 }
 
 export const asNotice = (message: string) => ({ unitCode: 'Exclusive use', message });
-export { bandFor, blankNight, capacityOn, isCharged, isGap, listDates, priceNight, pricingOf, sortedNights, totalOf, warningsFor };
+export { bandFor, blankNight, gapError, isCharged, isGap, listDates, priceNight, pricingOf, sortedNights, totalOf, warningsFor };

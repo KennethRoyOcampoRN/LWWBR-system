@@ -23,7 +23,7 @@ beforeEach(() => {
 });
 
 const create = async (kind = 'EXCLUSIVE', name = 'July exclusive') => (await call('post', '/rate-plans', { name, kind, startDate: '2026-07-01', endDate: '2026-07-31' })).body.ratePlan;
-const save = (id: string, body: object) => call('put', `/rate-plans/${id}/exclusive-rate`, body);
+const save = (id: string, body: object) => call('put', `/rate-plans/${id}/exclusive-rate`, { includedGuests: 100, ...body });
 const ladder = [
   { fromGuests: 1, toGuests: 10, price: 5000 },
   { fromGuests: 11, toGuests: 20, price: 9000 },
@@ -48,7 +48,7 @@ describe('exclusive plans (decision 77)', () => {
 
   it('save a price and a whole ladder, replacing the one before', async () => {
     const { id } = await create();
-    expect((await save(id, { rate: 80000, brackets: ladder })).body.ratePlan).toMatchObject({ exclusiveRate: 80000, brackets: ladder });
+    expect((await save(id, { rate: 80000, brackets: ladder })).body.ratePlan).toMatchObject({ exclusiveRate: 80000, includedGuests: 100, brackets: ladder });
     await save(id, { rate: 90000, brackets: [{ fromGuests: 1, toGuests: null, price: 7000 }] });
     expect(db.rows('ratePlanBracket')).toHaveLength(1);
     expect((await call('get', '/rate-plans')).body.ratePlans.find((p: { id: string }) => p.id === id)).toMatchObject({ exclusiveRate: 90000, brackets: [{ fromGuests: 1, toGuests: null, price: 7000 }] });
@@ -66,6 +66,12 @@ describe('exclusive plans (decision 77)', () => {
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(JSON.stringify(res.body)).toContain(message);
     expect(db.rows('ratePlanBracket')).toHaveLength(0);
+  });
+
+  it.each([undefined, null, 0, 2.5])('are not saved with %s guests included', async (includedGuests) => {
+    const { id } = await create();
+    expect((await save(id, { rate: 80000, includedGuests, brackets: ladder })).status).toBeGreaterThanOrEqual(400);
+    expect(db.rows('ratePlan').find((p) => p.id === id)).toMatchObject({ exclusiveRate: null, includedGuests: null });
   });
 
   it('keep room rates and exclusive rates apart, and never change kind', async () => {

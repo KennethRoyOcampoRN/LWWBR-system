@@ -21,7 +21,7 @@ import { applyAutomaticUnitStatusChange } from '../units/service.js';
 // balance check reads the same whole-account truth the printed receipt
 // does — one computation, not two independently-maintained ones.
 import { inRoomTransaction } from '../billing/chargeSync.js';
-import { exclusiveRoomStay, planExclusiveChange, type ExclusiveChangeInput, type ExclusiveChangePlan } from '../billing/exclusiveChanges.js';
+import { exclusiveRoomStay } from '../billing/exclusiveChanges.js';
 import { asNotice, emptyFolio, isExclusivePlan, loadExclusiveFolio, planNewExclusive, requireExclusiveFolio, sleepsOf, syncExclusive } from '../billing/exclusiveNights.js';
 import { describeRoomMove, planRoomMove, requireNightsPriceable } from '../billing/roomNights.js';
 import type { RoomChargeNotice } from '../billing/roomPricing.js';
@@ -779,28 +779,7 @@ export async function checkOutUnits(unitIds: string[], input: CheckOutBookingInp
     }
   }
 
-  // Rooms leaving an exclusive booking that stays on lower its capacity, so
-  // the extra-guest step may move. Asked before anything is written. The
-  // last rooms out end the stay, which has no nights left to change.
   const checkOutMoment = new Date();
-  const today = manilaDateKey(checkOutMoment);
-  const exclusivePlans: { plan: ExclusiveChangePlan; bookingUnitIds: string[] }[] = [];
-  for (const [bookingId, requestedIds] of requestedUnitIdsByBooking) {
-    const booking = bookingById.get(bookingId)!;
-    if (!booking.units.some((bu) => !requestedIds.has(bu.unit.id) && bu.unit.status === 'OCCUPIED')) continue;
-    const folio = booking.ratePlanId ? await loadExclusiveFolio(bookingId) : null;
-    if (!folio) continue;
-    const bookingUnitIds = requested.filter((bu) => bu.booking.id === bookingId).map((bu) => bu.id);
-    const rooms = folio.rooms.map((r) => (bookingUnitIds.includes(r.bookingUnitId) ? { ...r, to: today, isReleased: true } : r));
-    exclusivePlans.push({ plan: await planExclusiveChange(folio, rooms, input.exclusive ?? NO_EXCLUSIVE_ANSWER), bookingUnitIds });
-  }
-  for (const { plan, bookingUnitIds } of exclusivePlans) {
-    await inRoomTransaction(async (tx) => {
-      await tx.bookingUnit.updateMany({ where: { id: { in: bookingUnitIds } }, data: { releasedAt: checkOutMoment, occupiedTo: checkOutMoment } });
-      await plan.apply(tx, { id: actor.id });
-    });
-  }
-
   for (const bu of requested) {
     await applyAutomaticUnitStatusChange(bu.unit.id, 'VACANT_DIRTY', actor);
   }
@@ -865,7 +844,7 @@ export async function checkOutUnits(unitIds: string[], input: CheckOutBookingInp
     }
   }
 
-  return { checkedOutUnitIds: unitIds, finalizedBookingIds, roomChargeNotices: exclusivePlans.flatMap((p) => p.plan.notices.map(asNotice)) };
+  return { checkedOutUnitIds: unitIds, finalizedBookingIds };
 }
 
 // Real gap found live-testing, 2026-08-23: bookings existed in complete
@@ -1067,23 +1046,17 @@ export async function moveBookingUnit(bookingId: string, input: MoveBookingUnitI
 
   const folio = booking.ratePlanId ? await loadExclusiveFolio(bookingId) : null;
   if (folio) {
-    // No split: the resort's price doesn't depend on the room. Only a room
-    // that sleeps a different number can change anything.
+    // No split and nothing to charge: the resort's price doesn't depend on
+    // the room.
     const today = manilaDateKey(now);
     const from = folio.start > today ? folio.start : today;
-    const rooms = [
-      ...folio.rooms.map((r) => (r.bookingUnitId === activeAssignment.id ? { ...r, to: from, isReleased: true } : r)),
-      { bookingUnitId: '', unitCode: toUnit.code, sleeps: sleepsOf(toUnit), from, to: folio.end, isReleased: false },
-    ];
-    const plan = await planExclusiveChange(folio, rooms, input.exclusive ?? NO_EXCLUSIVE_ANSWER);
     await inRoomTransaction(async (tx) => {
       await tx.bookingUnit.update({ where: { id: activeAssignment.id }, data: { releasedAt: now, occupiedTo: from > today ? resolveManilaDate(from) : now } });
       await tx.bookingUnit.create({
         data: { bookingId, unitId: toUnit.id, occupiedFrom: from > today ? resolveManilaDate(from) : now, occupiedTo: resolveManilaDate(folio.end), pax: null },
       });
-      await plan.apply(tx, { id: actor.id });
     });
-    return finishRoomMove(booking, activeAssignment.unit, toUnit, plan.notices.map(asNotice), now, actor);
+    return finishRoomMove(booking, activeAssignment.unit, toUnit, [], now, actor);
   }
 
   const move = await planRoomMove({
@@ -1172,7 +1145,7 @@ export async function addUnitToBooking(bookingId: string, input: AddUnitToBookin
   }
 
   if (booking.ratePlanId && (await loadExclusiveFolio(bookingId))) {
-    throw new ApiError(422, 'EXCLUSIVE_BOOKING', 'This is an exclusive booking. Use "Assign rooms", which also works out the extra guests.');
+    throw new ApiError(422, 'EXCLUSIVE_BOOKING', 'This is an exclusive booking. Use "Assign rooms" in Manage rooms.');
   }
 
   const unit = await requireAvailableUnitForNewAssignment(input.unitId);
@@ -1208,10 +1181,8 @@ export async function addUnitToBooking(bookingId: string, input: AddUnitToBookin
   return { booking: await getBooking(bookingId), roomChargeNotices };
 }
 
-const NO_EXCLUSIVE_ANSWER: ExclusiveChangeInput = { bracket: { kind: 'AUTO' }, confirm: false };
-
-// Rooms for an exclusive booking (spec.md §13 decision 79). Nothing is
-// charged for a room; capacity goes up, so the extra-guest step may move.
+// Rooms for an exclusive booking (spec.md §13 decision 79). They
+// record who is where and change nothing on the bill (decision 84).
 export async function assignExclusiveRooms(bookingId: string, input: AssignExclusiveRoomsInput, actor: BookingActor) {
   const folio = await requireExclusiveFolio(bookingId);
   if (BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY.includes(folio.status as BookingStatusKey)) {
@@ -1222,12 +1193,9 @@ export async function assignExclusiveRooms(bookingId: string, input: AssignExclu
   for (const id of input.unitIds) units.push(await requireAvailableUnitForNewAssignment(id));
 
   const stay = exclusiveRoomStay(folio);
-  const added = units.map((u) => ({ bookingUnitId: '', unitCode: u.code, sleeps: sleepsOf(u), ...stay, isReleased: false }));
-  const plan = await planExclusiveChange(folio, [...folio.rooms, ...added], input);
   const dates = { occupiedFrom: resolveManilaDate(stay.from), occupiedTo: resolveManilaDate(stay.to) };
   await inRoomTransaction(async (tx) => {
     for (const u of units) await tx.bookingUnit.create({ data: { bookingId, unitId: u.id, ...dates, pax: null } });
-    await plan.apply(tx, { id: actor.id });
   });
   for (const u of units) await applyAutomaticUnitStatusChange(u.id, 'OCCUPIED', actor);
 
@@ -1240,7 +1208,7 @@ export async function assignExclusiveRooms(bookingId: string, input: AssignExclu
   } catch (error) {
     console.error('Realtime broadcast for booking.status.changed (assign rooms) failed:', error);
   }
-  return { booking, roomChargeNotices: plan.notices.map(asNotice) };
+  return { booking };
 }
 
 // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): corrects a

@@ -402,7 +402,7 @@ billingRouter.patch(
   '/bookings/:bookingId/exclusive/guests',
   requirePermission('folio:charge'),
   asyncHandler(async (req, res) => {
-    const body = exclusiveChangeSchema.required({ guests: true }).parse(req.body);
+    const body = exclusiveChangeSchema.parse(req.body);
     res.status(200).json(await changeExclusiveGuests(req.params.bookingId as string, body, { id: req.authUser!.id }));
   }),
 );

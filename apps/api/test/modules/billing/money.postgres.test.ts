@@ -63,7 +63,7 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
 
   // Decisions 77 to 80. The fake database can't show a broken relation, a
   // missing column or a unique index.
-  it('an exclusive booking is sold ahead, given rooms on arrival, receipted and changed', async () => {
+  it('an exclusive booking is charged by its headcount, given rooms, receipted and changed', async () => {
     const { manilaDateKey, addDays } = await import('../../../src/lib/manilaDate.js');
     const call = as(cashierId);
     const today = manilaDateKey(new Date());
@@ -71,7 +71,7 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
     const room = () => prisma.unit.create({ data: { code: randomUUID().slice(0, 6), name: 'Room', type: 'ROOM', status: 'READY', capacity: 6, unitTypeId: type.id } });
     const [a, b] = [await room(), await room()];
     const plan = await prisma.ratePlan.create({
-      data: { name: 'Whole resort', kind: 'EXCLUSIVE', exclusiveRate: 80000, createdById: managerId, brackets: { create: [{ fromGuests: 1, toGuests: 10, price: 5000 }, { fromGuests: 11, toGuests: null, price: 9000 }] } },
+      data: { name: 'Whole resort', kind: 'EXCLUSIVE', exclusiveRate: 80000, includedGuests: 12, createdById: managerId, brackets: { create: [{ fromGuests: 1, toGuests: 10, price: 5000 }, { fromGuests: 11, toGuests: null, price: 9000 }] } },
     });
     const made = await call('post', '/bookings/pre-arrival', {
       guestName: 'Group', externalBookingId: randomUUID().slice(0, 8), checkInDate: today, checkOutDate: addDays(today, 3), units: [], ratePlanId: plan.id, exclusiveGuests: 20,
@@ -80,20 +80,21 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
     const url = `/bookings/${made.body.booking.id}`;
     const lines = async () => (await call('get', `${url}/folio-charges`)).body.folioCharges.map((c: { description: string; qty: number; amount: number }) => [c.description, c.qty, c.amount]).sort();
     const nightly = ['Exclusive use — Whole resort', 3, 240000];
-    expect(await lines()).toEqual([nightly]);
-
-    // Receipted before anyone knows which rooms: the extra guests still go on.
-    expect((await call('post', `${url}/receipts`, { preparedByName: 'T', deductions: [] })).status).toBe(201);
-    expect((await call('post', `${url}/exclusive/rooms`, { unitIds: [a.id, b.id], guests: 20 })).status).toBe(409);
-    expect((await call('post', `${url}/exclusive/rooms`, { unitIds: [a.id, b.id], guests: 20, confirm: true })).status).toBe(200);
     expect(await lines()).toEqual([nightly, ['Extra guests, 1–10', 3, 15000]]);
+
+    // Rooms change nothing; the guest count does, once confirmed.
+    expect((await call('post', `${url}/exclusive/rooms`, { unitIds: [a.id, b.id] })).status).toBe(200);
+    expect(await lines()).toEqual([nightly, ['Extra guests, 1–10', 3, 15000]]);
+    expect((await call('patch', `${url}/exclusive/guests`, { guests: 30 })).status).toBe(409);
+    expect((await call('patch', `${url}/exclusive/guests`, { guests: 30, confirm: true })).status).toBe(200);
+    expect(await lines()).toEqual([nightly, ['Extra guests, 11 and above', 3, 27000]]);
     expect((await call('post', `${url}/resolve`, { toStatus: 'CHECKED_IN' })).status).toBe(200);
 
-    // The nights' price is receipted, so later changes leave them alone.
-    const left = await as(managerId)('post', '/bookings/checkout', { unitIds: [b.id], exclusive: { guests: 12 } });
-    expect(left.status).toBe(200);
-    expect(await lines()).toEqual([nightly, ['Extra guests, 1–10', 3, 15000]]);
+    expect((await as(managerId)('post', '/bookings/checkout', { unitIds: [b.id] })).status).toBe(200);
     const receipt = await call('post', `${url}/receipts`, { preparedByName: 'T', deductions: [] });
-    expect(receipt.body.receipt ?? receipt.body).toMatchObject({ grandTotal: 15000 });
+    expect(receipt.body.receipt ?? receipt.body).toMatchObject({ grandTotal: 267000 });
+    // Receipted nights stay as they are.
+    expect((await call('patch', `${url}/exclusive/guests`, { guests: 12 })).status).toBe(200);
+    expect(await lines()).toEqual([nightly, ['Extra guests, 11 and above', 3, 27000]]);
   });
 });

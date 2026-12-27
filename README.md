@@ -9758,21 +9758,20 @@ has one price a night and steps for extra guests. It never affects ordinary
 room bookings.
 
 **Step 2, booking and charging (78).** Cashier → New pre-arrival booking: pick
-an exclusive plan, enter the total guests, and leave rooms for arrival if
+an exclusive plan, enter the total guests, and leave rooms for later if
 they aren't known. Exclusive day tours are refused.
 
-**Step 3, changes during the stay (79).** Assigning, moving or checking out
-rooms changes how many guests are extra. The cashier is asked for the guest
-count and shown the old and new totals first. Past nights and nights on a
-receipt never change.
+**Step 3, changes during the stay (79, 84).** Changing the guest count in
+Manage rooms works out the extra guests again from tonight, after showing the
+old and new totals. Past nights and nights on a receipt never change.
+Assigning, moving or checking out rooms never changes the bill.
 
-**Step 4, the screens (80).** All of it is in Billing → Manage rooms, and in
-Units → Check out when some rooms leave early. To turn a booking billed per
+**Step 4, the screens (80).** All of it is in Billing → Manage rooms. To turn a booking billed per
 room into an exclusive one: Manage rooms → Take all room charges off, then
 change its rate plan.
 
-Before the first booking, add an exclusive plan and check each room type's
-capacity in Setup: Rooms. Extra guests are counted against it.
+Before the first booking, add an exclusive plan with its price and the number
+of guests that price includes.
 
 **Availability is not checked (82).** The resort's website owns the calendar,
 and the cashier checks it before giving out a room. Every check of one
@@ -9789,3 +9788,18 @@ pre-arrival and check-in forms no longer take a check-in date after today. A
 past date still works, for an arrival typed in late. Bookings already entered
 for a later date are left as they are: check whether any are holding a room,
 and cancel those from Billing. No database change.
+
+**Guests included in the exclusive rate (84).** Each exclusive plan now says how
+many guests its price includes, and only guests above that are extra. The rooms
+assigned make no difference. Needs a database update:
+
+```bash
+cd apps/api && npx prisma db push
+```
+
+If exclusive bookings already exist, it warns that the `capacity` column on
+`BookingNight` will be dropped. That is expected; accept it if it is the only
+warning (add `--accept-data-loss` if it stops without asking). Then open each exclusive plan in Units → Rate Plans, enter the guests
+included (100, per the client) and save. Until then nothing can be charged on
+that plan. Extra guests already charged stay as they were: to work them out
+again, use Revert and then Charge the stay in Manage rooms.

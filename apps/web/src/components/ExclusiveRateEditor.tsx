@@ -19,11 +19,12 @@ export function ExclusiveRateEditor({
   onSaved,
   onClose,
 }: {
-  plan: { id: string; name: string; exclusiveRate: number | null; brackets: GuestBracket[] };
+  plan: { id: string; name: string; exclusiveRate: number | null; includedGuests: number | null; brackets: GuestBracket[] };
   onSaved: () => void;
   onClose: () => void;
 }) {
   const [rate, setRate] = useState(plan.exclusiveRate === null ? '' : String(plan.exclusiveRate));
+  const [included, setIncluded] = useState(plan.includedGuests === null ? '' : String(plan.includedGuests));
   const [steps, setSteps] = useState<StepDraft[]>(plan.brackets.map((b) => ({ to: b.toGuests === null ? '' : String(b.toGuests), price: String(b.price) })));
   const last = plan.brackets.at(-1);
   const [top, setTop] = useState<Top>(last ? (last.toGuests === null ? 'AND_ABOVE' : 'STOP') : '');
@@ -39,6 +40,7 @@ export function ExclusiveRateEditor({
 
   function problem(): string | null {
     if (rate === '' || !(Number(rate) >= 0)) return 'Enter the price per night.';
+    if (!(Number.isInteger(Number(included)) && Number(included) >= 1)) return 'Enter how many guests the price includes.';
     for (const [i, step] of steps.entries()) {
       if (!isOpen(i) && !(Number.isInteger(Number(step.to)) && Number(step.to) >= startOf(i))) return `Step ${i + 1}: enter the highest number of extra guests, ${startOf(i)} or more.`;
       if (step.price === '' || !(Number(step.price) >= 0)) return `Step ${i + 1}: enter a price.`;
@@ -55,6 +57,7 @@ export function ExclusiveRateEditor({
     try {
       await api.put(`/rate-plans/${plan.id}/exclusive-rate`, {
         rate: Number(rate),
+        includedGuests: Number(included),
         brackets: steps.map((step, i) => ({ fromGuests: startOf(i), toGuests: isOpen(i) ? null : Number(step.to), price: Number(step.price) })),
       });
       setMessage({ ok: true, text: `${plan.name} saved. Bookings already charged keep their price.` });
@@ -83,10 +86,23 @@ export function ExclusiveRateEditor({
           }}
         />
       </Field>
+      <Field label="Guests included in that price">
+        <input
+          type="number"
+          min={1}
+          step={1}
+          className={`${INPUT_CLASSES} w-48`}
+          value={included}
+          onChange={(e) => {
+            setIncluded(e.target.value);
+            setMessage(null);
+          }}
+        />
+      </Field>
       <div className="flex flex-col gap-2">
         <p className="text-sm font-medium text-ink">Extra guests, per night</p>
         <p className="text-xs text-ink-secondary">
-          One price for the whole step, whether 1 guest or all of them. Extra guests are those over the capacity of the rooms assigned. Children count; cottages add no capacity.
+          One price for the whole step, whether 1 guest or all of them. Extra guests are those above the number included. Children count. The rooms assigned make no difference.
         </p>
         {steps.length === 0 && <p className="text-sm text-ink-secondary">No steps yet, so extra guests are not charged.</p>}
         {steps.map((step, i) => (

@@ -27,7 +27,6 @@ import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
 import { EmptyState } from '../components/EmptyState.js';
-import { ExclusivePrompt, exclusiveQuestion, NO_ANSWER, type ExclusiveAnswer, type ExclusiveQuestion } from '../components/ExclusivePrompt.js';
 import { ExclusiveRateEditor } from '../components/ExclusiveRateEditor.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
 import { formatPeso } from '../components/RoomNights.js';
@@ -200,8 +199,6 @@ function UnitDetailDrawer({
   const [checkOutSelectedUnitIds, setCheckOutSelectedUnitIds] = useState<string[]>([]);
   const [checkOutSubmitting, setCheckOutSubmitting] = useState(false);
   const [checkOutError, setCheckOutError] = useState<string | null>(null);
-  const [checkOutNotice, setCheckOutNotice] = useState<string | null>(null);
-  const [checkOutQuestion, setCheckOutQuestion] = useState<ExclusiveQuestion | null>(null);
 
   // Real gap found live-testing, 2026-08-25: there was no UI to edit a
   // unit's own details at all — every field was stuck at whatever the
@@ -356,12 +353,10 @@ function UnitDetailDrawer({
   }
 
   function toggleCheckOutUnit(unitId: string) {
-    setCheckOutQuestion(null);
     setCheckOutSelectedUnitIds((prev) => (prev.includes(unitId) ? prev.filter((id) => id !== unitId) : [...prev, unitId]));
   }
 
   function cancelCheckOutChecklist() {
-    setCheckOutQuestion(null);
     setCheckOutChecklistBookingId(null);
     setCheckOutSelectedUnitIds([]);
     setCheckOutError(null);
@@ -372,32 +367,23 @@ function UnitDetailDrawer({
   // BillingPage.tsx already uses for DUPLICATE_BILLING_NUMBER — the
   // server computes and returns the outstanding balance in a 409, the
   // UI only asks the cashier to confirm it, never computes its own.
-  async function confirmCheckOut(confirmOutstandingBalance = false, exclusive?: ExclusiveAnswer) {
+  async function confirmCheckOut(confirmOutstandingBalance = false) {
     setCheckOutSubmitting(true);
     setCheckOutError(null);
-    setCheckOutNotice(null);
     try {
-      const res = await api.post<{ roomChargeNotices?: { message: string }[] }>('/bookings/checkout', {
+      await api.post('/bookings/checkout', {
         unitIds: checkOutSelectedUnitIds,
         confirmOutstandingBalance,
-        ...(exclusive ? { exclusive } : {}),
       });
-      if (res?.roomChargeNotices?.length) setCheckOutNotice(res.roomChargeNotices.map((n) => n.message).join(' '));
-      setCheckOutQuestion(null);
       setCheckOutChecklistBookingId(null);
       setCheckOutSelectedUnitIds([]);
       await fetchUpcomingBookings();
     } catch (err) {
-      // Rooms leaving an exclusive booking that stays on: how many guests are
-      // left decides what the extra guests cost (decision 79).
-      const question = exclusiveQuestion(err, exclusive ?? NO_ANSWER);
-      setCheckOutQuestion(question);
-      if (question) return;
       if (err instanceof ApiRequestError && err.code === 'OUTSTANDING_BALANCE') {
         const proceed = window.confirm(`${err.message}\n\nClick OK to check out anyway.`);
         if (proceed) {
           setCheckOutSubmitting(false);
-          await confirmCheckOut(true, exclusive);
+          await confirmCheckOut(true);
           return;
         }
         setCheckOutError(null);
@@ -804,17 +790,7 @@ function UnitDetailDrawer({
                           </ul>
                         </>
                       )}
-                      {checkOutQuestion && (
-                        <ExclusivePrompt
-                          key={JSON.stringify(checkOutQuestion)}
-                          question={checkOutQuestion}
-                          busy={checkOutSubmitting}
-                          confirmLabel="Check out"
-                          onAnswer={(answer) => void confirmCheckOut(false, answer)}
-                          onCancel={() => setCheckOutQuestion(null)}
-                        />
-                      )}
-                      <div className={checkOutQuestion ? 'hidden' : 'flex flex-wrap gap-2'}>
+                      <div className="flex flex-wrap gap-2">
                         <button
                           onClick={() => void confirmCheckOut()}
                           disabled={checkOutSubmitting || checkOutSelectedUnitIds.length === 0}
@@ -838,11 +814,6 @@ function UnitDetailDrawer({
               );
             })}
           </ul>
-        )}
-        {checkOutNotice && (
-          <p role="status" className="text-xs text-ink">
-            {checkOutNotice}
-          </p>
         )}
         {checkOutError && (
           <p role="alert" className="text-xs text-red-600">
@@ -1745,6 +1716,7 @@ interface RatePlanRow {
   weekdayMask: number | null;
   kind: RatePlanKindKey;
   exclusiveRate: number | null;
+  includedGuests: number | null;
   brackets: GuestBracket[];
   isActive: boolean;
   rates: RatePlanRateRow[];
@@ -1777,8 +1749,9 @@ function appliesToSummary(plan: RatePlanRow): string {
 
 function exclusiveSummary(plan: RatePlanRow): string {
   if (plan.exclusiveRate === null) return 'Exclusive: no price yet';
+  if (plan.includedGuests === null) return 'Exclusive: included guests not set yet';
   const steps = plan.brackets.length;
-  return `Exclusive: ${formatPeso(plan.exclusiveRate)} a night, ${steps === 0 ? 'extra guests not charged' : `${steps} extra-guest step${steps === 1 ? '' : 's'}`}`;
+  return `Exclusive: ${formatPeso(plan.exclusiveRate)} a night for ${plan.includedGuests} guests, ${steps === 0 ? 'extra guests not charged' : `${steps} extra-guest step${steps === 1 ? '' : 's'}`}`;
 }
 
 const EMPTY_RATE_PLAN_FORM = { name: '', kind: 'ROOM' as RatePlanKindKey, startDate: '', endDate: '', weekdays: new Set<number>() };
@@ -1909,7 +1882,8 @@ function RatePlansSection({
   async function toggleActive(plan: RatePlanRow) {
     const activating = !plan.isActive;
     if (activating && plan.kind === 'EXCLUSIVE') {
-      if (plan.exclusiveRate === null && !window.confirm(`"${plan.name}" has no price yet, so nothing can be booked on it. Activate anyway?`)) return;
+      const missing = plan.exclusiveRate === null ? 'has no price yet' : plan.includedGuests === null ? "doesn't say how many guests its price includes" : null;
+      if (missing && !window.confirm(`"${plan.name}" ${missing}, so nothing can be booked on it. Activate anyway?`)) return;
     } else if (activating) {
       const unitTypeIdsInUse = new Set(units.map((u) => u.unitTypeId));
       const uncoveredInUse = unitTypes.filter((ut) => unitTypeIdsInUse.has(ut.id) && !plan.rates.some((r) => r.unitTypeId === ut.id));

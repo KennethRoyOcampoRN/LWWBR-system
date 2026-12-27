@@ -309,19 +309,22 @@ enum RatePlanKind {
 // "December Xmas" needs to be able to raise the day-tour price too,
 // which a UnitType-level field could never express.
 model RatePlan {
-  id            String       @id @default(cuid())
-  name          String // "Weekdays", "Weekend", "December Xmas" — client's own words; shown on the cashier screen and, when not "Standard", on the room charge description/printed receipt (see FolioCharge.ratePlanId below).
-  startDate     DateTime?
-  endDate       DateTime?
-  weekdayMask   Int?
-  kind          RatePlanKind @default(ROOM)
+  id             String       @id @default(cuid())
+  name           String // "Weekdays", "Weekend", "December Xmas" — client's own words; shown on the cashier screen and, when not "Standard", on the room charge description/printed receipt (see FolioCharge.ratePlanId below).
+  startDate      DateTime?
+  endDate        DateTime?
+  weekdayMask    Int?
+  kind           RatePlanKind @default(ROOM)
   // Per night, for the whole resort. EXCLUSIVE plans only.
-  exclusiveRate Decimal?     @db.Decimal(12, 2)
-  isActive      Boolean      @default(true)
-  createdById   String
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
-  deletedAt     DateTime?
+  exclusiveRate  Decimal?     @db.Decimal(12, 2)
+  // Guests that price covers. Anyone above it is an extra guest. EXCLUSIVE
+  // plans only, and nothing can be charged on one without it.
+  includedGuests Int?
+  isActive       Boolean      @default(true)
+  createdById    String
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
 
   createdBy     User              @relation(fields: [createdById], references: [id])
   rates         RatePlanRate[]
@@ -710,10 +713,7 @@ model BookingNight {
   planUnitPrice Decimal? @db.Decimal(12, 2)
   isManual      Boolean  @default(false)
   reason        String?
-  // What the rooms held that night sleep. Null while none is assigned, so
-  // nobody is counted as extra yet.
-  capacity      Int?
-  // Guests over that capacity, and the step they fall in. bandPrice is null
+  // Guests over the plan's includedGuests, and the step they fall in. bandPrice is null
   // when nothing is charged for them.
   extraGuests   Int      @default(0)
   bandFrom      Int?
@@ -721,7 +721,7 @@ model BookingNight {
   bandPrice     Decimal? @db.Decimal(12, 2)
   planBandPrice Decimal? @db.Decimal(12, 2)
   // The cashier typed this night's step price, or kept the step when the
-  // rooms changed.
+  // guest count changed.
   isBandManual  Boolean  @default(false)
   bandReason    String?
   // Two separate charges, so a step that changes mid-stay doesn't split the

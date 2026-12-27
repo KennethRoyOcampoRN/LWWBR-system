@@ -46,12 +46,13 @@ export const setRatePlanRateSchema = z.object({
 });
 export type SetRatePlanRateInput = z.infer<typeof setRatePlanRateSchema>;
 
-// An exclusive plan's price and its whole extra-guest ladder, saved
-// together. The steps run from 1 with no gap or overlap, so no group can
+// An exclusive plan's price, the guests it includes and its whole
+// extra-guest ladder, saved together. The steps run from 1 with no gap or overlap, so no group can
 // fall between two prices; only the last may be open ("and above").
 export const setExclusiveRateSchema = z
   .object({
     rate: z.number().nonnegative(),
+    includedGuests: z.number().int().positive().max(5000),
     brackets: z
       .array(z.object({ fromGuests: z.number().int().positive(), toGuests: z.number().int().positive().nullable(), price: z.number().nonnegative() }))
       .max(20),

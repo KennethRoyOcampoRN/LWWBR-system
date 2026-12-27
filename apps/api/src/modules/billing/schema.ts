@@ -330,9 +330,9 @@ export const bandChoiceSchema = z
   .optional()
   .default({ kind: 'AUTO' });
 
-// Sent with anything that changes an exclusive booking's rooms or guests.
+// Sent when an exclusive booking's guest count changes.
 export const exclusiveChangeSchema = z.object({
-  guests: z.number().int().positive().max(5000).optional(),
+  guests: z.number().int().positive().max(5000),
   bracket: bandChoiceSchema,
   confirm: z.boolean().optional().default(false),
 });

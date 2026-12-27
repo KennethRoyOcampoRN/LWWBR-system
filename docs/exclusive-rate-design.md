@@ -1,7 +1,7 @@
 # Exclusive rate: design
 
 Status: **approved and built 2026-12-27, with the changes in section 9.** Where the two
-disagree, section 9 is right. Built in the four steps of section 7.
+disagree, section 9 is right, and section 10 overrides both. Built in the four steps of section 7.
 
 A guest takes the whole resort at one price per night. Rooms are recorded
 but never priced or printed. Extra guests are charged by bracket, per night.
@@ -216,3 +216,14 @@ price is already on a receipt.
 **The guest count is asked for whenever capacity changes,** even if the
 bracket would come out the same on the old count. The old count is what makes
 it look the same.
+
+## 10. Correction: the plan includes a number of guests
+
+The client: "for exclusive the default number of pax is 100 pax. That is the
+base number of pax for the exclusive rate." (spec.md §13 decision 84)
+
+Extra guests are those above the plan's `includedGuests`, each night against
+the plan pricing that night. Rooms are occupancy only. This replaces
+"Capacity" in section 3, all of section 4, and in section 9 the paragraphs on
+no rooms meaning no capacity and on asking for the guest count when capacity
+changes. Whether cottages add capacity no longer matters to anything.

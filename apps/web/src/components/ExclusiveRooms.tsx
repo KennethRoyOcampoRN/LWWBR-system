@@ -9,7 +9,7 @@ import { ChangeCheckoutDate, checkOutText, formatNight, formatPeso, RoomNights, 
 
 // Manage rooms for a booking that has the whole resort (spec.md §13 decision
 // 80). Its nights, guests and checkout date belong to the booking; a room is
-// only somewhere to sleep, and what it sleeps decides the extra guests.
+// only somewhere to sleep and changes nothing on the bill (decision 84).
 
 export interface ExclusiveNightRow extends Omit<RoomNight, 'extraGuests' | 'extraPersonRate'> {
   extraGuests: number;
@@ -79,7 +79,7 @@ export function ExclusiveRooms({
   const [moveTo, setMoveTo] = useState('');
   const [isChangingDate, setIsChangingDate] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [asking, setAsking] = useState<{ at: string; question: ExclusiveQuestion; answer: (a: ExclusiveAnswer) => void } | null>(null);
+  const [asking, setAsking] = useState<{ question: ExclusiveQuestion; answer: (a: ExclusiveAnswer) => void } | null>(null);
   // A room given to someone else since it was ticked can't be assigned.
   const pickedReady = picked.filter((id) => readyUnits.some((u) => u.id === id));
 
@@ -93,7 +93,7 @@ export function ExclusiveRooms({
       onChanged();
     } catch (err) {
       const question = exclusiveQuestion(err, answer);
-      if (question) setAsking({ at, question, answer: (next) => void run(at, send, failed, next) });
+      if (question) setAsking({ question, answer: (next) => void run(at, send, failed, next) });
       else {
         setAsking(null);
         refuse(at, err, failed);
@@ -102,18 +102,6 @@ export function ExclusiveRooms({
       setBusy(false);
     }
   }
-
-  const promptAt = (at: string, confirmLabel: string) =>
-    asking?.at === at && (
-      <ExclusivePrompt
-        key={JSON.stringify(asking.question)}
-        question={asking.question}
-        busy={busy}
-        confirmLabel={confirmLabel}
-        onAnswer={asking.answer}
-        onCancel={() => setAsking(null)}
-      />
-    );
 
   function saveGuests() {
     const count = Number(guests ?? view.guests);
@@ -134,10 +122,10 @@ export function ExclusiveRooms({
     const codes = pickedReady.map((id) => readyUnits.find((u) => u.id === id)!.code).join(', ');
     void run(
       'exclusiveAssign',
-      async (answer) => {
-        const res = await api.post<{ roomChargeNotices?: Notice[] }>(`${url}/rooms`, { ...answer, unitIds: pickedReady });
+      async () => {
+        await api.post(`${url}/rooms`, { unitIds: pickedReady });
         setPicked([]);
-        return { done: `${codes} assigned.`, notices: res.roomChargeNotices };
+        return { done: `${codes} assigned.` };
       },
       'Could not assign these rooms.',
     );
@@ -148,11 +136,11 @@ export function ExclusiveRooms({
     if (!to) return;
     void run(
       `exclusiveRoom:${from.unitId}`,
-      async (answer) => {
-        const res = await api.post<{ roomChargeNotices?: Notice[] }>(`/bookings/${bookingId}/move-unit`, { fromUnitId: from.unitId, toUnitId: to.id, exclusive: answer });
+      async () => {
+        await api.post(`/bookings/${bookingId}/move-unit`, { fromUnitId: from.unitId, toUnitId: to.id });
         setMovingFrom(null);
         // The row it was clicked in is gone, so it is said above the list.
-        return { done: `Moved from ${from.code} to ${to.code}.`, notices: res.roomChargeNotices, saidAt: 'exclusiveRooms' };
+        return { done: `Moved from ${from.code} to ${to.code}.`, saidAt: 'exclusiveRooms' };
       },
       'Could not move this guest.',
     );
@@ -236,7 +224,16 @@ export function ExclusiveRooms({
           {view.capacity === null ? 'No room is assigned yet, so extra guests are not worked out.' : `The assigned rooms sleep ${view.capacity}. Guests above that are extra.`}
         </p>
         {resultAt('exclusiveGuests')}
-        {promptAt('exclusiveGuests', 'Confirm guests')}
+        {asking && (
+          <ExclusivePrompt
+            key={JSON.stringify(asking.question)}
+            question={asking.question}
+            busy={busy}
+            confirmLabel="Confirm guests"
+            onAnswer={asking.answer}
+            onCancel={() => setAsking(null)}
+          />
+        )}
       </div>
 
       <div className="flex flex-col gap-2">
@@ -256,7 +253,6 @@ export function ExclusiveRooms({
                   onClick={() => {
                     setMovingFrom(movingFrom === room.unitId ? null : room.unitId);
                     setMoveTo('');
-                    setAsking(null);
                   }}
                 >
                   Move
@@ -271,7 +267,6 @@ export function ExclusiveRooms({
                       value={moveTo}
                       onChange={(e) => {
                         setMoveTo(e.target.value);
-                        setAsking(null);
                       }}
                     >
                       <option value="">Select…</option>
@@ -287,7 +282,6 @@ export function ExclusiveRooms({
                   </Button>
                 </div>
               )}
-              {promptAt(`exclusiveRoom:${room.unitId}`, 'Confirm move')}
             </li>
           ))}
         </ul>
@@ -321,7 +315,6 @@ export function ExclusiveRooms({
                       checked={picked.includes(u.id)}
                       onChange={() => {
                         setPicked(picked.includes(u.id) ? picked.filter((id) => id !== u.id) : [...picked, u.id]);
-                        setAsking(null);
                       }}
                     />
                     {u.code} — {u.name}
@@ -335,7 +328,6 @@ export function ExclusiveRooms({
           </>
         )}
         {resultAt('exclusiveAssign')}
-        {promptAt('exclusiveAssign', 'Confirm rooms')}
       </fieldset>
     </div>
   );

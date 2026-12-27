@@ -2,23 +2,20 @@ import { ApiError } from '../../lib/apiError.js';
 import { formatNight, manilaDateKey, nightsOfStay, resolveManilaDate } from '../../lib/manilaDate.js';
 import { sumMoney } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
-import { inRoomTransaction, type Tx } from './chargeSync.js';
+import { inRoomTransaction } from './chargeSync.js';
 import { requireNoSharedNumber } from './sharedBookingNumber.js';
 import {
-  asNotice, bandFor, capacityOn, emptyFolio, exclusiveLines, isCharged, blankNight, isGap, listDates, loadExclusivePlans, planNewExclusive, priceNight, pricingOf, requireExclusiveFolio,
+  asNotice, bandFor, emptyFolio, gapError, exclusiveLines, isCharged, blankNight, isGap, listDates, loadExclusivePlans, planNewExclusive, priceNight, pricingOf, requireExclusiveFolio,
   sleepsOf, sortedNights, syncExclusive, totalOf, warningsFor,
   type BandChoice, type ExclusiveFolio, type ExclusiveNight, type HeldRoom,
 } from './exclusiveNights.js';
-import { countOf, peso, type BillingActor } from './roomPricing.js';
+import { peso, type BillingActor } from './roomPricing.js';
 
-// What a change of rooms, guests or plan does to an exclusive booking (spec.md
-// §13 decision 79). The nightly price never moves with the rooms; the
-// extra-guest step can, from tonight on, and only once confirmed.
+// What a change of guests or plan does to an exclusive booking (spec.md §13
+// decisions 79 and 84). Rooms change nothing: they are occupancy only.
 
 export interface ExclusiveChangeInput {
-  // Everyone now, children included. Asked for whenever capacity changes: a
-  // family that leaves takes its guests with it, and the old count would put
-  // the bill up.
+  // Everyone now, children included.
   guests?: number;
   bracket: BandChoice;
   confirm: boolean;
@@ -26,10 +23,6 @@ export interface ExclusiveChangeInput {
 
 export interface ExclusiveChangeDetails {
   guests: number;
-  oldCapacity: number | null;
-  newCapacity: number | null;
-  // The first night that can change.
-  from: string | null;
   before: { description: string; qty: number; amount: number }[];
   after: { description: string; qty: number; amount: number }[];
   oldAmount: number;
@@ -39,38 +32,31 @@ export interface ExclusiveChangeDetails {
   notes: string[];
 }
 
-export interface ExclusiveChangePlan {
-  notices: string[];
-  apply: (tx: Tx, actor: BillingActor) => Promise<void>;
-}
-
 const isStepLine = (l: { description: string }) => l.description.startsWith('Extra guests');
 
-// Works out the booking with `rooms` held instead, writing nothing. Throws
-// EXCLUSIVE_CHANGE with the numbers while there is anything left to ask.
-export async function planExclusiveChange(folio: ExclusiveFolio, rooms: HeldRoom[], input: ExclusiveChangeInput): Promise<ExclusiveChangePlan> {
+// The only thing that moves the extra-guest step of a night already charged,
+// short of changing its plan. From tonight on, and only once confirmed.
+export async function changeExclusiveGuests(bookingId: string, input: ExclusiveChangeInput & { guests: number }, actor: BillingActor) {
+  const folio = await requireExclusiveFolio(bookingId);
+  const { guests } = input;
   const today = manilaDateKey(new Date());
   const plans = await loadExclusivePlans();
-  const guests = input.guests ?? folio.guests;
   const charged = sortedNights(folio).filter(isCharged);
-  // Past and receipted nights never change. A night whose step was never
-  // worked out, because no room was assigned, is still open: its extra
-  // guests go on as a new charge even if its nightly price is receipted.
-  const isOpen = (n: (typeof charged)[number]) => !n.isBandReceipted && (n.capacity === null || (n.date >= today && !n.isReceipted));
+  // Past and receipted nights never change.
+  const isOpen = (n: (typeof charged)[number]) => n.date >= today && !n.isReceipted && !n.isBandReceipted;
   const open = charged.filter(isOpen);
 
-  const gaps: string[] = [];
-  const desired: ExclusiveNight[] = charged.map((n) => {
-    if (!isOpen(n)) return n;
-    const band = bandFor(plans.find((p) => p.id === n.ratePlanId), n.date, guests, capacityOn(rooms, n.date), input.bracket, n);
-    if (!isGap(band)) return { ...n, ...band };
-    gaps.push(band.message);
-    return n;
+  const results = open.map((n) => {
+    const band = bandFor(plans.find((p) => p.id === n.ratePlanId), n.date, guests, input.bracket, n);
+    return isGap(band) ? band : { ...n, ...band };
   });
+  const gaps = results.filter(isGap);
+  const unpriced = gaps.filter((g) => g.code !== 'ABOVE_TOP_BRACKET');
+  if (unpriced.length > 0) throw gapError(unpriced);
+  const newOpen = results.filter((r): r is (typeof charged)[number] => !isGap(r));
+  const byDate = new Map(newOpen.map((n) => [n.date, n]));
+  const desired = charged.map((n) => byDate.get(n.date) ?? n);
 
-  const openDates = new Set(open.map((n) => n.date));
-  const newOpen = desired.filter((n) => openDates.has(n.date));
-  const capacityChanged = open.some((n) => capacityOn(rooms, n.date) !== n.capacity);
   const oldAmount = totalOf(charged);
   const newAmount = totalOf(desired);
   const notes: string[] = [];
@@ -81,48 +67,27 @@ export async function planExclusiveChange(folio: ExclusiveFolio, rooms: HeldRoom
       notes.push(`The ${price === null ? 'removed extra-guest charge' : `extra-guest price of ${peso(price)}`} set by hand for ${listDates(typed.map((n) => n.date))} is worked out again.`);
     }
   }
-  const frozen = charged.filter((n) => n.date >= today && !isOpen(n) && (guests !== folio.guests || capacityOn(rooms, n.date) !== n.capacity));
-  const frozenNotes: string[] = [];
-  if (frozen.length > 0) frozenNotes.push(`${listDates(frozen.map((n) => n.date))} ${frozen.length === 1 ? 'is' : 'are'} on an issued receipt and ${frozen.length === 1 ? 'stays as it is' : 'stay as they are'}. Void that receipt to change ${frozen.length === 1 ? 'it' : 'them'}.`);
-  notes.push(...frozenNotes, ...warningsFor(newOpen));
+  const frozen = guests === folio.guests ? [] : charged.filter((n) => n.date >= today && !isOpen(n));
+  const kept: string[] = [];
+  if (frozen.length > 0) kept.push(`${listDates(frozen.map((n) => n.date))} ${frozen.length === 1 ? 'is' : 'are'} on an issued receipt and ${frozen.length === 1 ? 'stays as it is' : 'stay as they are'}. Void that receipt to change ${frozen.length === 1 ? 'it' : 'them'}.`);
+  kept.push(...warningsFor(newOpen, folio.rooms));
+  notes.push(...kept);
 
   const needsPrice = gaps.length > 0;
-  const mustAskGuests = capacityChanged && input.guests === undefined;
-  if (needsPrice || mustAskGuests || (!input.confirm && oldAmount !== newAmount)) {
-    const first = open[0];
-    const oldCapacity = first?.capacity ?? null;
-    const newCapacity = first ? capacityOn(rooms, first.date) : null;
-    const parts = [
-      ...(capacityChanged ? [
-            oldCapacity === null
-              ? `These rooms sleep ${newCapacity}, with ${countOf(guests, 'guest')}.`
-              : `The rooms sleep ${oldCapacity} → ${newCapacity ?? 0}, with ${countOf(guests, 'guest')}.`,
-          ] : []),
-      ...(needsPrice ? [gaps[0]!] : [`Total for the stay: ${peso(oldAmount)} → ${peso(newAmount)}.`]),
-      ...(needsPrice ? [] : ['Check the guest count and confirm.']),
-    ];
+  if (needsPrice || (!input.confirm && oldAmount !== newAmount)) {
     const stepLines = (nights: ExclusiveNight[]) => exclusiveLines(nights).filter(isStepLine).map(({ description, qty, amount }) => ({ description, qty, amount }));
     const details: ExclusiveChangeDetails = {
-      guests, oldCapacity, newCapacity, from: first?.date ?? null, before: stepLines(open), after: needsPrice ? [] : stepLines(newOpen), oldAmount, newAmount,
-      canKeep: open.some((n) => n.capacity !== null), needsPrice, notes,
+      guests, before: stepLines(open), after: needsPrice ? [] : stepLines(newOpen), oldAmount, newAmount, canKeep: open.length > 0, needsPrice, notes,
     };
-    throw new ApiError(409, 'EXCLUSIVE_CHANGE', parts.join(' '), details);
+    const message = needsPrice ? gaps[0]!.message : `Guests: ${folio.guests} → ${guests}. Total for the stay: ${peso(oldAmount)} → ${peso(newAmount)}. Check the guest count and confirm.`;
+    throw new ApiError(409, 'EXCLUSIVE_CHANGE', message, details);
   }
 
-  return {
-    notices: [...frozenNotes, ...warningsFor(newOpen)],
-    apply: async (tx, actor) => {
-      if (guests !== folio.guests) await tx.booking.update({ where: { id: folio.bookingId }, data: { exclusiveGuests: guests } });
-      if (open.length > 0) await syncExclusive(tx, folio, desired, actor);
-    },
-  };
-}
-
-export async function changeExclusiveGuests(bookingId: string, input: ExclusiveChangeInput & { guests: number }, actor: BillingActor) {
-  const folio = await requireExclusiveFolio(bookingId);
-  const plan = await planExclusiveChange(folio, folio.rooms, input);
-  await inRoomTransaction((tx) => plan.apply(tx, actor));
-  return { guests: input.guests, notices: plan.notices.map(asNotice) };
+  await inRoomTransaction(async (tx) => {
+    if (guests !== folio.guests) await tx.booking.update({ where: { id: bookingId }, data: { exclusiveGuests: guests } });
+    if (open.length > 0) await syncExclusive(tx, folio, desired, actor);
+  });
+  return { guests, notices: kept.map(asNotice) };
 }
 
 // The stay a newly assigned room is held for. The first rooms of a booking
@@ -182,7 +147,7 @@ export async function switchExclusivePlan(bookingId: string, plan: SwitchTarget,
   const nights = results.filter((r): r is ExclusiveNight => !isGap(r));
   const oldAmount = sumMoney(folio.charges.map((c) => c.amount));
   const typed = nights.filter((n) => n.isManual || n.isBandManual);
-  const notices = [...(typed.length > 0 ? [`Prices set by hand kept for ${listDates(typed.map((n) => n.date))}.`] : []), ...warningsFor(nights)];
+  const notices = [...(typed.length > 0 ? [`Prices set by hand kept for ${listDates(typed.map((n) => n.date))}.`] : []), ...warningsFor(nights, folio.rooms)];
   await inRoomTransaction(async (tx) => {
     await tx.booking.update({ where: { id: bookingId }, data: { ratePlanId: plan.id } });
     await syncExclusive(tx, folio, nights, actor);

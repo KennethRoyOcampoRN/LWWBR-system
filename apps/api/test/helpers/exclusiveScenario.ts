@@ -8,8 +8,8 @@ export const LADDER = [
   { fromGuests: 11, toGuests: 20, price: 9000 },
 ];
 
-// Two exclusive plans, five units: R01 and R02 sleep 4, R03 sleeps 10, C01
-// is a cottage that "sleeps" 20 and must not count, R09 belongs to others.
+// Two exclusive plans that include 8 guests each, and five units. What the
+// rooms sleep must never matter to an exclusive booking.
 export function seedResort(insert: Insert) {
   insert('user', { id: 'boss', employeeCode: 'LWW-1', fullName: 'Boss', email: null, department: 'MANAGEMENT', isActive: true, mustChangePassword: false, roles: [{ role: { key: 'SYSTEM_ADMIN' } }] });
   insert('unitType', { id: 'fam', name: 'Family', defaultCapacity: 4 });
@@ -24,7 +24,7 @@ export function seedResort(insert: Insert) {
   exclusivePlan(insert, 'xwe', 'Weekends', 0b1100000, 100000);
 }
 
-export function exclusivePlan(insert: Insert, id: string, name: string, weekdayMask: number | null, exclusiveRate: number | null, brackets: { fromGuests: number; toGuests: number | null; price: number }[] = LADDER) {
-  insert('ratePlan', { id, name, kind: 'EXCLUSIVE', isActive: true, startDate: null, endDate: null, weekdayMask, exclusiveRate });
+export function exclusivePlan(insert: Insert, id: string, name: string, weekdayMask: number | null, exclusiveRate: number | null, brackets: { fromGuests: number; toGuests: number | null; price: number }[] = LADDER, includedGuests: number | null = 8) {
+  insert('ratePlan', { id, name, kind: 'EXCLUSIVE', isActive: true, startDate: null, endDate: null, weekdayMask, exclusiveRate, includedGuests });
   brackets.forEach((b, i) => insert('ratePlanBracket', { id: `${id}_${i}`, ratePlanId: id, ...b }));
 }
