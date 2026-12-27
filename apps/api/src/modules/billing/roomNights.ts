@@ -950,6 +950,16 @@ export async function applySwitch(tx: Tx, plan: PlanSwitchRoom, actor: BillingAc
 // Changing a checkout date
 // ————————————————————————————————————————————————————————————
 
+// What changing a checkout date did, so the screen can always say
+// (decision 72). billing is null when the total did not move.
+export interface CheckoutChangeOutcome {
+  unitCode: string;
+  oldCheckOut: string | null;
+  newCheckOut: string;
+  isCharged: boolean;
+  billing: { oldNights: number; newNights: number; oldAmount: number; newAmount: number } | null;
+}
+
 export interface CheckoutChangeProposal {
   unitCode: string;
   oldNights: number;
@@ -1017,6 +1027,16 @@ export async function changeCheckoutDate(bookingId: string, bookingUnitId: strin
     );
   }
 
+  const outcome: CheckoutChangeOutcome = {
+    unitCode: room.unit.code,
+    oldCheckOut: room.end,
+    newCheckOut: checkOut,
+    isCharged: charged.length > 0,
+    billing: proposal && { oldNights: proposal.oldNights, newNights: proposal.newNights, oldAmount: proposal.oldAmount, newAmount: proposal.newAmount },
+  };
+  // The date the room already has, with nothing left to charge.
+  if (room.end === checkOut && !proposal) return { notices, outcome };
+
   await inRoomTransaction(async (tx) => {
     await tx.bookingUnit.update({ where: { id: room.id }, data: { occupiedTo: resolveManilaDate(checkOut), ...(room.occupiedFrom ? {} : { occupiedFrom: room.arrivalDate }) } });
     if (proposal) await syncRoomCharges(tx, room, desired, actor);
@@ -1029,7 +1049,7 @@ export async function changeCheckoutDate(bookingId: string, bookingUnitId: strin
       if (latest) await tx.booking.update({ where: { id: bookingId }, data: { departureDate: latest } });
     }
   });
-  return { notices };
+  return { notices, outcome };
 }
 
 // ————————————————————————————————————————————————————————————

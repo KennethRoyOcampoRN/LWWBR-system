@@ -159,14 +159,14 @@ billingRouter.patch(
   requirePermission('folio:charge'),
   asyncHandler(async (req, res) => {
     const body = changeCheckoutDateSchema.parse(req.body);
-    const { notices } = await changeCheckoutDate(
+    const { notices, outcome } = await changeCheckoutDate(
       req.params.bookingId as string,
       req.params.bookingUnitId as string,
       body.checkOutDate,
       body.confirm,
       { id: req.authUser!.id },
     );
-    res.status(200).json({ roomChargeNotices: notices });
+    res.status(200).json({ roomChargeNotices: notices, outcome });
   }),
 );
 

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
@@ -858,7 +858,7 @@ describe('BillingPage', () => {
       const user = userEvent.setup();
       const calls = openRooms(threeNights, (_url, _method, body) =>
         body.confirm
-          ? jsonResponse(200, { roomChargeNotices: [{ unitCode: 'R01', message: '1 night not charged yet — why.' }] })
+          ? jsonResponse(200, { roomChargeNotices: [{ unitCode: 'R01', message: '1 night not charged yet — why.' }], outcome: { unitCode: 'R01', oldCheckOut: '2026-12-26', newCheckOut: '2026-12-28', isCharged: true, billing: { oldNights: 2, newNights: 4, oldAmount: 3000, newAmount: 7000 } } })
           : jsonResponse(409, { error: { code: 'STAY_CHANGE', message: 'm', details: {
               unitCode: 'R01', oldNights: 2, newNights: 4, oldAmount: 3000, newAmount: 7000,
               added: [{ description: 'Couple B (R01) — Weekend', qty: 2, unitPrice: 2000, amount: 4000 }], notes: ['A note.'],
@@ -866,15 +866,52 @@ describe('BillingPage', () => {
       );
       await manageRooms(user);
       await user.click(await screen.findByRole('button', { name: 'Change checkout date' }));
-      await user.type(screen.getByLabelText('New checkout date'), '2026-12-28');
+      fireEvent.change(screen.getByLabelText('New checkout date'), { target: { value: '2026-12-28' } });
       await user.click(screen.getByRole('button', { name: 'Change date' }));
       const box = await screen.findByRole('alert');
       expect(box).toHaveTextContent('R01: 2 nights → 4 nights, ₱3,000.00 → ₱7,000.00');
       expect(box).toHaveTextContent('+ Couple B (R01) — Weekend: 2 × ₱2,000.00 = ₱4,000.00');
       expect(box).toHaveTextContent('A note.');
       await user.click(screen.getByRole('button', { name: 'Confirm new date' }));
-      expect(await screen.findByText(/1 night not charged yet — why\./)).toBeInTheDocument();
+      expect(await screen.findByText('R01 now checks out Mon, Dec 28 (last night Sun, Dec 27). 2 nights → 4 nights, ₱3,000.00 → ₱7,000.00. 1 night not charged yet — why.')).toBeInTheDocument();
       expect(calls.map((c) => c.body)).toEqual([{ checkOutDate: '2026-12-28', confirm: false }, { checkOutDate: '2026-12-28', confirm: true }]);
+    });
+
+    // A click on this button used to be able to end in nothing at all
+    // (decision 72). Each way it can end must say something, right here.
+    describe('changing a checkout date always says what happened', () => {
+      const base = { unitCode: 'R01', oldCheckOut: '2026-11-12', newCheckOut: '2026-11-14', isCharged: true, billing: null };
+      const answer = (outcome: object) => () => jsonResponse(200, { roomChargeNotices: [], outcome: { ...base, ...outcome } });
+      it.each<[string, () => Promise<Response>, string]>([
+        ['the date it already has', answer({ newCheckOut: '2026-11-12' }), 'R01 already checks out Thu, Nov 12 (last night Wed, Nov 11), so the date was not changed.'],
+        ['a room not charged yet', answer({ isCharged: false }), 'R01 now checks out Sat, Nov 14 (last night Fri, Nov 13). This room is not charged yet, so there was nothing to re-price.'],
+        ['a charged room whose total stays', answer({}), 'R01 now checks out Sat, Nov 14 (last night Fri, Nov 13). The total did not change.'],
+        ['a refusal', () => jsonResponse(409, { error: { code: 'ALREADY_RECEIPTED', message: 'Void that receipt first.' } }), 'Void that receipt first.'],
+        ['a confirmation with no numbers', () => jsonResponse(409, { error: { code: 'STAY_CHANGE', message: 'Confirm to change it.' } }), 'Confirm to change it.'],
+        ['no connection', () => Promise.reject(new TypeError('offline')), 'The server could not be reached, so the checkout date may not have changed. Check it above before trying again.'],
+      ])('%s', async (_name, reply, message) => {
+        const user = userEvent.setup();
+        openRooms(threeNights, reply);
+        await manageRooms(user);
+        expect(await screen.findByText('Checks out Thu, Nov 12 (last night Wed, Nov 11)')).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: 'Change checkout date' }));
+        expect(screen.getByLabelText('New checkout date')).toHaveValue('2026-11-12');
+        await user.click(screen.getByRole('button', { name: 'Change date' }));
+        expect(await screen.findByText(message)).toBeInTheDocument();
+        // Still there, not flashed: it goes only when closed or changed.
+        expect(screen.getByLabelText('New checkout date')).toBeInTheDocument();
+      });
+
+      it('an empty or half-typed date', async () => {
+        const user = userEvent.setup();
+        const calls = openRooms(threeNights);
+        await manageRooms(user);
+        await user.click(await screen.findByRole('button', { name: 'Change checkout date' }));
+        fireEvent.change(screen.getByLabelText('New checkout date'), { target: { value: '' } });
+        await user.click(screen.getByRole('button', { name: 'Change date' }));
+        expect(screen.getByRole('alert')).toHaveTextContent('Enter the full checkout date: month, day and year.');
+        expect(calls).toHaveLength(0);
+      });
     });
   });
 

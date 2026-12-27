@@ -223,38 +223,83 @@ function nightCount(n: number): string {
   return `${n} night${n === 1 ? '' : 's'}`;
 }
 
+interface CheckoutChangeOutcome {
+  unitCode: string;
+  oldCheckOut: string | null;
+  newCheckOut: string;
+  isCharged: boolean;
+  billing: { oldNights: number; newNights: number; oldAmount: number; newAmount: number } | null;
+}
+
+function dayBefore(date: string): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+}
+
+// A checkout date is easily misread as the last night in the list, so both
+// are always given together.
+export function checkOutText(date: string): string {
+  return `${formatNight(date)} (last night ${formatNight(dayBefore(date))})`;
+}
+
+function describeOutcome({ unitCode, oldCheckOut, newCheckOut, isCharged, billing }: CheckoutChangeOutcome): string {
+  const date =
+    oldCheckOut === newCheckOut
+      ? `${unitCode} already checks out ${checkOutText(newCheckOut)}, so the date was not changed.`
+      : `${unitCode} now checks out ${checkOutText(newCheckOut)}.`;
+  if (billing) {
+    return `${date} ${nightCount(billing.oldNights)} → ${nightCount(billing.newNights)}, ${formatPeso(billing.oldAmount)} → ${formatPeso(billing.newAmount)}.`;
+  }
+  if (oldCheckOut === newCheckOut) return date;
+  return `${date} ${isCharged ? 'The total did not change.' : 'This room is not charged yet, so there was nothing to re-price.'}`;
+}
+
 // Extends or corrects one room's checkout date. If the room is charged the
 // server answers with the numbers first, and nothing changes until they
-// are confirmed.
+// are confirmed. Every way this can end says so here, next to the button,
+// and stays until closed (decision 72).
 export function ChangeCheckoutDate({
   bookingId,
   bookingUnitId,
+  currentCheckOut,
   onChanged,
   onClose,
 }: {
   bookingId: string;
   bookingUnitId: string;
+  currentCheckOut: string;
   onChanged: (notices: { unitCode: string; message: string }[]) => void;
   onClose: () => void;
 }) {
-  const [date, setDate] = useState('');
+  const [date, setDate] = useState(currentCheckOut);
   const [proposal, setProposal] = useState<CheckoutChangeProposal | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   async function submit(confirm: boolean) {
-    setSaving(true);
     setError(null);
+    setDone(null);
+    // A half-typed or impossible date reads as empty.
+    if (!date) {
+      setError('Enter the full checkout date: month, day and year.');
+      return;
+    }
+    setSaving(true);
     try {
-      const res = await api.patch<{ roomChargeNotices: { unitCode: string; message: string }[] }>(
+      const res = await api.patch<{ roomChargeNotices: { unitCode: string; message: string }[]; outcome: CheckoutChangeOutcome }>(
         `/bookings/${bookingId}/units/${bookingUnitId}/checkout-date`,
         { checkOutDate: date, confirm },
       );
+      setProposal(null);
+      setDone([describeOutcome(res.outcome), ...res.roomChargeNotices.map((n) => n.message)].join(' '));
       onChanged(res.roomChargeNotices);
-      onClose();
     } catch (err) {
-      if (err instanceof ApiRequestError && err.code === 'STAY_CHANGE') setProposal(err.details as CheckoutChangeProposal);
-      else setError(err instanceof ApiRequestError ? err.message : 'Could not change the checkout date.');
+      if (err instanceof ApiRequestError && err.code === 'STAY_CHANGE' && err.details) setProposal(err.details as CheckoutChangeProposal);
+      else {
+        setProposal(null);
+        setError(err instanceof ApiRequestError ? err.message : 'The server could not be reached, so the checkout date may not have changed. Check it above before trying again.');
+      }
+    } finally {
       setSaving(false);
     }
   }
@@ -270,15 +315,27 @@ export function ChangeCheckoutDate({
             onChange={(e) => {
               setDate(e.target.value);
               setProposal(null);
+              setError(null);
+              setDone(null);
             }}
           />
         </Field>
         {!proposal && (
-          <Button variant="secondary" disabled={saving || !date} onClick={() => void submit(false)}>
-            Change date
-          </Button>
+          <>
+            <Button variant="secondary" disabled={saving} onClick={() => void submit(false)}>
+              {saving ? 'Checking…' : 'Change date'}
+            </Button>
+            <Button variant="secondary" onClick={onClose}>
+              Close
+            </Button>
+          </>
         )}
       </div>
+      {done && (
+        <p role="status" className="rounded-lg border border-gray-300 bg-gray-50 p-3 text-sm font-medium text-ink">
+          {done}
+        </p>
+      )}
       {proposal && (
         <div role="alert" className="flex flex-col gap-2 rounded-lg border border-warning-600/40 bg-warning-50 p-3 text-sm text-ink">
           <p className="font-medium">
@@ -297,7 +354,7 @@ export function ChangeCheckoutDate({
           ))}
           <div className="flex gap-2">
             <Button disabled={saving} onClick={() => void submit(true)}>
-              Confirm new date
+              {saving ? 'Saving…' : 'Confirm new date'}
             </Button>
             <Button variant="secondary" onClick={onClose}>
               Cancel

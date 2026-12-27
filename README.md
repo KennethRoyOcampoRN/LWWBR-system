@@ -9702,3 +9702,11 @@ No database step for this one. Deploy the API and web app together.
 "New pre-arrival booking" has optional fields for the guest's contact
 number, email and address. They appear on the Bill guest card and the
 receipt. Walk-up check-in is unchanged.
+
+### Changing a checkout date says what happened (spec.md §13 decision 72), 2026-12-27
+
+No database step for this one. Deploy the API and web app together.
+
+Manage rooms shows each room's checkout date and last night. "Change
+checkout date" always reports the result next to the button, including
+when the room already has that date or is not charged yet.

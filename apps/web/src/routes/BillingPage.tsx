@@ -24,7 +24,7 @@ import { Card, Section } from '../components/Card.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
 import { EmptyState } from '../components/EmptyState.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
-import { ChangeCheckoutDate, formatPeso, roomChargeStatus, RoomNights, type RoomNightsView } from '../components/RoomNights.js';
+import { ChangeCheckoutDate, checkOutText, formatPeso, roomChargeStatus, RoomNights, type RoomNightsView } from '../components/RoomNights.js';
 import { GuestContactLines, useGuestContact } from '../components/GuestContact.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { PaymentKindPicker, PaymentKindTag } from '../components/PaymentKind.js';
@@ -2160,6 +2160,7 @@ export function BillingPage() {
                     const pricePreview = roomPricePreviews[bu.id];
                     const view = nightsOf(bu.id);
                     const chargeStatus = roomChargeStatus(view);
+                    const checkOutKey = bu.occupiedTo && new Date(bu.occupiedTo).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
                     return (
                       <li
                         key={bu.id}
@@ -2173,6 +2174,7 @@ export function BillingPage() {
                         <div className="flex flex-col gap-2">
                           <span className="text-sm font-medium text-ink">
                             {bu.unit.code} — {bu.unit.name}
+                            {checkOutKey && !view?.isDayTour && <span className="block text-xs font-normal text-ink-secondary">Checks out {checkOutText(checkOutKey)}</span>}
                           </span>
                           <div className="flex flex-wrap items-end gap-2">
                             {chargeStatus !== 'none' && view ? (
@@ -2342,10 +2344,11 @@ export function BillingPage() {
                             )}
                           </div>
                         </div>
-                        {changingCheckoutFor === bu.id && bookingId && (
+                        {changingCheckoutFor === bu.id && bookingId && checkOutKey && (
                           <ChangeCheckoutDate
                             bookingId={bookingId}
                             bookingUnitId={bu.id}
+                            currentCheckOut={checkOutKey}
                             onClose={() => setChangingCheckoutFor(null)}
                             onChanged={(notices) => {
                               setRoomChargeNotices(notices);

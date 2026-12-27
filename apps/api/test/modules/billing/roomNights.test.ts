@@ -839,6 +839,34 @@ describe('two people billing at once', () => {
   });
 });
 
+describe('what changing a checkout date reports (decision 72)', () => {
+  const checksOut = () => db.rows('bookingUnit')[0]!.occupiedTo as Date;
+  beforeEach(() => stay('2026-12-22', '2026-12-24'));
+
+  it('says so when the room already has that date, and writes nothing', async () => {
+    await charge();
+    const before = checksOut();
+    const res = await checkout('2026-12-24');
+    expect(res.status).toBe(200);
+    expect(res.body.outcome).toMatchObject({ unitCode: 'R01', oldCheckOut: '2026-12-24', newCheckOut: '2026-12-24', isCharged: true, billing: null });
+    expect(checksOut()).toBe(before);
+  });
+
+  it('reports a change with nothing to charge', async () => {
+    const res = await checkout('2026-12-26');
+    expect(res.body.outcome).toMatchObject({ oldCheckOut: '2026-12-24', newCheckOut: '2026-12-26', isCharged: false, billing: null });
+    expect(checksOut()).toEqual(manila('2026-12-26'));
+  });
+
+  it('reports what was charged', async () => {
+    await charge();
+    const before = total();
+    const { outcome } = (await checkout('2026-12-26', true)).body;
+    expect(outcome).toMatchObject({ isCharged: true, billing: { oldNights: 2, newNights: 4, oldAmount: before, newAmount: total() } });
+    expect(total()).toBeGreaterThan(before);
+  });
+});
+
 describe('creating a group booking', () => {
   const book = (body: object = {}) =>
     call('post', '/bookings/pre-arrival', {
