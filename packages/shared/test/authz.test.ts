@@ -15,7 +15,7 @@ describe('ROLE_PERMISSIONS', () => {
   });
 
   // Spec §5.4: "OWNER is read-only across the entire system except
-  // payment:verify and report:export. Enforce this at the API layer."
+  // report:export. Enforce this at the API layer."
   // Client-confirmed narrow exception on top of that (see header comment):
   // OWNER may also create work orders/incidents (report-only — it doesn't
   // grant assign/verify/close/update_status), matching §8.1's "every
@@ -25,7 +25,6 @@ describe('ROLE_PERMISSIONS', () => {
   // rolePermissions.ts's own OWNER-block comment. No other write-shaped
   // key is ever granted to OWNER.
   const OWNER_ALLOWED_WRITE_KEYS = new Set([
-    'payment:verify',
     'report:export',
     'workorder:create',
     'incident:create',

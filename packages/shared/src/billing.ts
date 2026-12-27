@@ -49,14 +49,6 @@ export const PAYMENT_KIND_LABELS: Record<PaymentKindKey, string> = {
   REFUND: 'Refund',
 };
 
-export const PAYMENT_STATUS_KEYS = ['PENDING', 'VERIFIED', 'REJECTED'] as const;
-export type PaymentStatusKey = (typeof PAYMENT_STATUS_KEYS)[number];
-export const PAYMENT_STATUS_LABELS: Record<PaymentStatusKey, string> = {
-  PENDING: 'Pending',
-  VERIFIED: 'Verified',
-  REJECTED: 'Rejected',
-};
-
 export const RECEIPT_STATUS_KEYS = ['ISSUED', 'VOIDED'] as const;
 export type ReceiptStatusKey = (typeof RECEIPT_STATUS_KEYS)[number];
 export const RECEIPT_STATUS_LABELS: Record<ReceiptStatusKey, string> = {

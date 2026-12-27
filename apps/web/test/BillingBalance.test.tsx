@@ -18,7 +18,7 @@ const base = {
   guest: { name: 'Ana Cruz', address: null, contactNo: null, email: null },
   stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null, nightsNotHeld: [] },
   lines: [] as object[], deductions: [], grandTotal: 0, totalDeductions: 0, totalAmountDue: 0,
-  chargesTotal: 0, paymentsTotal: 0, discountsTotal: 0, unappliedDiscounts: 0, pendingPaymentsTotal: 0, refundsTotal: 0, pendingRefundsTotal: 0,
+  chargesTotal: 0, paymentsTotal: 0, discountsTotal: 0, unappliedDiscounts: 0, refundsTotal: 0,
   outstandingBalance: 0, amountDue: 0, issueBlocker: null as { code: string; message: string } | null,
   billingNumberPreview: '80512-01', availableCredit: [],
 };
@@ -124,14 +124,6 @@ describe('BillingPage — balance after an action', () => {
     expect(screen.getByRole('button', { name: 'Issue receipt' })).toBeDisabled();
   });
 
-  it('says a GCash payment is waiting for a manager when Amount due does not move', async () => {
-    const { ui } = await open((n) => reply(200, n === 1 ? charged : { ...charged, pendingPaymentsTotal: 2000 }));
-    await record(ui, '2000', 'GCASH');
-
-    expect(await screen.findByText(/₱2,000.00 more was paid but isn't counted yet/)).toBeInTheDocument();
-    expect(within(takePayment()).getByRole('status')).toHaveTextContent('once a manager verifies it');
-  });
-
   it('ignores an older answer that arrives after a newer one', async () => {
     let answerLate: (r: Response) => void = () => {};
     const { ui, drafts } = await open((n) => {
@@ -174,7 +166,7 @@ describe('BillingPage — balance after an action', () => {
     const posted: Record<string, unknown>[] = [];
     const { ui } = await open(
       () => reply(200, posted.some((b) => b.confirmRefundOverCredit) ? { ...charged, paymentsTotal: 2000, refundsTotal: 800, outstandingBalance: 3800, amountDue: 3800 } : charged),
-      () => reply(200, { payments: [{ id: 'p1', amount: 800, method: 'CASH', kind: 'REFUND', status: 'PENDING', submittedAt: '2026-12-22T01:00:00Z', submittedBy: { fullName: 'C' } }] }),
+      () => reply(200, { payments: [{ id: 'p1', amount: 800, method: 'CASH', kind: 'REFUND', submittedAt: '2026-12-22T01:00:00Z', submittedBy: { fullName: 'C' } }] }),
       (body) => {
         posted.push(body);
         return body.confirmRefundOverCredit
@@ -217,21 +209,22 @@ describe('BillingPage — balance after an action', () => {
     expect(screen.getByRole('button', { name: 'Record refund' })).toHaveClass('bg-danger-600');
   });
 
-  it('says an unverified refund is already counted, on its own line apart from verified ones', async () => {
+  it('shows a bank refund as already counted, on its own line', async () => {
     const { ui } = await open(
-      (n) => reply(200, n === 1 ? { ...inCredit, refundsTotal: 300 } : { ...inCredit, refundsTotal: 300, pendingRefundsTotal: 1000, outstandingBalance: -700, amountDue: -700 }),
-      () => reply(200, { payments: [{ id: 'p1', amount: 1000, method: 'BANK', kind: 'REFUND', status: 'PENDING', submittedAt: '2026-12-22T01:00:00Z', submittedBy: { fullName: 'C' } }] }),
+      (n) => reply(200, n === 1 ? inCredit : { ...inCredit, refundsTotal: 1000, outstandingBalance: -1000, amountDue: -1000 }),
+      () => reply(200, { payments: [{ id: 'p1', amount: 1000, method: 'BANK', kind: 'REFUND', referenceNo: 'BPI-77', submittedAt: '2026-12-22T01:00:00Z', submittedBy: { fullName: 'C' } }] }),
     );
     await ui.click(within(takePayment()).getByRole('radio', { name: 'Refund' }));
     await ui.selectOptions(within(takePayment()).getByLabelText('Method'), 'BANK');
     await ui.type(within(takePayment()).getByLabelText('Amount'), '1000');
     await ui.click(screen.getByRole('button', { name: 'Record refund' }));
 
-    expect((await screen.findByText('Plus refunds given, waiting for a manager to verify')).parentElement).toHaveTextContent('₱1,000.00');
-    expect(screen.getByText('Plus refunds given').parentElement).toHaveTextContent('₱300.00');
-    expect(within(takePayment()).getByRole('status')).toHaveTextContent("come off the guest's balance now");
+    expect((await screen.findByText('Plus refunds given')).parentElement).toHaveTextContent('₱1,000.00');
+    expect(within(takePayment()).getByRole('status')).toHaveTextContent('refund recorded. It counts now.');
     await ui.click(screen.getByRole('button', { name: 'Payment history' }));
-    expect((await screen.findAllByText('Yes, waiting for a manager')).length).toBeGreaterThan(0);
+    // The resort matches the reference against the bank (decision 99).
+    expect((await screen.findAllByText('BPI-77')).length).toBeGreaterThan(0);
+    expect(document.body).not.toHaveTextContent(/verif|waiting for a manager/i);
   });
 });
 

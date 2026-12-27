@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkDiscountReachesBalance } from '../../helpers/discountScenario.js';
-import { checkPaymentVerification } from '../../helpers/paymentVerificationScenario.js';
+import { checkEveryMethodCounts } from '../../helpers/paymentMethodsScenario.js';
 import { checkGroupReceipt, checkGroupStaysOneBill, checkReissue } from '../../helpers/reissueScenario.js';
 import { checkVoidReleasesPayment, type Call } from '../../helpers/voidedReceiptScenario.js';
 
@@ -136,8 +136,8 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
     }
   });
 
-  it('a non-cash payment pays like cash once a manager verifies it', async () => {
-    await checkPaymentVerification(as(cashierId), as(managerId), await bookingCharged(5000));
+  it('every method of payment counts at once and pays like cash', async () => {
+    await checkEveryMethodCounts(as(cashierId), await bookingCharged(5000));
   });
   it('a discount reduces what the guest owes', async () => {
     await checkDiscountReachesBalance(as(cashierId), await bookingCharged(20000));

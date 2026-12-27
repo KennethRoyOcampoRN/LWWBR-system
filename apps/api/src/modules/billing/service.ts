@@ -53,11 +53,9 @@ import {
   type RoomChargeNotice,
 } from './roomPricing.js';
 import type {
-  ChangePaymentStatusInput,
   DeletePaymentInput,
   IssueReceiptInput,
   ReissueReceiptInput,
-  ListPaymentsQuery,
   OverrideFolioChargeInput,
   PostFolioChargeInput,
   ReceiptDraftInput,
@@ -679,40 +677,15 @@ function paymentToJson<T extends { amount: unknown }>(payment: T) {
 // the single entry-point bookingId alone. A payment recorded while a
 // sibling room's billing page was open would otherwise be invisible
 // here, the same wrong-attribution gap decision 16 already fixed for
-// `listFolioCharges`. `submittedBy`/`verifiedBy` are joined for their
-// `fullName` — the UI shows who recorded/verified a payment, not just
-// a raw user id.
+// `listFolioCharges`. `submittedBy` is joined for its `fullName` —
+// the UI shows who recorded a payment, not just a raw user id.
 export async function listPayments(bookingId: string) {
   const booking = await requireBooking(bookingId);
   const bookingIds = await gatherBookingIdsForBilling(booking);
   const payments = await prisma.payment.findMany({
     where: { bookingId: { in: bookingIds }, deletedAt: null },
-    include: { submittedBy: { select: { fullName: true } }, verifiedBy: { select: { fullName: true } } },
+    include: { submittedBy: { select: { fullName: true } } },
     orderBy: { createdAt: 'asc' },
-  });
-  return payments.map(paymentToJson);
-}
-
-// Spec.md §13 decision 20 (2026-11-06): the verification queue —
-// property-wide, not scoped to a booking, since the point is reviewing
-// submitted proof across every booking at once, not opening one
-// billing page at a time. A pending non-cash payment is otherwise stuck
-// forever: payment:verify is held only by System Admin/Owner/Resort
-// Manager/Admin Head, none of whom necessarily have a reason to open
-// any one booking's billing page, so the queue is the only reachable
-// surface for the action that actually exists to serve it.
-// A deleted booking keeps its payments, but nobody is asked to verify them.
-const ON_A_LIVE_BOOKING = { OR: [{ bookingId: null }, { booking: { deletedAt: null } }] } satisfies Prisma.PaymentWhereInput;
-
-export async function listAllPayments(query: ListPaymentsQuery) {
-  const payments = await prisma.payment.findMany({
-    where: { deletedAt: null, ...ON_A_LIVE_BOOKING, ...(query.status ? { status: query.status } : {}) },
-    include: {
-      submittedBy: { select: { fullName: true } },
-      verifiedBy: { select: { fullName: true } },
-      booking: { select: { referenceNo: true, guestName: true } },
-    },
-    orderBy: { submittedAt: 'asc' },
   });
   return payments.map(paymentToJson);
 }
@@ -742,52 +715,15 @@ export async function submitPayment(bookingId: string, input: SubmitPaymentInput
 // sometimes meant (the charge is removed next) and sometimes a typing
 // slip, so it needs a confirmation with the numbers.
 async function assertRefundWithinCredit(booking: { id: string; referenceNo: string; status: string }, amount: number) {
-  const { outstandingBalance: owingBefore, pendingRefundsTotal } = await computeFolioBalance(await gatherBookingIdsForBilling(booking));
+  const { outstandingBalance: owingBefore } = await computeFolioBalance(await gatherBookingIdsForBilling(booking));
   const owingAfter = roundMoney(owingBefore + amount);
   if (owingAfter <= 0) return;
-  const pending = pendingRefundsTotal > 0 ? ` (after ${peso(pendingRefundsTotal)} of refunds awaiting verification)` : '';
   const before = owingBefore < 0 ? `has ${peso(-owingBefore)} in credit` : owingBefore > 0 ? `already owes ${peso(owingBefore)}` : 'has no credit';
   throw new ApiError(
     409,
     'REFUND_EXCEEDS_CREDIT',
-    `The guest ${before}${pending}. Refunding ${peso(amount)} would leave them owing ${peso(owingAfter)}.`,
+    `The guest ${before}. Refunding ${peso(amount)} would leave them owing ${peso(owingAfter)}.`,
   );
-}
-
-// Bidirectional, same shape as remittances' own
-// changeRemittanceRequestStatus — VERIFIED can revert to PENDING.
-export async function changePaymentStatus(id: string, input: ChangePaymentStatusInput, actor: BillingActor) {
-  const existing = await prisma.payment.findFirst({ where: { id, deletedAt: null, ...ON_A_LIVE_BOOKING } });
-  if (!existing) {
-    throw new ApiError(404, 'NOT_FOUND', 'Payment not found');
-  }
-
-  const data: Prisma.PaymentUncheckedUpdateInput = { status: input.toStatus };
-  if (input.toStatus === 'REJECTED') {
-    if (!input.rejectionReason) {
-      throw new ApiError(422, 'VALIDATION_ERROR', 'A rejection reason is required to reject a payment.');
-    }
-    data.rejectionReason = input.rejectionReason;
-    data.verifiedById = actor.id;
-    data.verifiedAt = new Date();
-  } else if (input.toStatus === 'VERIFIED') {
-    data.rejectionReason = null;
-    data.verifiedById = actor.id;
-    data.verifiedAt = new Date();
-  } else {
-    data.rejectionReason = null;
-    data.verifiedById = null;
-    data.verifiedAt = null;
-  }
-
-  // Taking back a payment a receipt was paid with would leave the guest
-  // holding a receipt that disagrees with their account (decision 75).
-  if (isPaymentEffective(existing) && !isPaymentEffective({ ...existing, status: input.toStatus })) {
-    await requireNotOnReceipt(id, input.toStatus === 'REJECTED' ? 'reject the payment' : 'set the payment back to pending');
-  }
-
-  const payment = await prisma.payment.update({ where: { id }, data });
-  return paymentToJson(payment);
 }
 
 // A payment is used up only by a receipt that still stands. Voiding is how
@@ -797,7 +733,7 @@ export async function changePaymentStatus(id: string, input: ChangePaymentStatus
 const standing = (except?: string) => ({ status: { not: 'VOIDED' }, ...(except && { id: { not: except } }) }) satisfies Prisma.ReceiptWhereInput;
 const STANDING_SETTLEMENT = { deletedAt: null, receipt: standing() } satisfies Prisma.FolioSettlementWhereInput;
 
-async function requireNotOnReceipt(paymentId: string, action: string, client: Pick<LogClient, 'folioSettlement'> = prisma) {
+async function requireNotOnReceipt(paymentId: string, client: Pick<LogClient, 'folioSettlement'>) {
   const settlements = await client.folioSettlement.findMany({
     where: { paymentId, ...STANDING_SETTLEMENT },
     include: { receipt: { select: { billingNumberFull: true } } },
@@ -805,7 +741,7 @@ async function requireNotOnReceipt(paymentId: string, action: string, client: Pi
   if (settlements.length === 0) return;
   const receipts = [...new Set(settlements.map((s) => s.receipt.billingNumberFull))];
   const [many, them] = receipts.length > 1 ? ['receipts', 'those receipts'] : ['receipt', 'that receipt'];
-  throw new ApiError(409, 'ALREADY_SETTLED', `This payment is on ${many} ${receipts.join(' and ')}. Void ${them} first, then ${action}.`);
+  throw new ApiError(409, 'ALREADY_SETTLED', `This payment is on ${many} ${receipts.join(' and ')}. Void ${them} first, then delete the payment.`);
 }
 
 // A payment recorded by mistake (decision 25). Refused while a receipt shows
@@ -819,7 +755,7 @@ export async function deletePayment(id: string, input: DeletePaymentInput, actor
     if (existing?.bookingId) await lockBooking(tx, existing.bookingId);
     // Read again under the lock: only one of two people deleting it is logged.
     if (!existing || !(await tx.payment.findFirst({ where: { id, deletedAt: null } }))) throw new ApiError(404, 'NOT_FOUND', 'Payment not found');
-    await requireNotOnReceipt(id, 'delete the payment', tx);
+    await requireNotOnReceipt(id, tx);
     await logPayment(tx, id, { reason: input.reason, note: input.note }, actor);
     await tx.payment.update({ where: { id }, data: { deletedAt: new Date() } });
   }, LOGGED);
@@ -928,30 +864,9 @@ function computeReceiptTotals(lines: ComputedReceiptLine[], deductions: Computed
   return { lines, deductions, grandTotal, totalDeductions, totalAmountDue };
 }
 
-// Spec.md §13 decision 18 (2026-11-06): CASH counts immediately — it is
-// the primary record, no proof to check; GCASH/BANK/CARD/OTHER only
-// count once a manager has VERIFIED them (payment:verify is held only
-// by System Admin/Owner/Resort Manager/Admin Head — a cashier who
-// submitted a non-cash payment can't self-verify it). A REJECTED
-// payment never counts, cash or not — rejecting one is how a mistaken
-// cash entry gets corrected.
-//
-// Decision 61: refunds differ ON PURPOSE. Do not "align" them with
-// payments. Each direction takes the reading that can't lose the resort
-// money: a payment isn't counted until it is known to have arrived, a
-// refund is counted from the moment it is recorded because the money has
-// already left. Waiting for verification would leave the guest a credit
-// they no longer have, and a receipt could be paid with it. Rejecting a
-// refund is what releases the money back.
-function isPaymentEffective(payment: { method: string; status: string; kind: string }): boolean {
-  if (payment.status === 'REJECTED') return false;
-  return isRefund(payment) || !awaitsVerification(payment);
-}
-
-function awaitsVerification(payment: { method: string; status: string }): boolean {
-  return payment.method !== 'CASH' && payment.status === 'PENDING';
-}
-
+// Every recorded payment counts, whatever its method: the resort checks
+// GCash and bank transfers in the provider's own app before anyone types
+// them here (decision 99). So does every refund, because the money has left.
 // Payment.amount is always positive; kind says which way the money went.
 // Anything that sums payments has to ask this first.
 function isRefund(payment: { kind: string }): boolean {
@@ -965,20 +880,19 @@ interface AvailablePayment {
   method: PaymentMethodKey;
 }
 
-// What's left of each effective payment that no earlier receipt's
+// What's left of each payment that no earlier receipt's
 // FolioSettlement has already claimed — FIFO by submittedAt, so an
 // older payment is drawn down before a newer one. Money already refunded
 // is taken off the newest payments first: a receipt can't be paid with
 // money the guest has been given back.
-async function listAvailableEffectivePayments(bookingIds: string[], except?: string): Promise<AvailablePayment[]> {
+async function listAvailablePayments(bookingIds: string[], except?: string): Promise<AvailablePayment[]> {
   const payments = await prisma.payment.findMany({
-    where: { bookingId: { in: bookingIds }, deletedAt: null, status: { not: 'REJECTED' } },
+    where: { bookingId: { in: bookingIds }, deletedAt: null },
     include: { settlements: { where: { deletedAt: null, receipt: standing(except) }, select: { amount: true } } },
     orderBy: { submittedAt: 'asc' },
   });
-  const effective = payments.filter((p) => isPaymentEffective(p));
-  let refunded = sumMoney(effective.filter((p) => isRefund(p)).map((p) => Number(p.amount)));
-  const available = effective
+  let refunded = sumMoney(payments.filter((p) => isRefund(p)).map((p) => Number(p.amount)));
+  const available = payments
     .filter((p) => !isRefund(p))
     .map((p) => {
       const settled = sumMoney(p.settlements.map((s) => Number(s.amount)));
@@ -1001,7 +915,7 @@ interface DownpaymentDraw {
 }
 
 // Pure — no DB access — so preview and issuance can call it identically
-// against whatever `listAvailableEffectivePayments` already fetched.
+// against whatever `listAvailablePayments` already fetched.
 // Draws only up to `amountNeeded`; never force-applies more of a
 // payment than a receipt actually needs, which is what leaves an
 // overpayment's remainder unclaimed and available to the next receipt.
@@ -1062,7 +976,7 @@ async function deriveReceiptDeductions(
   // deduction/FolioSettlement rows they produce) are gated on the
   // flag — a cashier declining it changes what gets applied, never
   // what gets shown.
-  const available = await listAvailableEffectivePayments(bookingIds, except);
+  const available = await listAvailablePayments(bookingIds, except);
   const draws = input.applyAvailableCredit ? deriveDownpaymentDraws(available, interimDue) : [];
   const downpaymentDeductions: ComputedReceiptDeduction[] = draws.map((draw) => ({
     type: 'DOWNPAYMENT',
@@ -1117,13 +1031,7 @@ interface FolioBalanceBreakdown {
   chargesTotal: number;
   // Money in. Refunds are separate, never netted off here.
   paymentsTotal: number;
-  // Awaiting a manager's verification, and NOT counted (decision 18).
-  pendingPaymentsTotal: number;
-  // Cash or verified.
   refundsTotal: number;
-  // Awaiting verification, but already counted (decision 61). Not part of
-  // refundsTotal.
-  pendingRefundsTotal: number;
   // Discounts on receipts that still stand (decision 76). A discount still
   // being typed isn't here: it belongs to the draft until issued.
   discountsGiven: number;
@@ -1136,14 +1044,13 @@ interface FolioBalanceBreakdown {
 // Spec.md §13 decision 18: the whole-account truth, independent of how
 // FolioSettlement has attributed any payment to any particular receipt
 // — every POSTED FolioCharge across the whole referenceNo group, minus
-// every effective Payment under the CASH-is-immediate/others-need-
-// VERIFIED split, plus every refund not rejected (decision 61). Used both for the printed receipt's own
-// outstandingBalance snapshot and for checkOutUnits's pre-mutation
+// every payment, plus every refund (decision 99). Used both for the
+// printed receipt's own outstandingBalance snapshot and for checkOutUnits's pre-mutation
 // balance warning (bookings/service.ts).
 async function computeFolioBalance(bookingIds: string[], except?: string): Promise<FolioBalanceBreakdown> {
   const [charges, payments, discounts] = await Promise.all([
     prisma.folioCharge.findMany({ where: { bookingId: { in: bookingIds }, status: 'POSTED', deletedAt: null } }),
-    prisma.payment.findMany({ where: { bookingId: { in: bookingIds }, deletedAt: null, status: { not: 'REJECTED' } } }),
+    prisma.payment.findMany({ where: { bookingId: { in: bookingIds }, deletedAt: null } }),
     prisma.receiptDeduction.findMany({
       where: { type: { not: 'DOWNPAYMENT' }, receipt: { bookingId: { in: bookingIds }, ...standing(except) } },
     }),
@@ -1151,19 +1058,14 @@ async function computeFolioBalance(bookingIds: string[], except?: string): Promi
   const discountsGiven = sumMoney(discounts.map((d) => Number(d.amount)));
   const chargesTotal = sumMoney(charges.map((c) => roundMoney(c.qty * Number(c.unitPrice))));
   const total = (rows: typeof payments) => sumMoney(rows.map((p) => Number(p.amount)));
-  const received = payments.filter((p) => !isRefund(p));
-  const refunds = payments.filter((p) => isRefund(p) && isPaymentEffective(p));
-  const paymentsTotal = total(received.filter((p) => isPaymentEffective(p)));
-  const refundsTotal = total(refunds.filter((p) => !awaitsVerification(p)));
-  const pendingRefundsTotal = total(refunds.filter((p) => awaitsVerification(p)));
+  const paymentsTotal = total(payments.filter((p) => !isRefund(p)));
+  const refundsTotal = total(payments.filter(isRefund));
   return {
     chargesTotal,
     paymentsTotal,
     refundsTotal,
-    pendingPaymentsTotal: total(received.filter((p) => !isPaymentEffective(p))),
-    pendingRefundsTotal,
     discountsGiven,
-    outstandingBalance: roundMoney(chargesTotal - discountsGiven - paymentsTotal + refundsTotal + pendingRefundsTotal),
+    outstandingBalance: roundMoney(chargesTotal - discountsGiven - paymentsTotal + refundsTotal),
   };
 }
 
@@ -1272,7 +1174,7 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
   const lines = await gatherReceiptLines(bookingIds);
   const { deductions, available } = await deriveReceiptDeductions(bookingIds, lines, input);
   const totals = computeReceiptTotals(lines, deductions);
-  const { chargesTotal, paymentsTotal, refundsTotal, pendingPaymentsTotal, pendingRefundsTotal, discountsGiven, outstandingBalance } = await computeFolioBalance(bookingIds);
+  const { chargesTotal, paymentsTotal, refundsTotal, discountsGiven, outstandingBalance } = await computeFolioBalance(bookingIds);
   const issueBlocker = findIssueBlocker(lines, deductions, chargesTotal);
 
   // Spec.md §13 decision 23 (2026-11-14): the cashier screen's totals
@@ -1332,8 +1234,6 @@ export async function previewReceipt(bookingId: string, input: ReceiptDraftInput
     discountsTotal,
     unappliedDiscounts: roundMoney(typedDiscounts - draftDiscounts),
     refundsTotal,
-    pendingPaymentsTotal,
-    pendingRefundsTotal,
     amountDue,
     issueBlocker,
     billingNumberPreview,
@@ -1772,13 +1672,12 @@ async function findOutOfDateReceipts(bookingId: string): Promise<Map<string, Rec
     receipts = await read(bookingIds);
   }
   const [available, payments, unreceipted] = await Promise.all([
-    listAvailableEffectivePayments(bookingIds),
-    prisma.payment.findMany({ where: { bookingId: { in: bookingIds }, deletedAt: null, status: { not: 'REJECTED' } } }),
+    listAvailablePayments(bookingIds),
+    prisma.payment.findMany({ where: { bookingId: { in: bookingIds }, deletedAt: null } }),
     gatherReceiptLines(bookingIds),
   ]);
   const shown = (r: (typeof receipts)[number]) => sumMoney(r.deductions.filter((d) => d.type === 'DOWNPAYMENT').map((d) => Number(d.amount)));
-  const effective = payments.filter((p) => isPaymentEffective(p));
-  const kept = roundMoney(sumMoney(effective.filter((p) => !isRefund(p)).map((p) => Number(p.amount))) - sumMoney(effective.filter(isRefund).map((p) => Number(p.amount))));
+  const kept = roundMoney(sumMoney(payments.filter((p) => !isRefund(p)).map((p) => Number(p.amount))) - sumMoney(payments.filter(isRefund).map((p) => Number(p.amount))));
   const found = new Map<string, ReceiptOutOfDate>();
 
   // Oldest first, the order a receipt draws payments in.

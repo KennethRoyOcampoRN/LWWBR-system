@@ -15,7 +15,7 @@ const guest = { name: 'Ana', address: null, contactNo: null, email: null };
 const totals = { grandTotal: 200, totalDeductions: 0, totalAmountDue: 200, outstandingBalance: 200 };
 const preview = {
   ...totals, resort: { name: '', address: '', logo: null }, guest, lines: [line], deductions: [], stay: { checkInDate: null, checkOutDate: null, nightsOfStay: null, nightsNotHeld: [] },
-  chargesTotal: 200, paymentsTotal: 0, discountsTotal: 0, unappliedDiscounts: 0, pendingPaymentsTotal: 0, refundsTotal: 0, pendingRefundsTotal: 0, amountDue: 200, issueBlocker: null, billingNumberPreview: 'X-01', availableCredit: [],
+  chargesTotal: 200, paymentsTotal: 0, discountsTotal: 0, unappliedDiscounts: 0, refundsTotal: 0, amountDue: 200, issueBlocker: null, billingNumberPreview: 'X-01', availableCredit: [],
 };
 const ISSUED = { ...preview, nightsNotHeld: [], id: 'rec2', billingNumberFull: 'X-01', status: 'ISSUED', issuedAt: '2026-12-25T01:00:00Z', lines: [line], deductions: [], resort: { name: '', address: '', logo: null }, guest, preparedByName: 'yssa' };
 const night = { date: '2026-12-25', ratePlanId: 'p1', ratePlanName: 'Standard', isPicked: true, unitPrice: 1500, planUnitPrice: 1500, isManual: false, extraGuests: 0, extraPersonRate: null, status: 'charged', tiedWith: [] };
@@ -55,7 +55,7 @@ async function open(isCharged = true, isExclusive = false) {
     if (url.endsWith('/room-nights')) return reply(200, isExclusive ? { rooms: [{ ...charged, nights: [], chargedNights: 0, chargedAmount: 0, isExclusive: true }], exclusive: { ...exclusiveView, ...(stayPlans && { plans: stayPlans }) } } : { exclusive: null, rooms: [{ ...charged, bookingUnitId: 'bu_r3' }, isCharged ? charged : { ...charged, nights: [], chargedNights: 0, chargedAmount: 0 }] });
     if (url.endsWith('/folio-charges')) return reply(200, { folioCharges: [{ id: 'c1', bookingId: 'b1', source: 'ROOM', sourceId: 'bu_r1', ratePlanId: 'p1', ...line, status: 'POSTED', overrides: [{ id: 'o', previousAmount: 1, newAmount: 2, reason: 'r', releasedToPlan: false }], hasBeenReceipted: false }] });
     if (url.endsWith('/unsettled-fnb-charges')) return reply(200, { charges: [{ fnbOrderId: 'f1', referenceNo: 'F-1', subtotal: 300, unit: { code: 'R01' } }] });
-    if (url.endsWith('/payments')) return reply(200, { payments: [{ id: 'pay', amount: 500, method: 'CASH', kind: 'BALANCE', status: 'PENDING', referenceNo: null, submittedAt: '2026-12-25T01:00:00Z', submittedBy: { fullName: 'C' } }] });
+    if (url.endsWith('/payments')) return reply(200, { payments: [{ id: 'pay', amount: 500, method: 'CASH', kind: 'BALANCE', referenceNo: null, submittedAt: '2026-12-25T01:00:00Z', submittedBy: { fullName: 'C' } }] });
     if (url.endsWith('/receipts')) return reply(200, { receipts: [{ ...totals, id: 'rec', billingNumberFull: 'X-00', status: 'ISSUED', outOfDate, voidCost, issuedAt: '2026-12-25T01:00:00Z', lines: [line], deductions: [{ type: 'DOWNPAYMENT', label: 'Payment', amount: 100 }] }] });
     if (url.includes('/rate-plans/price')) return reply(200, { lines: [], total: 0, warning: null });
     if (url.endsWith('/rate-plans')) return reply(200, { ratePlans: PLANS, suggestedRatePlanId: null });
@@ -400,7 +400,7 @@ describe('panels, the strip and reissuing (decisions 87 to 90)', () => {
 
 describe('deleting a booking (decision 96)', () => {
   const DELETION = {
-    bookingNumber: '11111', guestName: 'Ana', rooms: ['R01', 'R03'], totalCharged: 9000, totalPaid: 5000, payments: [{ amount: 5000, method: 'CASH', kind: 'DOWNPAYMENT', status: 'PENDING' }],
+    bookingNumber: '11111', guestName: 'Ana', rooms: ['R01', 'R03'], totalCharged: 9000, totalPaid: 5000, payments: [{ amount: 5000, method: 'CASH', kind: 'DOWNPAYMENT' }],
     alsoOpen: ['Restaurant order F-1, ₱300.00, not billed'], seen: 'abc', completed: null, standingReceipts: [], asksAboutCleaning: false, others: [{ guestName: 'Ben', rooms: ['R05'] }],
   };
   const panel = () => screen.findByRole('group', { name: 'Delete booking' });

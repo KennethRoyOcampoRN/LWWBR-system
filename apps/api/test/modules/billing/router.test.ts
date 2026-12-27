@@ -722,50 +722,11 @@ describe('GET /bookings/:bookingId/rate-plans/price', () => {
 });
 
 describe('Payments', () => {
-  // Spec.md §13 decision 20 (2026-11-06): the property-wide verification
-  // queue — payment:verify is manager-level, not scoped to one booking,
-  // so this must be a top-level list, not nested under a bookingId.
-  describe('GET /payments — the verification queue', () => {
-    it('lists payments property-wide, filtered by status, with booking/submittedBy joined', async () => {
-      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_MANAGER'));
-      mockPrisma.payment.findMany.mockResolvedValue([
-        {
-          id: 'payment_1',
-          amount: '1000.00',
-          method: 'GCASH',
-          status: 'PENDING',
-          submittedAt: new Date('2026-11-06T01:00:00.000Z'),
-          submittedBy: { fullName: 'Yssa (Cashier)' },
-          verifiedBy: null,
-          booking: { referenceNo: '83887', guestName: 'Roel Villagomez' },
-        },
-      ]);
-
-      const res = await request(createApp()).get('/api/v1/payments?status=PENDING').set('Cookie', authCookie());
-
-      expect(res.status).toBe(200);
-      expect(res.body.payments).toHaveLength(1);
-      expect(res.body.payments[0].booking.guestName).toBe('Roel Villagomez');
-      expect(mockPrisma.payment.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ status: 'PENDING' }) }),
-      );
-      // Property-wide — no bookingId filter at all, unlike the nested
-      // GET /bookings/:bookingId/payments route.
-      expect(mockPrisma.payment.findMany.mock.calls[0]![0].where).not.toHaveProperty('bookingId');
-    });
-
-    it('refuses the queue without payment:verify', async () => {
-      mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
-      const res = await request(createApp()).get('/api/v1/payments').set('Cookie', authCookie());
-      expect(res.status).toBe(403);
-    });
-  });
-
   // Spec.md §13 decision 19 (2026-11-06): listPayments gathers across
   // every Booking row sharing the referenceNo, same grouping every
   // other list in this module already uses — otherwise a payment
   // recorded while a sibling room's billing page was open would be
-  // invisible here. submittedBy/verifiedBy are joined for the UI's
+  // invisible here. submittedBy is joined for the UI's
   // "who" column, not left as a raw user id.
   it('gathers payments across every Booking row sharing the referenceNo, with submittedBy joined', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
@@ -777,7 +738,6 @@ describe('Payments', () => {
         bookingId: 'booking_1',
         amount: '500.00',
         method: 'CASH',
-        status: 'PENDING',
         submittedAt: new Date('2026-11-06T01:00:00.000Z'),
         submittedBy: { fullName: 'Yssa (Cashier)' },
       },
@@ -786,7 +746,6 @@ describe('Payments', () => {
         bookingId: 'booking_2',
         amount: '1000.00',
         method: 'GCASH',
-        status: 'PENDING',
         submittedAt: new Date('2026-11-06T02:00:00.000Z'),
         submittedBy: { fullName: 'Yssa (Cashier)' },
       },
@@ -802,11 +761,11 @@ describe('Payments', () => {
     );
   });
 
-  it('submits a payment and verifies it, then reverts to PENDING', async () => {
+  it('submits a payment', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     mockPrisma.booking.findFirst.mockResolvedValue(booking);
     mockPrisma.payment.create.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
-      Promise.resolve({ id: 'payment_1', status: 'PENDING', ...data }),
+      Promise.resolve({ id: 'payment_1', ...data }),
     );
 
     const submitRes = await request(createApp())
@@ -816,30 +775,6 @@ describe('Payments', () => {
     expect(submitRes.status).toBe(201);
     expect(submitRes.body.payment.amount).toBe(1100);
 
-    // payment:verify is a manager-level grant — CASHIER holds
-    // payment:read/payment:submit but not payment:verify.
-    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_MANAGER'));
-    mockPrisma.payment.findFirst.mockResolvedValue({ id: 'payment_1', status: 'PENDING', amount: 1100 });
-    mockPrisma.payment.update.mockResolvedValue({ id: 'payment_1', status: 'VERIFIED', amount: 1100 });
-    const verifyRes = await request(createApp())
-      .post('/api/v1/payments/payment_1/status')
-      .set('Cookie', authCookie())
-      .send({ toStatus: 'VERIFIED' });
-    expect(verifyRes.status).toBe(200);
-    expect(mockPrisma.payment.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'VERIFIED', verifiedById: 'user_1' }) }),
-    );
-  });
-
-  it('requires a rejectionReason to reject a payment', async () => {
-    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_MANAGER'));
-    mockPrisma.payment.findFirst.mockResolvedValue({ id: 'payment_1', status: 'PENDING', amount: 1100 });
-    const res = await request(createApp())
-      .post('/api/v1/payments/payment_1/status')
-      .set('Cookie', authCookie())
-      .send({ toStatus: 'REJECTED' });
-    expect(res.status).toBe(422);
-    expect(mockPrisma.payment.update).not.toHaveBeenCalled();
   });
 
   // Spec.md §13 decision 25 (2026-11-14): cashier-level payment
@@ -848,9 +783,9 @@ describe('Payments', () => {
   // permission that records one, not a manager-level key.
   describe('POST /payments/:id/delete', () => {
     it('deletes a payment no FolioSettlement has drawn against, and logs it with its reason', async () => {
-      mockPrisma.payment.findUniqueOrThrow.mockResolvedValue({ amount: 500, method: 'CASH', kind: 'BALANCE', status: 'PENDING', referenceNo: null, submittedAt: new Date(), submittedBy: { fullName: 'C' }, booking: null });
+      mockPrisma.payment.findUniqueOrThrow.mockResolvedValue({ amount: 500, method: 'CASH', kind: 'BALANCE', referenceNo: null, submittedAt: new Date(), submittedBy: { fullName: 'C' }, booking: null });
       mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
-      mockPrisma.payment.findFirst.mockResolvedValue({ id: 'payment_1', status: 'PENDING', amount: 500 });
+      mockPrisma.payment.findFirst.mockResolvedValue({ id: 'payment_1', amount: 500 });
 
       const res = await request(createApp()).post('/api/v1/payments/payment_1/delete').set('Cookie', authCookie()).send({ reason: 'WRONG_PAYMENT' });
 
@@ -872,7 +807,7 @@ describe('Payments', () => {
 
     it('409s ALREADY_SETTLED when a FolioSettlement has already drawn against this payment, and does not delete it', async () => {
       mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
-      mockPrisma.payment.findFirst.mockResolvedValue({ id: 'payment_1', status: 'PENDING', amount: 500 });
+      mockPrisma.payment.findFirst.mockResolvedValue({ id: 'payment_1', amount: 500 });
       mockPrisma.folioSettlement.findMany.mockResolvedValue([{ id: 'settlement_1', paymentId: 'payment_1', receipt: { billingNumberFull: 'X-01' } }]);
 
       const res = await request(createApp()).post('/api/v1/payments/payment_1/delete').set('Cookie', authCookie()).send({ reason: 'WRONG_PAYMENT' });
@@ -1458,7 +1393,7 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
     expect(res.body.grandTotal).toBe(1100);
   });
 
-  it('CASH counts toward the balance immediately, even while still PENDING — unverified non-cash does not', async () => {
+  it('cash and GCash both count toward the balance as soon as they are recorded', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     mockPrisma.booking.findFirst.mockResolvedValue(booking);
     mockPrisma.setting.findUnique.mockResolvedValue(resortIdentitySetting);
@@ -1466,8 +1401,8 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
       { id: 'charge_1', description: 'Room', qty: 1, unitPrice: 2000, status: 'POSTED' },
     ]);
     mockPrisma.payment.findMany.mockResolvedValue([
-      { id: 'payment_cash', amount: '500.00', method: 'CASH', status: 'PENDING', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
-      { id: 'payment_gcash', amount: '500.00', method: 'GCASH', status: 'PENDING', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
+      { id: 'payment_cash', amount: '500.00', method: 'CASH', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
+      { id: 'payment_gcash', amount: '500.00', method: 'GCASH', submittedAt: new Date('2026-11-07T00:00:00Z'), settlements: [] },
     ]);
 
     const res = await request(createApp())
@@ -1476,18 +1411,14 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
       .send({ preparedByName: 'yssa' });
 
     expect(res.status).toBe(200);
-    // Only the 500 CASH payment is effective — the unverified GCASH
-    // payment doesn't reduce the balance or get drawn into a
-    // DOWNPAYMENT deduction.
-    expect(res.body.totalDeductions).toBe(500);
-    expect(res.body.deductions).toHaveLength(1);
-    expect(res.body.deductions[0].sourcePaymentId).toBe('payment_cash');
-    expect(res.body.deductions[0].type).toBe('DOWNPAYMENT');
-    expect(res.body.totalAmountDue).toBe(1500);
-    // outstandingBalance: 2000 charged, 500 effective (CASH only) paid.
-    expect(res.body.outstandingBalance).toBe(1500);
-    // It says when, on Manila's date (decision 98).
-    expect(res.body.deductions[0].label).toBe('Payment received (Cash) 11/6/2026');
+    expect(res.body.totalDeductions).toBe(1000);
+    expect(res.body.totalAmountDue).toBe(1000);
+    expect(res.body.outstandingBalance).toBe(1000);
+    // Each says when, on Manila's date (decision 98).
+    expect(res.body.deductions).toMatchObject([
+      { type: 'DOWNPAYMENT', sourcePaymentId: 'payment_cash', label: 'Payment received (Cash) 11/6/2026' },
+      { type: 'DOWNPAYMENT', sourcePaymentId: 'payment_gcash', label: 'Payment received (GCash) 11/7/2026' },
+    ]);
   });
 
   it('tells payments apart by date, with the time only for those sharing one', async () => {
@@ -1495,7 +1426,7 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
     mockPrisma.booking.findFirst.mockResolvedValue(booking);
     mockPrisma.setting.findUnique.mockResolvedValue(resortIdentitySetting);
     mockPrisma.folioCharge.findMany.mockResolvedValue([{ id: 'charge_1', description: 'Room', qty: 1, unitPrice: 2000, status: 'POSTED' }]);
-    const paid = (id: string, submittedAt: string) => ({ id, amount: '500.00', method: 'CASH', status: 'PENDING', submittedAt: new Date(submittedAt), settlements: [] });
+    const paid = (id: string, submittedAt: string) => ({ id, amount: '500.00', method: 'CASH', submittedAt: new Date(submittedAt), settlements: [] });
     // The first is still Dec 26 in UTC but Dec 27 in Manila.
     mockPrisma.payment.findMany.mockResolvedValue([paid('a', '2026-12-26T16:05:09Z'), paid('b', '2026-12-27T06:30:00Z'), paid('c', '2026-12-28T01:00:00Z')]);
     const res = await request(createApp()).post('/api/v1/bookings/booking_1/receipts/preview').set('Cookie', authCookie()).send({ preparedByName: 'yssa' });
@@ -1517,7 +1448,7 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
       { id: 'charge_1', description: 'Room', qty: 1, unitPrice: 2000, status: 'POSTED' },
     ]);
     mockPrisma.payment.findMany.mockResolvedValue([
-      { id: 'payment_cash', amount: '500.00', method: 'CASH', status: 'PENDING', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
+      { id: 'payment_cash', amount: '500.00', method: 'CASH', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
     ]);
 
     const res = await request(createApp())
@@ -1548,7 +1479,7 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
       { id: 'charge_1', description: 'Room', qty: 1, unitPrice: 2000, status: 'POSTED' },
     ]);
     mockPrisma.payment.findMany.mockResolvedValue([
-      { id: 'payment_cash', amount: '500.00', method: 'CASH', status: 'PENDING', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
+      { id: 'payment_cash', amount: '500.00', method: 'CASH', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
     ]);
 
     const res = await request(createApp())
@@ -1562,7 +1493,7 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
     expect(res.body.availableCredit).toHaveLength(1);
   });
 
-  it('a VERIFIED non-cash payment counts toward the balance; the same payment unverified does not', async () => {
+  it('a GCash payment can pay a bill in full', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     mockPrisma.booking.findFirst.mockResolvedValue(booking);
     mockPrisma.setting.findUnique.mockResolvedValue(resortIdentitySetting);
@@ -1570,7 +1501,7 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
       { id: 'charge_1', description: 'Room', qty: 1, unitPrice: 1000, status: 'POSTED' },
     ]);
     mockPrisma.payment.findMany.mockResolvedValue([
-      { id: 'payment_1', amount: '1000.00', method: 'GCASH', status: 'VERIFIED', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
+      { id: 'payment_1', amount: '1000.00', method: 'GCASH', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
     ]);
 
     const res = await request(createApp())
@@ -1591,7 +1522,7 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
       { id: 'charge_1', description: 'Room', qty: 1, unitPrice: 1000, status: 'POSTED' },
     ]);
     mockPrisma.payment.findMany.mockResolvedValue([
-      { id: 'payment_1', amount: '1500.00', method: 'CASH', status: 'PENDING', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
+      { id: 'payment_1', amount: '1500.00', method: 'CASH', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
     ]);
 
     const res = await request(createApp())
@@ -1614,7 +1545,7 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
       { id: 'charge_1', description: 'Room, night 1', qty: 1, unitPrice: 600, status: 'POSTED' },
     ]);
     mockPrisma.payment.findMany.mockResolvedValue([
-      { id: 'payment_1', amount: '1000.00', method: 'CASH', status: 'PENDING', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
+      { id: 'payment_1', amount: '1000.00', method: 'CASH', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
     ]);
 
     const firstRes = await request(createApp())
@@ -1639,7 +1570,6 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
         id: 'payment_1',
         amount: '1000.00',
         method: 'CASH',
-        status: 'PENDING',
         submittedAt: new Date('2026-11-06T00:00:00Z'),
         settlements: [{ amount: '600.00' }],
       },
@@ -1679,7 +1609,7 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
       { id: 'charge_1', description: 'Room', qty: 1, unitPrice: 2000, status: 'POSTED' },
     ]);
     mockPrisma.payment.findMany.mockResolvedValue([
-      { id: 'payment_1', amount: '500.00', method: 'CASH', status: 'PENDING', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
+      { id: 'payment_1', amount: '500.00', method: 'CASH', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
     ]);
 
     const res = await request(createApp())
@@ -1706,8 +1636,7 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
   // persisted outstandingBalance matches, for the case most likely to
   // expose a drift: a sibling booking, a charge already on an issued
   // receipt (so excluded from this receipt's own lines, but still
-  // counted in chargesTotal), a verified non-cash payment, and an
-  // unverified one.
+  // counted in chargesTotal), and two GCash payments.
   it('previewReceipt returns chargesTotal/paymentsTotal/discountsTotal/amountDue reconciling to outstandingBalance, matching the issued receipt', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('CASHIER'));
     mockPrisma.booking.findFirst.mockResolvedValue(booking);
@@ -1723,8 +1652,8 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
     // must count.
     mockPrisma.receiptLine.findMany.mockResolvedValue([{ sourceChargeId: 'charge_1' }]);
     mockPrisma.payment.findMany.mockResolvedValue([
-      { id: 'payment_verified', amount: '3000.00', method: 'GCASH', status: 'VERIFIED', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
-      { id: 'payment_unverified', amount: '1000.00', method: 'GCASH', status: 'PENDING', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
+      { id: 'payment_1', amount: '3000.00', method: 'GCASH', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
+      { id: 'payment_2', amount: '1000.00', method: 'GCASH', submittedAt: new Date('2026-11-06T00:00:00Z'), settlements: [] },
     ]);
 
     const previewRes = await request(createApp())
@@ -1736,15 +1665,13 @@ describe('Spec.md §13 decision 18: incremental receipts, payment settlement, ru
     // chargesTotal: both charges, across both sibling bookings, 2200 +
     // 4000 — gross, regardless of charge_1 already being receipted.
     expect(previewRes.body.chargesTotal).toBe(6200);
-    // paymentsTotal: only the VERIFIED GCash payment — the unverified
-    // one contributes nothing.
-    expect(previewRes.body.paymentsTotal).toBe(3000);
+    expect(previewRes.body.paymentsTotal).toBe(4000);
     expect(previewRes.body.discountsTotal).toBe(0);
-    expect(previewRes.body.outstandingBalance).toBe(3200);
-    expect(previewRes.body.amountDue).toBe(3200);
+    expect(previewRes.body.outstandingBalance).toBe(2200);
+    expect(previewRes.body.amountDue).toBe(2200);
 
     // Issue a receipt for the still-unreceipted charge_2 and confirm
-    // its own persisted outstandingBalance is the same 3200 — the
+    // its own persisted outstandingBalance is the same 2200 — the
     // figure a cashier would have read off the hero/bridge before
     // printing must be the one that actually prints and persists.
     mockPrisma.setting.findUnique.mockResolvedValue(resortIdentitySetting);

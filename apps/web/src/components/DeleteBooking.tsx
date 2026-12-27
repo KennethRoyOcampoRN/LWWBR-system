@@ -11,7 +11,7 @@ interface DeletionPreview {
   rooms: string[];
   totalCharged: number;
   totalPaid: number;
-  payments: { amount: number; method: PaymentMethodKey; kind: string; status: string }[];
+  payments: { amount: number; method: PaymentMethodKey; kind: string }[];
   alsoOpen: string[];
   seen: string;
   completed: string | null;
@@ -133,7 +133,6 @@ export function DeleteBooking({
     );
   }
 
-  const counted = preview.payments.filter((p) => p.status !== 'REJECTED');
   const isReady = isReasonGiven(answer) && (!preview.asksAboutCleaning || needsCleaning !== null);
   return frame(
     <>
@@ -143,9 +142,9 @@ export function DeleteBooking({
       <ul className="flex list-disc flex-col gap-1 pl-5">
         {preview.rooms.length > 0 && <li>{list(preview.rooms)} will be released.</li>}
         <li>{peso(preview.totalCharged)} of charges will leave your screens.</li>
-        {counted.length > 0 && (
+        {preview.payments.length > 0 && (
           <li className="font-semibold text-danger-600">
-            {list(counted.map((p) => `${peso(p.amount)} ${PAYMENT_METHOD_LABELS[p.method]}${p.kind === 'REFUND' ? ' refund' : ''}`))} recorded on it will not move to another booking. Record again what still applies.
+            {list(preview.payments.map((p) => `${peso(p.amount)} ${PAYMENT_METHOD_LABELS[p.method]}${p.kind === 'REFUND' ? ' refund' : ''}`))} recorded on it will not move to another booking. Record again what still applies.
           </li>
         )}
         {preview.alsoOpen.map((line) => (
@@ -154,7 +153,7 @@ export function DeleteBooking({
         {preview.others.map((o, i) => (
           <li key={i}>
             {o.guestName}{o.rooms.length > 0 && ` (${o.rooms.join(', ')})`} is also under {preview.bookingNumber} and stays.
-            {counted.length > 0 && ' Payments deleted here stop counting on that bill.'}
+            {preview.payments.length > 0 && ' Payments deleted here stop counting on that bill.'}
           </li>
         ))}
       </ul>

@@ -1290,7 +1290,7 @@ describe('BillingPage', () => {
   // path: record cash, confirm the balance drops immediately and the
   // deduction appears unrequested; record GCash, confirm it does
   // neither until verified.
-  it('records a cash payment (effective immediately, derived deduction, balance drops) vs. a GCash payment (awaits verification, no effect)', async () => {
+  it('records a cash payment and then a GCash one: each lowers the balance and appears on the receipt draft at once', async () => {
     const user = userEvent.setup();
     let payments: Record<string, unknown>[] = [];
     let preview = previewWithRoomCharge;
@@ -1325,24 +1325,20 @@ describe('BillingPage', () => {
             method,
             kind: body.kind,
             referenceNo: body.referenceNo ?? null,
-            status: 'PENDING',
             submittedAt: '2026-11-06T01:00:00.000Z',
             submittedBy: { fullName: 'Cashier (Demo)' },
           },
         ];
-        // Only a CASH payment moves the balance/derives a deduction —
-        // a GCash one stays PENDING with no effect until verified.
-        if (method === 'CASH') {
-          preview = {
-            ...previewWithRoomCharge,
-            deductions: [{ type: 'DOWNPAYMENT', label: 'Payment received (Cash)', amount: 500, sourcePaymentId: 'payment_1' }],
-            totalDeductions: 500,
-            totalAmountDue: 1700,
-            outstandingBalance: 1700,
-            paymentsTotal: 500,
-            amountDue: 1700,
-          };
-        }
+        const paid = payments.reduce((sum, p) => sum + Number(p.amount), 0);
+        preview = {
+          ...previewWithRoomCharge,
+          deductions: payments.map((p) => ({ type: 'DOWNPAYMENT', label: `Payment received (${p.method === 'CASH' ? 'Cash' : 'GCash'})`, amount: Number(p.amount), sourcePaymentId: String(p.id) })),
+          totalDeductions: paid,
+          totalAmountDue: 2200 - paid,
+          outstandingBalance: 2200 - paid,
+          paymentsTotal: paid,
+          amountDue: 2200 - paid,
+        };
         return jsonResponse(201, { payment: payments[payments.length - 1] });
       }
       if (url.endsWith('/bookings/booking_1/receipts/preview') && init?.method === 'POST') {
@@ -1369,8 +1365,6 @@ describe('BillingPage', () => {
     await user.click(screen.getByRole('button', { name: 'Record payment' }));
 
     await waitFor(() => expect(postedPaymentBody).toMatchObject({ amount: 500, method: 'CASH' }));
-    // Amount due drops to ₱1,700 — a cash payment is effective
-    // immediately regardless of its own verification status.
     await waitFor(() => expect(screen.getAllByText('₱1,700.00').length).toBeGreaterThan(1));
     // The derived deduction appears without being typed, marked
     // automatic — surfaced behind "Add discount" (spec.md §13 decision 22).
@@ -1378,25 +1372,24 @@ describe('BillingPage', () => {
     await waitFor(() => expect(screen.getByText('Payment received (Cash)')).toBeInTheDocument());
     expect(screen.getByText('Payment already recorded')).toBeInTheDocument();
 
-    // Record GCash — shows up, but neither moves the balance nor
-    // derives a deduction, since it isn't CASH and isn't VERIFIED.
+    // Record GCash: it counts the same way (decision 99).
     // "Amount" is ambiguous again now that "Add discount" is also open
     // — the Take Payment panel's own field is first in DOM order.
     postedPaymentBody = null;
     await user.selectOptions(screen.getByLabelText('Method'), 'GCASH');
     await user.clear(screen.getAllByLabelText('Amount')[0]!);
     await user.type(screen.getAllByLabelText('Amount')[0]!, '1000');
+    await user.type(screen.getByLabelText(/reference/i), 'GC-1');
     await user.click(screen.getByRole('button', { name: 'Record payment' }));
 
-    await waitFor(() => expect(postedPaymentBody).toMatchObject({ amount: 1000, method: 'GCASH' }));
-    // Amount due is unchanged from the cash-only state above.
-    expect(screen.getAllByText('₱1,700.00').length).toBeGreaterThan(1);
+    await waitFor(() => expect(postedPaymentBody).toMatchObject({ amount: 1000, method: 'GCASH', referenceNo: 'GC-1' }));
+    await waitFor(() => expect(screen.getAllByText('₱700.00').length).toBeGreaterThan(1));
+    expect(screen.getByText('Payment received (GCash)')).toBeInTheDocument();
 
     // Payment history (reference material, behind its own link) shows
-    // both: cash effective immediately, GCash awaiting verification.
+    // each with its reference, for matching against GCash.
     await user.click(screen.getByRole('button', { name: 'Payment history' }));
-    await waitFor(() => expect(screen.getAllByText('Yes, cash').length).toBeGreaterThan(0));
-    await waitFor(() => expect(screen.getAllByText('Not yet, waiting for a manager').length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getAllByText('GC-1').length).toBeGreaterThan(0));
   });
 
   // Spec.md §13 decision 19 (2026-11-06): the client's actual scenario
@@ -1696,7 +1689,6 @@ describe('BillingPage', () => {
               method: 'CASH',
               kind: 'DOWNPAYMENT',
               referenceNo: null,
-              status: 'PENDING',
               submittedAt: '2026-11-14T01:00:00.000Z',
               submittedBy: { fullName: 'Cashier (Demo)' },
             },
@@ -1729,7 +1721,7 @@ describe('BillingPage', () => {
 
     // The hero's "Amount due" and the bridge's own "Amount due" row
     // read the same figure — ₱12,000 charges, less ₱10,000 effective
-    // cash (PENDING doesn't matter — cash is effective on record), less
+    // cash, less
     // ₱0 drafted discounts.
     await waitFor(() => expect(screen.getAllByText('₱2,000.00').length).toBeGreaterThan(1));
     expect(screen.getByText('₱12,000.00')).toBeInTheDocument();
@@ -1765,7 +1757,6 @@ describe('BillingPage', () => {
         method: 'CASH',
         kind: 'DOWNPAYMENT',
         referenceNo: null,
-        status: 'PENDING',
         submittedAt: '2026-11-14T01:00:00.000Z',
         submittedBy: { fullName: 'Cashier (Demo)' },
       },

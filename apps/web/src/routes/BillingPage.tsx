@@ -14,7 +14,6 @@ import {
   type FolioChargeSourceKey,
   type PaymentKindKey,
   type PaymentMethodKey,
-  type PaymentStatusKey,
   type RatePlanKindKey,
   type ReceiptDeductionTypeKey,
 } from '@lwwbr/shared';
@@ -126,12 +125,7 @@ interface PreviewResponse {
   // Typed discounts left out of the totals above because there are no
   // charges yet for them to come off.
   unappliedDiscounts: number;
-  // Recorded, but waiting for a manager to verify before it counts.
-  pendingPaymentsTotal: number;
   refundsTotal: number;
-  // Unlike pendingPaymentsTotal, already counted in the balance
-  // (decision 61). Not part of refundsTotal.
-  pendingRefundsTotal: number;
   amountDue: number;
   // Why this draft can't be issued as a receipt yet.
   issueBlocker: { code: string; message: string } | null;
@@ -302,7 +296,6 @@ interface PaymentRow {
   method: PaymentMethodKey;
   kind: PaymentKindKey;
   referenceNo: string | null;
-  status: PaymentStatusKey;
   submittedAt: string;
   submittedBy: { fullName: string };
 }
@@ -439,9 +432,8 @@ export function BillingPage() {
   const [editingDeductionIndex, setEditingDeductionIndex] = useState<number | null>(null);
   const [editDeductionLabel, setEditDeductionLabel] = useState('');
   const [editDeductionAmount, setEditDeductionAmount] = useState('');
-  // Spec.md §13 decision 19: the Payments section — record a payment,
-  // list what's already recorded, and distinguish CASH (effective
-  // immediately) from everything else (awaits payment:verify).
+  // Spec.md §13 decision 19: the Payments section — record a payment
+  // and list what's already recorded. All of them count (decision 99).
   const [payments, setPayments] = useState<PaymentRow[]>([]);
   const [paymentForm, setPaymentForm] = useState(EMPTY_PAYMENT_FORM);
   const [postingPayment, setPostingPayment] = useState(false);
@@ -1489,32 +1481,15 @@ export function BillingPage() {
     },
   ];
 
-  // Spec.md §13 decision 25 (2026-11-14): the Status column is gone —
-  // "Balance effect" already carries the half of it that matters (did
-  // this payment move the balance), and a Delete action replaces it,
-  // gated the same way submitting one is (payment:submit).
+  // Delete is gated the same way submitting one is (payment:submit).
   const paymentColumns: DataTableColumn<PaymentRow>[] = [
     { key: 'method', header: 'Method', render: (p) => PAYMENT_METHOD_LABELS[p.method] },
     { key: 'amount', header: 'Amount', render: (p) => <span className="whitespace-nowrap">{formatPeso(p.kind === 'REFUND' ? -p.amount : p.amount)}</span> },
     { key: 'kind', header: 'Payment for', render: (p) => <PaymentKindTag kind={p.kind} /> },
     { key: 'submittedAt', header: 'When', render: (p) => new Date(p.submittedAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila' }) },
     { key: 'submittedBy', header: 'Recorded by', render: (p) => p.submittedBy.fullName },
-    {
-      key: 'effect',
-      header: 'Counted?',
-      render: (p) =>
-        p.status === 'REJECTED' ? (
-          <span className="text-danger-600">No, rejected</span>
-        ) : p.method === 'CASH' ? (
-          <span className="font-medium text-success-600">Yes, cash</span>
-        ) : p.status === 'VERIFIED' ? (
-          <span className="font-medium text-success-600">Yes, verified</span>
-        ) : p.kind === 'REFUND' ? (
-          <span className="text-amber-700">Yes, waiting for a manager</span>
-        ) : (
-          <span className="text-amber-700">Not yet, waiting for a manager</span>
-        ),
-    },
+    // What the resort matches against GCash or the bank.
+    { key: 'referenceNo', header: 'Reference no.', render: (p) => <span className="break-all">{p.referenceNo ?? '—'}</span> },
     {
       key: 'actions',
       header: 'Actions',
@@ -1729,9 +1704,8 @@ export function BillingPage() {
                 ? null
                 : {
                     charges: preview.chargesTotal,
-                    paid: preview.paymentsTotal - preview.refundsTotal - preview.pendingRefundsTotal,
+                    paid: preview.paymentsTotal - preview.refundsTotal,
                     due: preview.amountDue,
-                    pending: preview.pendingPaymentsTotal,
                     notOnReceipt: preview.lines.reduce((sum, l) => sum + l.amount, 0),
                   },
               receipts: receipts.filter((r) => r.status !== 'VOIDED').map((r) => ({ number: r.billingNumberFull, isOutOfDate: Boolean(r.outOfDate) })),
@@ -1987,12 +1961,6 @@ export function BillingPage() {
                       <span className="font-mono tabular-nums">{formatPeso(preview.refundsTotal)}</span>
                     </div>
                   )}
-                  {preview.pendingRefundsTotal > 0 && (
-                    <div className="flex justify-between text-warning-600">
-                      <span>Plus refunds given, waiting for a manager to verify</span>
-                      <span className="font-mono tabular-nums">{formatPeso(preview.pendingRefundsTotal)}</span>
-                    </div>
-                  )}
                   <div className="flex justify-between">
                     <span>Less discounts</span>
                     <span className="font-mono tabular-nums">-{formatPeso(preview.discountsTotal)}</span>
@@ -2001,11 +1969,6 @@ export function BillingPage() {
                     <span>{preview.amountDue < 0 ? 'Guest credit' : 'Amount due'}</span>
                     <span className="font-mono tabular-nums">{formatPeso(Math.abs(preview.amountDue))}</span>
                   </div>
-                  {preview.pendingPaymentsTotal > 0 && (
-                    <p className="text-xs font-medium text-warning-600">
-                      {formatPeso(preview.pendingPaymentsTotal)} more was paid but isn't counted yet: a manager needs to verify it.
-                    </p>
-                  )}
                   {preview.unappliedDiscounts > 0 && (
                     <p className="text-xs text-ink-secondary">
                       Discounts of {formatPeso(preview.unappliedDiscounts)} aren't counted until this receipt has enough charges.
@@ -2030,11 +1993,7 @@ export function BillingPage() {
                   {formatPeso(recordedPayment.amount)} {PAYMENT_METHOD_LABELS[recordedPayment.method]} {recordedPayment.kind === 'REFUND' ? 'refund ' : ''}recorded.{' '}
                   {summaryError
                     ? `Don't ${recordedPayment.kind === 'REFUND' ? 'pay it out' : 'take it'} again: only the totals failed to refresh.`
-                    : recordedPayment.method === 'CASH'
-                      ? 'It counts now.'
-                      : recordedPayment.kind === 'REFUND'
-                        ? "It has come off the guest's balance now. A manager still needs to verify it."
-                        : 'The totals change once a manager verifies it.'}
+                    : 'It counts now.'}
                 </p>
               )}
               <form
@@ -2745,7 +2704,7 @@ export function BillingPage() {
               <Section
                 title="Payment history"
                 actions={closePanel}
-                description="Cash counts right away. Other payments count once a manager verifies them. Refunds count right away unless a manager rejects them."
+                description="Every payment and refund here counts. Delete one entered by mistake."
               >
                 {paymentsStale && (
                   <div role="alert" className="flex flex-wrap items-center gap-3 text-sm font-medium text-danger-600">

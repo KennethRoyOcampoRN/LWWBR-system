@@ -9,7 +9,7 @@ import type { RoleKey } from '@lwwbr/shared';
 // the one account that can change permissions and reconfigure the
 // system, and is the most likely to be logging in from an unfamiliar
 // overseas network. OWNER is deliberately excluded (client decision,
-// 2026-08-22 — OWNER is read-only everywhere except payment:verify/
+// 2026-08-22 — OWNER is read-only everywhere except
 // report:export, a materially lower blast radius than SYSTEM_ADMIN).
 // There is no permission key this maps to naturally, so it lives here
 // instead: one small, explicit, commented list, not scattered

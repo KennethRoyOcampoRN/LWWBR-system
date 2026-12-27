@@ -29,7 +29,6 @@ export const PERMISSION_KEYS = [
   'booking:checkout',
   'payment:read',
   'payment:submit',
-  'payment:verify',
   'folio:read',
   'folio:charge',
   'folio:settle',
@@ -72,7 +71,7 @@ export const PERMISSION_KEYS = [
   // Client-directed feature, 2026-08-31: two standalone administrative
   // request-and-status modules, unrelated to the descoped Payment/Folio/
   // CashCount system (spec §13 decision 7). Deliberately NOT
-  // `payment:*` — that namespace (payment:read/submit/verify above) is
+  // `payment:*` — that namespace (payment:read/submit above) is
   // reserved for decision 7's unbuilt system; reusing it here for an
   // unrelated feature would make both permanently ambiguous to anyone
   // reading this list. "Remittance" (money transferred/sent in — a
@@ -110,7 +109,7 @@ export const PERMISSION_KEYS = [
   // gate the document action itself (generate/print/view a Receipt) —
   // deliberately separate from `payment:*`/`folio:*` above, which
   // already gate the underlying money operations (posting a
-  // FolioCharge, submitting/verifying a Payment) a receipt is built
+  // FolioCharge, submitting a Payment) a receipt is built
   // from. A role could hold one set without the other — e.g.
   // folio:charge without receipt:issue would let someone post charges
   // but never print the resulting document.

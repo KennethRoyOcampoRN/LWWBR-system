@@ -44,23 +44,24 @@ export interface LoggedPayment {
   amount: number;
   method: string;
   kind: string;
-  status: string;
+  // Only in entries written before decision 99, where REJECTED meant the
+  // payment never counted. The log is never rewritten, so it is still read.
+  status?: string;
   referenceNo: string | null;
   recordedBy: string;
   recordedAt: string;
 }
 
-type PaymentRow = { amount: unknown; method: string; kind: string; status: string; referenceNo: string | null; submittedAt: Date; submittedBy: { fullName: string } };
+type PaymentRow = { amount: unknown; method: string; kind: string; referenceNo: string | null; submittedAt: Date; submittedBy: { fullName: string } };
 const toLogged = (p: PaymentRow): LoggedPayment => ({
   amount: Number(p.amount),
   method: p.method,
   kind: p.kind,
-  status: p.status,
   referenceNo: p.referenceNo,
   recordedBy: p.submittedBy.fullName,
   recordedAt: p.submittedAt.toISOString(),
 });
-const paidIn = (payments: LoggedPayment[]) => sumMoney(payments.filter((p) => p.status !== 'REJECTED').map((p) => (p.kind === 'REFUND' ? -p.amount : p.amount)));
+const paidIn = (payments: LoggedPayment[]) => sumMoney(payments.map((p) => (p.kind === 'REFUND' ? -p.amount : p.amount)));
 const RECORDED_BY = { submittedBy: { select: { fullName: true } } } as const;
 
 // Everything on a booking, as it stands now.

@@ -75,7 +75,6 @@ model User {
   overriddenCharges     FolioChargeOverride[] @relation("FolioChargeOverriddenBy")
   settlements           FolioSettlement[]     @relation("SettledBy")
   submittedPayments     Payment[]             @relation("PaymentSubmittedBy")
-  verifiedPayments      Payment[]             @relation("PaymentVerifiedBy")
   createdWorkOrders     WorkOrder[]           @relation("WorkOrderCreatedBy")
   assignedWorkOrders    WorkOrder[]           @relation("WorkOrderAssignedTo")
   assignedByWorkOrders  WorkOrder[]           @relation("WorkOrderAssignedBy")
@@ -992,12 +991,9 @@ enum PaymentKind {
   REFUND
 }
 
-enum PaymentStatus {
-  PENDING
-  VERIFIED
-  REJECTED
-}
-
+// No status: the resort checks non-cash payments in the provider's own app
+// before entering them, so a recorded payment is a received one (decision
+// 99). One entered by mistake is deleted, which DeletionLog records.
 model Payment {
   id              String        @id @default(cuid())
   bookingId       String?
@@ -1006,12 +1002,8 @@ model Payment {
   referenceNo     String?
   proofFileId     String?
   kind            PaymentKind
-  status          PaymentStatus @default(PENDING)
   submittedById   String
   submittedAt     DateTime
-  verifiedById    String?
-  verifiedAt      DateTime?
-  rejectionReason String?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
   deletedAt       DateTime?
@@ -1019,11 +1011,9 @@ model Payment {
   booking           Booking?           @relation(fields: [bookingId], references: [id])
   proofFile         FileObject?        @relation(fields: [proofFileId], references: [id])
   submittedBy       User               @relation("PaymentSubmittedBy", fields: [submittedById], references: [id])
-  verifiedBy        User?              @relation("PaymentVerifiedBy", fields: [verifiedById], references: [id])
   settlements       FolioSettlement[]
   receiptDeductions ReceiptDeduction[]
 
-  @@index([status])
   @@index([bookingId])
 }
 

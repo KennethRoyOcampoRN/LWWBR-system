@@ -134,7 +134,7 @@ export function createFakeBillingDb() {
         assertColumns(model, data);
         if (model === 'bookingNight' && table(model).some((r) => r.bookingId === data.bookingId && r.date === data.date)) throw knownError('P2002');
         if (model === 'roomNight' && table(model).some((r) => r.bookingUnitId === data.bookingUnitId && r.date === data.date)) throw knownError('P2002');
-        const defaults: Row = model === 'ratePlan' ? { kind: 'ROOM', isActive: true, exclusiveRate: null, includedGuests: null } : model === 'payment' ? { status: 'PENDING', submittedAt: new Date() } : model === 'folioCharge' ? { status: 'POSTED', chargeType: 'OVERNIGHT', parentChargeId: null } : {};
+        const defaults: Row = model === 'ratePlan' ? { kind: 'ROOM', isActive: true, exclusiveRate: null, includedGuests: null } : model === 'payment' ? { submittedAt: new Date() } : model === 'folioCharge' ? { status: 'POSTED', chargeType: 'OVERNIGHT', parentChargeId: null } : {};
         const { units, lines, deductions, ...plain } = data;
         const row: Row = { id: `${model}_${nextId++}`, deletedAt: null, releasedAt: null, createdAt: new Date(Date.now() + nextId), ...defaults, ...plain };
         table(model).push(row);

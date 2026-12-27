@@ -2,7 +2,7 @@ import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkDiscountReachesBalance } from '../../helpers/discountScenario.js';
 import { createFakeBillingDb } from '../../helpers/fakeBillingDb.js';
-import { checkPaymentVerification } from '../../helpers/paymentVerificationScenario.js';
+import { checkEveryMethodCounts } from '../../helpers/paymentMethodsScenario.js';
 import { checkGroupReceipt, checkReissue } from '../../helpers/reissueScenario.js';
 import { checkVoidReleasesPayment } from '../../helpers/voidedReceiptScenario.js';
 
@@ -39,14 +39,6 @@ describe('Account balance (decision 59)', () => {
     expect((await call('/receipts/preview', {})).body).toMatchObject({ outstandingBalance: -500, totalAmountDue: 0, issueBlocker: null });
     charge('c2', 1500);
     expect((await call('/receipts/preview', {})).body).toMatchObject({ outstandingBalance: 1000, totalAmountDue: 1000, issueBlocker: null });
-  });
-
-  it('reports a non-cash payment as pending until it is verified', async () => {
-    await pay(2000, 'GCASH');
-    expect((await call('/receipts/preview', {})).body).toMatchObject({ paymentsTotal: 0, pendingPaymentsTotal: 2000, outstandingBalance: 0 });
-
-    db.rows('payment')[0]!.status = 'VERIFIED';
-    expect((await call('/receipts/preview', {})).body).toMatchObject({ paymentsTotal: 2000, pendingPaymentsTotal: 0, outstandingBalance: -2000 });
   });
 
   it('still answers when a discount is typed before any charge, without counting it as money owed to the guest', async () => {
@@ -111,19 +103,16 @@ describe('Refunds (decision 60)', () => {
     expect(body).toMatchObject({ outstandingBalance: 3500, totalAmountDue: 3500 });
   });
 
-  // Decision 61: the opposite of a payment, on purpose.
-  it('counts a non-cash refund as soon as it is recorded, and verifying it changes nothing but the label', async () => {
+  it('counts a bank refund as soon as it is recorded', async () => {
     await pay(2500);
     await refund(1000, 'BANK');
-    expect(await preview()).toMatchObject({ refundsTotal: 0, pendingRefundsTotal: 1000, pendingPaymentsTotal: 0, outstandingBalance: -1500 });
-
-    db.rows('payment')[1]!.status = 'VERIFIED';
-    expect(await preview()).toMatchObject({ refundsTotal: 1000, pendingRefundsTotal: 0, outstandingBalance: -1500 });
+    expect(await preview()).toMatchObject({ refundsTotal: 1000, outstandingBalance: -1500 });
   });
 
-  it('never lets an issued receipt use money in a refund still awaiting verification', async () => {
-    await pay(2500);
-    await refund(1000, 'BANK');
+  // The bug decision 61 was written for, for every method of payment and refund.
+  it.each(['CASH', 'GCASH', 'BANK', 'CARD', 'OTHER'])('never lets an issued receipt use money already refunded by %s', async (method) => {
+    await pay(2500, method);
+    await refund(1000, method);
     charge('c1', 2500);
     expect(await preview()).toMatchObject({ totalAmountDue: 1000, outstandingBalance: 1000, availableCredit: [{ amount: 1500 }] });
 
@@ -131,14 +120,12 @@ describe('Refunds (decision 60)', () => {
     expect(db.rows('folioSettlement').map((s) => Number(s.amount))).toEqual([1500]);
   });
 
-  it('counts an unverified refund once, not twice, when warning about another', async () => {
+  it('counts an earlier refund once, not twice, when warning about another', async () => {
     await pay(2000);
     await refund(1500, 'GCASH');
     const again = await refund(800);
     expect(again.status).toBe(409);
-    expect(again.body.error.message).toBe(
-      'The guest has ₱500.00 in credit (after ₱1,500.00 of refunds awaiting verification). Refunding ₱800.00 would leave them owing ₱300.00.',
-    );
+    expect(again.body.error.message).toBe('The guest has ₱500.00 in credit. Refunding ₱800.00 would leave them owing ₱300.00.');
   });
 
   it('asks before refunding more than the credit, with the numbers, and records it only once confirmed', async () => {
@@ -156,11 +143,11 @@ describe('Refunds (decision 60)', () => {
     expect(await preview()).toMatchObject({ outstandingBalance: 300 });
   });
 
-  it('gives the credit back when a refund is rejected, for the balance and for receipts', async () => {
+  it('gives the credit back when a refund is deleted, for the balance and for receipts', async () => {
     await pay(2000);
     await refund(500, 'GCASH');
-    db.rows('payment')[1]!.status = 'REJECTED';
-    expect(await preview()).toMatchObject({ refundsTotal: 0, pendingRefundsTotal: 0, outstandingBalance: -2000, availableCredit: [{ amount: 2000 }] });
+    db.rows('payment')[1]!.deletedAt = new Date();
+    expect(await preview()).toMatchObject({ refundsTotal: 0, outstandingBalance: -2000, availableCredit: [{ amount: 2000 }] });
   });
 });
 
@@ -391,13 +378,12 @@ describe("The guest's contact details (decision 70)", () => {
   });
 });
 
-describe('Verifying a non-cash payment (decision 74)', () => {
-  it('counts for nothing until a manager verifies it, then pays like cash', async () => {
-    db.insert('user', { id: 'user_2', employeeCode: 'M', fullName: 'M', email: null, department: 'MANAGEMENT', isActive: true, mustChangePassword: false, roles: [{ role: { key: 'RESORT_MANAGER' } }] });
+describe('Every method of payment (decision 99)', () => {
+  it('counts as soon as it is recorded, and pays a receipt like cash', async () => {
     charge('c1', 5000);
-    const as = (userId: string) => (method: 'get' | 'post' | 'patch' | 'delete', path: string, body?: object) =>
-      request(createApp())[method](`/api/v1${path}`).set('Cookie', [`lwwbr_access=${signAccessToken(userId)}`]).send(body);
-    await checkPaymentVerification(as('user_1'), as('user_2'), 'b1');
+    const cashier = (method: 'get' | 'post' | 'patch' | 'delete', path: string, body?: object) =>
+      request(createApp())[method](`/api/v1${path}`).set('Cookie', [`lwwbr_access=${signAccessToken('user_1')}`]).send(body);
+    await checkEveryMethodCounts(cashier, 'b1');
   });
 });
 

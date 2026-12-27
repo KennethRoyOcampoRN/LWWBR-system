@@ -134,7 +134,6 @@ export function renderDigestEmail(content: OwnerDigestContent): { subject: strin
     `- Arrivals: ${content.arrivals}`,
     `- Incidents: ${content.incidentsCount}`,
     `- Revenue: not tracked — pricing/payments are out of scope (spec.md §13 decision 7)`,
-    `- Payment verification queue: not tracked — same reason`,
     '',
     'Urgent work orders currently past SLA:',
     breachedLines,
@@ -156,7 +155,6 @@ export function renderDigestEmail(content: OwnerDigestContent): { subject: strin
       <li>Arrivals: ${content.arrivals}</li>
       <li>Incidents: ${content.incidentsCount}</li>
       <li>Revenue: <em>not tracked — pricing/payments are out of scope (spec.md §13 decision 7)</em></li>
-      <li>Payment verification queue: <em>not tracked — same reason</em></li>
     </ul>
     <h2>Urgent work orders currently past SLA</h2>
     ${breachedHtml}

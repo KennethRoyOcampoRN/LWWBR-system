@@ -9,7 +9,6 @@ import { ChangePasswordPage } from './routes/ChangePasswordPage.js';
 import { DashboardPage } from './routes/DashboardPage.js';
 import { FnbPage } from './routes/FnbPage.js';
 import { LoginPage } from './routes/LoginPage.js';
-import { PendingPaymentsPage } from './routes/PendingPaymentsPage.js';
 import { RequireAuth } from './routes/RequireAuth.js';
 import { RequirePasswordChange } from './routes/RequirePasswordChange.js';
 import { RequirePermission } from './routes/RequirePermission.js';
@@ -163,24 +162,7 @@ export function App() {
                       remittance:*) and /quotations were removed
                       outright, not left reachable by direct URL — not
                       needed for the initial rollout. Both stay
-                      untouched, dormant. The /payments route below is
-                      unrelated: a new decision-20 surface for a
-                      different model (Payment/payment:verify, the
-                      billing system decision 13 built), not a revival
-                      of the route removed here. */}
-                  {/* Spec.md §13 decision 20 (2026-11-06): the
-                      verification queue — GCash/bank/card/other
-                      payments awaiting payment:verify, otherwise
-                      permanently stuck unverified since nothing else
-                      in the app could reach this action. */}
-                  <Route
-                    path="/payments"
-                    element={
-                      <RequirePermission permission="payment:verify">
-                        <PendingPaymentsPage />
-                      </RequirePermission>
-                    }
-                  />
+                      untouched, dormant. */}
                   <Route path="/sessions" element={<SessionsPage />} />
                 </Route>
               </Route>

@@ -5,7 +5,7 @@ import { formatPeso } from './RoomNights.js';
 // time. It is advice and a shortcut: it never acts and never blocks.
 
 export type ProgressKey = 'room' | 'payment' | 'receipt';
-type State = 'done' | 'open' | 'waiting';
+type State = 'done' | 'open';
 export interface ProgressPart {
   key: ProgressKey;
   state: State;
@@ -16,7 +16,7 @@ export interface ProgressInput {
   // Null while it is loading or couldn't be refreshed.
   // `uncharged` holds one sentence per room, such as "R01 not charged yet".
   rooms: { held: string[]; uncharged: string[]; amount: number } | null;
-  money: { charges: number; paid: number; due: number; pending: number; notOnReceipt: number } | null;
+  money: { charges: number; paid: number; due: number; notOnReceipt: number } | null;
   // Standing receipts, newest first.
   receipts: { number: string; isOutOfDate: boolean }[];
   // Cancelled or no-show: nothing is next.
@@ -38,13 +38,10 @@ function roomPart(rooms: ProgressInput['rooms']): ProgressPart {
 function paymentPart(money: ProgressInput['money']): ProgressPart {
   const part = (state: State, text: string): ProgressPart => ({ key: 'payment', state, text });
   if (!money) return part('open', 'Refresh the totals first');
-  const { charges, paid, due, pending } = money;
-  const waiting = `${formatPeso(pending)} waiting for a manager to verify`;
-  // Money already handed over must never look like money still to collect.
-  if (pending > 0 && pending >= due) return part('waiting', waiting);
+  const { charges, paid, due } = money;
   if (due < 0) return part('done', `${formatPeso(-due)} paid ahead`);
   if (due === 0) return charges > 0 ? part('done', 'Fully paid') : part('open', 'Nothing charged yet');
-  return part('open', [paid > 0 && `${formatPeso(paid)} paid`, `${formatPeso(due)} still due`, pending > 0 && waiting].filter(Boolean).join(', '));
+  return part('open', [paid > 0 && `${formatPeso(paid)} paid`, `${formatPeso(due)} still due`].filter(Boolean).join(', '));
 }
 
 function receiptPart(money: ProgressInput['money'], receipts: ProgressInput['receipts']): ProgressPart {
@@ -60,19 +57,17 @@ function receiptPart(money: ProgressInput['money'], receipts: ProgressInput['rec
 export function bookingProgress(input: ProgressInput): { parts: ProgressPart[]; next: ProgressKey | null } {
   const { rooms, money, receipts, isClosed } = input;
   const parts = [roomPart(rooms), paymentPart(money), receiptPart(money, receipts)];
-  const payment = parts[1]!;
   let next: ProgressKey | null = null;
   if (isClosed || !rooms || !money) next = null;
   else if (rooms.uncharged.length > 0) next = 'room';
-  else if (payment.state === 'waiting') next = null;
   else if (money.due > 0) next = 'payment';
   else if (money.notOnReceipt > 0 || receipts.some((r) => r.isOutOfDate)) next = 'receipt';
   return { parts, next };
 }
 
 const NAMES: Record<ProgressKey, string> = { room: 'Room', payment: 'Payment', receipt: 'Receipt' };
-const MARKS: Record<State, string> = { done: '✓', open: '○', waiting: '…' };
-const SPOKEN: Record<State, string> = { done: 'done', open: 'not done', waiting: 'waiting' };
+const MARKS: Record<State, string> = { done: '✓', open: '○' };
+const SPOKEN: Record<State, string> = { done: 'done', open: 'not done' };
 
 export function BookingProgress({ input, onGo }: { input: ProgressInput; onGo: (key: ProgressKey, state: State) => void }) {
   const { parts, next } = bookingProgress(input);

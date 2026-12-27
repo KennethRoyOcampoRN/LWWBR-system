@@ -79,7 +79,7 @@ describe('computeDigestContent — "yesterday" boundary', () => {
 });
 
 describe('renderDigestEmail', () => {
-  it('labels revenue and the payment-verification queue as not tracked, rather than omitting them silently', () => {
+  it('labels revenue as not tracked, rather than omitting it silently', () => {
     const { text, html } = renderDigestEmail({
       dateLabel: '2026-08-25',
       occupancyRate: 0.5,
@@ -91,7 +91,6 @@ describe('renderDigestEmail', () => {
     });
 
     expect(text).toContain('Revenue: not tracked');
-    expect(text).toContain('Payment verification queue: not tracked');
     expect(html).toContain('not tracked');
     expect(text).toContain('Occupancy: 50%');
   });

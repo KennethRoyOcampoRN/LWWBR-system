@@ -221,14 +221,11 @@ describe.skipIf(!url)('Deleting bookings and payments, on Postgres', () => {
     expect((await remove(id)).body.error.code).toBe('BOOKING_CLOSED');
   });
 
-  it('cancelling, which was not logged, is gone, and a deleted booking leaves the payments to verify', async () => {
+  it('cancelling, which was not logged, is gone, and the payment of a deleted booking cannot be deleted separately', async () => {
     const id = await enter();
     expect((await call('post', `/bookings/${id}/resolve`, { toStatus: 'CANCELLED' })).status).toBe(422);
     const payment = await pay(id, 900, { method: 'GCASH', referenceNo: 'G-2' });
-    const pending = async () => (await manager('get', '/payments?status=PENDING')).body.payments.some((p: { id: string }) => p.id === payment);
-    expect(await pending()).toBe(true);
     await remove(id);
-    expect(await pending()).toBe(false);
     expect((await call('post', `/payments/${payment}/delete`, { reason: 'WRONG_PAYMENT' })).status).toBe(404);
   });
 });

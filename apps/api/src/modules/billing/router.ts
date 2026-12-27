@@ -3,10 +3,8 @@ import { asyncHandler } from '../../lib/asyncHandler.js';
 import { requirePermission } from '../auth/requirePermission.js';
 import {
   changeCheckoutDateSchema,
-  changePaymentStatusSchema,
   exclusiveChangeSchema,
   issueReceiptSchema,
-  listPaymentsQuerySchema,
   listRatePlanOptionsQuerySchema,
   nightParamsSchema,
   overrideFolioChargeSchema,
@@ -26,12 +24,10 @@ import { changeExclusiveGuests } from './exclusiveChanges.js';
 import { changeExclusiveCheckout, chargeExclusive, getExclusiveView, revertExclusive, setExclusiveNight } from './exclusiveNights.js';
 import { changeCheckoutDate, listRoomNights, revertAllRoomCharges, revertRoomCharges, setNightRate } from './roomNights.js';
 import {
-  changePaymentStatus,
   deleteFolioCharge,
   deletePayment,
   getReceipt,
   issueReceipt,
-  listAllPayments,
   listFolioCharges,
   listPayments,
   listRatePlanOptionsForBooking,
@@ -51,7 +47,7 @@ import {
 export const billingRouter = Router();
 
 // Build plan stage 3 (spec.md §13 decision 13, 2026-11-04): folio
-// line-item CRUD, payment submission/verification, and receipt
+// line-item CRUD, payment submission, and receipt
 // issuance. API only — no UI yet (stage 4).
 
 billingRouter.get(
@@ -263,32 +259,6 @@ billingRouter.post(
   asyncHandler(async (req, res) => {
     await deletePayment(req.params.id as string, deletePaymentSchema.parse(req.body), { id: req.authUser!.id });
     res.status(204).end();
-  }),
-);
-
-// Spec.md §13 decision 20 (2026-11-06): the verification queue's own
-// read side — property-wide, gated on payment:verify itself rather than
-// payment:read, since this is specifically for the four roles who can
-// act on what it shows (System Admin/Owner/Resort Manager/Admin Head),
-// not a general payments list.
-billingRouter.get(
-  '/payments',
-  requirePermission('payment:verify'),
-  asyncHandler(async (req, res) => {
-    const query = listPaymentsQuerySchema.parse(req.query);
-    res.status(200).json({ payments: await listAllPayments(query) });
-  }),
-);
-
-// Bidirectional — one route marks VERIFIED/REJECTED or reverts to
-// PENDING, same shape as remittances' own POST /remittance-requests/:id/status.
-billingRouter.post(
-  '/payments/:id/status',
-  requirePermission('payment:verify'),
-  asyncHandler(async (req, res) => {
-    const body = changePaymentStatusSchema.parse(req.body);
-    const payment = await changePaymentStatus(req.params.id as string, body, { id: req.authUser!.id });
-    res.status(200).json({ payment });
   }),
 );
 

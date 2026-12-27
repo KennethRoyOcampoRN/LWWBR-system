@@ -13,7 +13,7 @@ import type { RoleKey } from './roles.js';
 //    verify" and "shift manage", both mutating actions. Taken literally
 //    that would grant OWNER the actual cash:verify/shift:manage
 //    permissions — but spec §5.4 states explicitly: "OWNER is read-only
-//    across the entire system except payment:verify and report:export...
+//    across the entire system except report:export...
 //    Enforce this at the API layer." The prose rule is authoritative:
 //    OWNER does NOT get cash:verify or shift:manage. The same "👁 on a
 //    write row = no grant" reading is applied to "fnb update_status" for
@@ -44,7 +44,7 @@ import type { RoleKey } from './roles.js';
 // confirmed OWNER should have the button — report-only, since creating a
 // ticket doesn't let OWNER assign, verify, or close anything, so it's a
 // narrow exception rather than a breach of "read-only except
-// payment:verify and report:export." OWNER is granted workorder:create
+// report:export." OWNER is granted workorder:create
 // and incident:create below; every other write-shaped key stays withheld.
 //
 // 3. booking:checkin/booking:checkout narrowed below the table (client
@@ -98,7 +98,6 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'inventory:request': 'ALL',
     'payment:read': 'ALL',
     'payment:submit': 'ALL',
-    'payment:verify': 'ALL',
     // Client-directed feature, 2026-08-31: remittance:*/quotation:* —
     // see permissions.ts for why these aren't payment:*/booking:*.
     // remittance:create is one of SYSTEM_ADMIN's four named creator
@@ -160,7 +159,7 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     // fnb rows mark OWNER "—" (not even 👁) on all three, so this isn't
     // a misreading of the table; it's a genuine conflict with spec's own
     // prose a few lines above it: "OWNER is read-only across the entire
-    // system except payment:verify and report:export." A role that's
+    // system except report:export." A role that's
     // supposed to be read-only *everywhere* being fully blocked from one
     // entire module contradicts that sentence outright — same kind of
     // prose-vs-matrix tension already resolved elsewhere in this file
@@ -174,7 +173,6 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'incident:create': 'ALL', // resolved ambiguity — see header comment
     'incident:read': 'ALL',
     'payment:read': 'ALL',
-    'payment:verify': 'ALL',
     // Client-directed feature, 2026-08-31: OWNER verifies (and can
     // revert) a remittance, so it needs read + verify but never create
     // — OWNER never submits its own remittance for its own verification.
@@ -226,7 +224,6 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'inventory:request': 'ALL',
     'payment:read': 'ALL',
     'payment:submit': 'ALL',
-    'payment:verify': 'ALL',
     // Client-directed feature, 2026-08-31 — see permissions.ts's
     // remittance:*/quotation:* comment.
     'quotation:create': 'ALL',
@@ -321,7 +318,6 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'inventory:request': 'ALL',
     'payment:read': 'ALL',
     'payment:submit': 'ALL',
-    'payment:verify': 'ALL',
     // Client-directed feature, 2026-08-31 — see permissions.ts's
     // remittance:*/quotation:* comment.
     'quotation:create': 'ALL',

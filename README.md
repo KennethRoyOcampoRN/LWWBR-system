@@ -9911,7 +9911,8 @@ WHERE b."deletedAt" IS NULL AND b.status NOT IN ('CANCELLED', 'NO_SHOW')
 ORDER BY b."referenceNo", b."arrivalDate";
 ```
 
-`paid` includes payments still waiting for verification. If one number shows two
+`paid` includes payments still waiting for verification. Run this before (99)'s database
+change, which removes `status`. If one number shows two
 different guests or stays far apart, it was used twice, and those stays would now share
 a bill. Sort that out before deploying.
 
@@ -9942,3 +9943,39 @@ two columns with single spacing. Receipts already issued print this way too when
 
 **Payments on a receipt print their date (98).** No database change. It applies to receipts
 issued from now on, and is the date the payment was recorded.
+
+**Payment verification is removed (99).** Every recorded payment counts at once, whatever
+its method. **Database change that deletes data.** Do these in order, with the cashiers
+signed out from step 3 on.
+
+1. On the version running now, list what is rejected or still waiting:
+
+```sql
+SELECT b."referenceNo", b."guestName", p.amount, p.kind, p.method, p."referenceNo" AS reference,
+  p."submittedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Manila' AS recorded,
+  CASE WHEN p.status = 'REJECTED' THEN 'REJECTED: delete it' ELSE 'WAITING: check it arrived' END AS todo
+FROM "Payment" p JOIN "Booking" b ON b.id = p."bookingId"
+WHERE p."deletedAt" IS NULL AND b."deletedAt" IS NULL
+  AND (p.status = 'REJECTED' OR (p.status = 'PENDING' AND p.method <> 'CASH'))
+ORDER BY p.status DESC, p."submittedAt";
+```
+
+2. Still on that version, delete every `REJECTED` one from its booking's Payment history,
+   so the deletion is logged. (A version from before (96) has no log: keep the query's
+   result as the record.) **Any left will count as money received (or, for a refund,
+   as money given back).** Look up each `WAITING` one in GCash or the bank and delete any
+   that never arrived. The rest start to count, so those balances drop, and a receipt
+   already issued may be marked out of date. Run the query again: no `REJECTED` row may
+   be left.
+3. Back up the database, then run `npx prisma db push --accept-data-loss`. Without the
+   flag it stops, because it removes each payment's status, who verified it and when, and
+   any rejection reason. The warning should name only `Payment` columns and the
+   `PaymentStatus` type; if it names anything else, stop.
+4. Remove the old permission. Left in, saving a role that had it fails:
+
+```sql
+DELETE FROM "RolePermission" WHERE "permissionId" IN (SELECT id FROM "Permission" WHERE key = 'payment:verify');
+DELETE FROM "Permission" WHERE key = 'payment:verify';
+```
+
+5. Deploy the API and web app together, and reload every open page.

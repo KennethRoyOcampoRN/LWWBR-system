@@ -1429,7 +1429,7 @@ async function buildDeletionsReport(query: ReportQuery, actor: ReportActor): Pro
   const logs = await prisma.deletionLog.findMany({ where: { deletedAt: { gte: from, lt: addDays(to, 1) } }, orderBy: { deletedAt: 'desc' } });
   const bookings = await prisma.booking.findMany({
     where: { deletedAt: null, referenceNo: { in: [...new Set(logs.map((l) => l.bookingNumber))] } },
-    select: { id: true, referenceNo: true, createdAt: true, payments: { where: { deletedAt: null, status: { not: 'REJECTED' } }, select: { amount: true, kind: true, submittedAt: true } } },
+    select: { id: true, referenceNo: true, createdAt: true, payments: { where: { deletedAt: null }, select: { amount: true, kind: true, submittedAt: true } } },
   });
 
   const rows = logs.map((log) => {

@@ -585,7 +585,7 @@ describe('POST /api/v1/bookings/checkout — checklist-based, redesign 2026-08-2
       { id: 'charge_1', qty: 1, unitPrice: 2000 },
     ]);
     mockPrisma.payment.findMany.mockResolvedValue([
-      { id: 'payment_1', amount: '500.00', method: 'CASH', status: 'PENDING' },
+      { id: 'payment_1', amount: '500.00', method: 'CASH' },
     ]);
 
     const res = await request(createApp()).post('/api/v1/bookings/checkout').set('Cookie', authCookie()).send({ unitIds: ['unit_1'] });
@@ -623,7 +623,7 @@ describe('POST /api/v1/bookings/checkout — checklist-based, redesign 2026-08-2
     mockPrisma.bookingUnit.findMany.mockResolvedValue([bookingUnitRow('unit_1', booking)]);
     mockPrisma.unit.findFirst.mockResolvedValue(fakeUnitForTransition({ status: 'OCCUPIED' }));
     mockPrisma.folioCharge.findMany.mockResolvedValue([{ id: 'charge_1', qty: 1, unitPrice: 2000 }]);
-    mockPrisma.payment.findMany.mockResolvedValue([{ id: 'payment_1', amount: '2000.00', method: 'CASH', status: 'PENDING' }]);
+    mockPrisma.payment.findMany.mockResolvedValue([{ id: 'payment_1', amount: '2000.00', method: 'CASH' }]);
 
     const res = await request(createApp()).post('/api/v1/bookings/checkout').set('Cookie', authCookie()).send({ unitIds: ['unit_1'] });
 

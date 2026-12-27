@@ -3,7 +3,7 @@ import { bookingProgress, type ProgressInput } from '../src/components/BookingPr
 
 const base: ProgressInput = {
   rooms: { held: ['R01'], uncharged: [], amount: 26000 },
-  money: { charges: 26000, paid: 0, due: 26000, pending: 0, notOnReceipt: 26000 },
+  money: { charges: 26000, paid: 0, due: 26000, notOnReceipt: 26000 },
   receipts: [],
   isClosed: false,
 };
@@ -21,9 +21,6 @@ describe('where a booking stands (decision 89)', () => {
     ['a room not charged', { rooms: { held: ['R01'], uncharged: ['R01 not charged yet'], amount: 0 }, money: money({ charges: 0, due: 0, notOnReceipt: 0 }) }, ['room', 'open: R01 not charged yet', 'open: Nothing charged yet', 'open: Nothing to put on one yet']],
     ['charged, unpaid', {}, ['payment', charged, 'open: ₱26,000.00 still due', 'open: ₱26,000.00 not on a receipt yet']],
     ['part paid', { money: money({ paid: 12000, due: 14000 }) }, ['payment', charged, 'open: ₱12,000.00 paid, ₱14,000.00 still due', 'open: ₱26,000.00 not on a receipt yet']],
-    // Next would have the cashier collect the same money twice.
-    ['the rest is waiting for a manager', { money: money({ pending: 26000 }) }, [null, charged, 'waiting: ₱26,000.00 waiting for a manager to verify', 'open: ₱26,000.00 not on a receipt yet']],
-    ['only part of the rest is waiting', { money: money({ pending: 6000 }) }, ['payment', charged, 'open: ₱26,000.00 still due, ₱6,000.00 waiting for a manager to verify', 'open: ₱26,000.00 not on a receipt yet']],
     ['paid', { money: money(full) }, ['receipt', charged, 'done: Fully paid', 'open: ₱26,000.00 not on a receipt yet']],
     ['paid and issued', { money: money({ ...full, notOnReceipt: 0 }), receipts: [receipt] }, [null, charged, 'done: Fully paid', 'done: Everything is on X-01']],
     ['paid after it was issued', { money: money({ ...full, notOnReceipt: 0 }), receipts: [{ ...receipt, isOutOfDate: true }] }, ['receipt', charged, 'done: Fully paid', 'open: X-01 is out of date']],
