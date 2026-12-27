@@ -213,6 +213,12 @@ room booking becomes exclusive.
 - *Another exclusive booking on the same nights:* refused. Two parties can't
   both have the whole resort, and its dates are always known.
 
+**The nightly price and the extra-guest step are separate charges,** not a
+charge with a line under it. If the step hung off the nightly price, a step
+that changed mid-stay would print "Exclusive use" twice at the same price.
+It also means extra guests can still be billed on arrival when the nightly
+price is already on a receipt.
+
 **The guest count is asked for whenever capacity changes,** even if the
 bracket would come out the same on the old count. The old count is what makes
 it look the same.

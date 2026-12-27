@@ -107,8 +107,8 @@ export async function createChargeWithExtraPerson(
   tx: Pick<typeof prisma, 'folioCharge'>,
   charge: {
     bookingId: string;
-    source: 'ROOM';
-    sourceId: string;
+    source: 'ROOM' | 'EXCLUSIVE';
+    sourceId: string | null;
     ratePlanId: string | null;
     chargeType: ChargeTypeKey;
   },

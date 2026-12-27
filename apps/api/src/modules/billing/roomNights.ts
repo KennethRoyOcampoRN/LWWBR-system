@@ -1,16 +1,15 @@
-import { Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import { ApiError } from '../../lib/apiError.js';
 import { addDays, formatNight, manilaDateKey, nightsOfStay, resolveManilaDate } from '../../lib/manilaDate.js';
 import { roundMoney, sumMoney } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
 import { resolvePlanForNight } from '../rateplans/nightPlans.js';
+import { amountOfCharge, inRoomTransaction, loadPostedCharges, syncCharges, type NightRate, type PostedCharge, type RateBand, type Tx } from './chargeSync.js';
 import {
   amountOf,
   countOf,
   createChargeWithExtraPerson,
   extraPersonLine,
-  isManuallyPriced,
-  LATEST_OVERRIDE,
   NO_GUEST_COUNT_WARNING,
   peso,
   planSuffix,
@@ -24,43 +23,17 @@ import {
 
 // Per-night room billing (spec.md §13 decision 58). Every overnight room
 // is priced one night at a time. The nights are the truth; the overnight
-// FolioCharges are rebuilt from them by syncRoomCharges, one per distinct
+// FolioCharges are rebuilt from them by syncCharges, one per distinct
 // rate, so receipts and balances keep reading FolioCharge alone. Day tours
 // have no nights and are handled as single charges.
 
-type Tx = Pick<typeof prisma, 'folioCharge' | 'folioChargeOverride' | 'roomNight' | 'bookingUnit' | 'booking'>;
 
-export interface NightRate {
-  date: string;
-  ratePlanId: string | null;
-  ratePlanName: string | null;
-  isPicked: boolean;
-  unitPrice: number;
-  planUnitPrice: number | null;
-  isManual: boolean;
-  extraGuests: number;
-  extraPersonRate: number | null;
-  isExtraManual: boolean;
-  reason: string | null;
-}
 
 export interface RoomNightState extends NightRate {
   // Null for a night inferred from a charge posted before nights existed.
   rowId: string | null;
   chargeId: string | null;
   isReceipted: boolean;
-}
-
-interface PostedCharge {
-  id: string;
-  ratePlanId: string | null;
-  description: string;
-  qty: number;
-  unitPrice: number;
-  amount: number;
-  isManual: boolean;
-  isReceipted: boolean;
-  extra: { id: string; description: string; qty: number; unitPrice: number; amount: number; isManual: boolean } | null;
 }
 
 export interface RoomFolio {
@@ -83,56 +56,23 @@ export interface RoomFolio {
   // person can say which is wrong, so nothing here will change the room
   // until one is deleted.
   isDoubleCharged: boolean;
-}
-
-export function amountOfCharge(charge: PostedCharge): number {
-  return roundMoney(charge.amount + (charge.extra?.amount ?? 0));
+  // Included in the booking's exclusive rate (decision 78): never priced.
+  isExclusive: boolean;
 }
 
 export async function loadRoomFolios(where: Prisma.BookingUnitWhereInput): Promise<RoomFolio[]> {
   const rooms = await prisma.bookingUnit.findMany({
     where: { ...where, deletedAt: null },
-    include: { unit: { include: { unitType: true } }, booking: true, nights: { include: { ratePlan: { select: { name: true } } } } },
+    include: { unit: { include: { unitType: true } }, booking: { include: { ratePlan: { select: { kind: true } } } }, nights: { include: { ratePlan: { select: { name: true } } } } },
     orderBy: { createdAt: 'asc' },
   });
   if (rooms.length === 0) return [];
-  const charges = await prisma.folioCharge.findMany({
-    where: { source: 'ROOM', sourceId: { in: rooms.map((r) => r.id) }, status: 'POSTED', deletedAt: null },
-    include: { ...LATEST_OVERRIDE, ratePlan: { select: { name: true } } },
-    orderBy: { postedAt: 'asc' },
-  });
-  const receiptedIds = new Set(
-    (
-      await prisma.receiptLine.findMany({
-        where: { sourceChargeId: { in: charges.map((c) => c.id) }, receipt: { status: { not: 'VOIDED' } } },
-        select: { sourceChargeId: true },
-      })
-    ).map((line) => line.sourceChargeId),
-  );
+  const charges = await loadPostedCharges({ source: 'ROOM', sourceId: { in: rooms.map((r) => r.id) } });
 
   return rooms.map((room) => {
     const own = charges.filter((c) => c.sourceId === room.id);
-    const parents = own.filter((c) => c.parentChargeId === null);
-    const toPosted = (c: (typeof own)[number]): PostedCharge => {
-      const child = own.find((x) => x.parentChargeId === c.id);
-      return {
-        id: c.id,
-        ratePlanId: c.ratePlanId,
-        description: c.description,
-        qty: c.qty,
-        unitPrice: Number(c.unitPrice),
-        amount: Number(c.amount),
-        isManual: isManuallyPriced(c),
-        isReceipted: receiptedIds.has(c.id) || (child !== undefined && receiptedIds.has(child.id)),
-        extra: child
-          ? { id: child.id, description: child.description, qty: child.qty, unitPrice: Number(child.unitPrice), amount: Number(child.amount), isManual: isManuallyPriced(child) }
-          : null,
-      };
-    };
-    const dayTourRow = parents.find((c) => c.chargeType === 'DAY_TOUR');
-    const overnight = parents.filter((c) => c.chargeType === 'OVERNIGHT');
+    const posted = own.filter((c) => c.chargeType === 'OVERNIGHT');
     const start = manilaDateKey(room.occupiedFrom ?? room.booking.arrivalDate);
-    const posted = overnight.map(toPosted);
     const receiptedCharges = new Set(posted.filter((c) => c.isReceipted).map((c) => c.id));
 
     let isDoubleCharged = false;
@@ -163,7 +103,6 @@ export async function loadRoomFolios(where: Prisma.BookingUnitWhereInput): Promi
     // so nothing re-prices until somebody changes something.
     for (const c of posted) {
       if (room.nights.some((n) => n.folioChargeId === c.id)) continue;
-      const planName = overnight.find((o) => o.id === c.id)!.ratePlan?.name ?? null;
       let date = start;
       for (let left = c.qty; left > 0; left -= 1, date = addDays(date, 1)) {
         if (nights.get(date)?.chargeId) {
@@ -176,7 +115,7 @@ export async function loadRoomFolios(where: Prisma.BookingUnitWhereInput): Promi
           chargeId: c.id,
           isReceipted: c.isReceipted,
           ratePlanId: c.ratePlanId,
-          ratePlanName: planName,
+          ratePlanName: c.ratePlanName,
           isPicked: false,
           unitPrice: c.unitPrice,
           planUnitPrice: null,
@@ -200,10 +139,11 @@ export async function loadRoomFolios(where: Prisma.BookingUnitWhereInput): Promi
       bookingEnd: room.booking.departureDate ? manilaDateKey(room.booking.departureDate) : null,
       occupiedFrom: room.occupiedFrom,
       arrivalDate: room.booking.arrivalDate,
-      dayTour: dayTourRow ? toPosted(dayTourRow) : null,
+      dayTour: own.find((c) => c.chargeType === 'DAY_TOUR') ?? null,
       charges: posted,
       nights,
       isDoubleCharged,
+      isExclusive: room.booking.ratePlan?.kind === 'EXCLUSIVE',
     };
   });
 }
@@ -221,6 +161,7 @@ async function requireRoomFolio(bookingId: string, bookingUnitId: string, allowD
   if (!room) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'sourceId must be an existing room assignment on this booking.');
   }
+  if (room.isExclusive) throw new ApiError(422, 'EXCLUSIVE_BOOKING', `${room.unit.code} is included in this booking's exclusive rate, so it has no nights or charges of its own.`);
   if (!allowDoubleCharge) requireSingleCharge(room);
   return room;
 }
@@ -362,15 +303,6 @@ function warningFor(room: PricingRoom, nights: NightRate[]): string | null {
 // Nights to charges
 // ————————————————————————————————————————————————————————————
 
-interface RateBand<N extends NightRate = NightRate> {
-  nights: N[];
-  ratePlanId: string | null;
-  isManual: boolean;
-  isExtraManual: boolean;
-  room: ChargeLine;
-  extra: ChargeLine | null;
-}
-
 // One charge line per distinct rate, never an average: every unit price on
 // a receipt is one somebody actually set. The nights of a band need not be
 // consecutive.
@@ -423,118 +355,19 @@ async function writeNight(tx: Tx, room: RoomFolio, night: NightRate, folioCharge
   }
 }
 
-// Makes a room's unreceipted overnight charges match `desired`, the nights
-// that should be charged and not yet receipted. Receipted charges and
-// their nights are never touched here. An existing charge is kept for the
-// band it shares most nights with, so its history stays attached.
-async function syncRoomCharges(tx: Tx, room: RoomFolio, desired: NightRate[], actor: BillingActor) {
-  const bands = groupIntoBands(room.unit, [...desired].sort((a, b) => (a.date < b.date ? -1 : 1)));
-  const open = new Map(room.charges.filter((c) => !c.isReceipted).map((c) => [c.id, c]));
-  const shared = (band: RateBand, chargeId: string) => band.nights.filter((n) => room.nights.get(n.date)?.chargeId === chargeId).length;
-  const matches = new Map<RateBand, PostedCharge>();
-  const pairs = bands
-    .flatMap((band) => [...open.values()].map((charge) => ({ band, charge, nights: shared(band, charge.id) })))
-    .filter((p) => p.nights > 0)
-    .sort((a, b) => b.nights - a.nights);
-  for (const { band, charge } of pairs) {
-    if (matches.has(band) || !open.has(charge.id)) continue;
-    matches.set(band, charge);
-    open.delete(charge.id);
-  }
-
-  const now = new Date();
-  // Receipts list charges by posting time: rates in the order they are
-  // slept, each extra-person line right under its room line.
-  let tick = now.getTime();
-  const nextPostedAt = () => new Date(tick++);
-  const recordPrice = (
-    folioChargeId: string,
-    previous: { unitPrice: number; amount: number },
-    next: ChargeLine,
-    release: boolean,
-    reason: string,
-  ) =>
-    tx.folioChargeOverride.create({
-      data: {
-        folioChargeId,
-        previousUnitPrice: previous.unitPrice,
-        previousAmount: previous.amount,
-        newUnitPrice: next.unitPrice,
-        newAmount: amountOf(next),
-        reason,
-        releasedToPlan: release,
-        overriddenById: actor.id,
-        overriddenAt: now,
-      },
-    });
-
-  const written: { band: RateBand; chargeId: string }[] = [];
-  for (const band of bands) {
-    const match = matches.get(band);
-    const amount = amountOf(band.room);
-    const planName = band.nights[0]!.ratePlanName ?? 'rate plan';
-    const reason = [...new Set(band.nights.flatMap((n) => n.reason ?? []))].join('; ') || 'Price set by the cashier';
-    let chargeId: string;
-    if (match) {
-      chargeId = match.id;
-      const changed =
-        match.qty !== band.room.qty || match.unitPrice !== band.room.unitPrice || match.description !== band.room.description || match.ratePlanId !== band.ratePlanId;
-      if (changed) {
-        await tx.folioCharge.update({ where: { id: match.id }, data: { ...band.room, amount, ratePlanId: band.ratePlanId } });
-      }
-      const typedNow = band.isManual ? band.nights.find((n) => !room.nights.get(n.date)?.isManual) : undefined;
-      if (band.isManual ? typedNow || match.unitPrice !== band.room.unitPrice : match.isManual) {
-        // A night joining an existing typed price still replaced its own.
-        const planPrice = typedNow?.planUnitPrice ?? match.unitPrice;
-        const previous = match.isManual && typedNow ? { unitPrice: planPrice, amount: roundMoney(planPrice * band.room.qty) } : match;
-        await recordPrice(match.id, previous, band.room, !band.isManual, band.isManual ? reason : `Returned to the ${planName} price`);
-      }
-    } else {
-      const base = { bookingId: room.bookingId, source: 'ROOM' as const, sourceId: room.id, ratePlanId: band.ratePlanId, chargeType: 'OVERNIGHT' as const };
-      chargeId = (await createChargeWithExtraPerson(tx, base, band.room, null, actor, nextPostedAt())).id;
-      if (band.isManual) {
-        const planPrice = band.nights[0]!.planUnitPrice ?? band.room.unitPrice;
-        await recordPrice(chargeId, { unitPrice: planPrice, amount: roundMoney(planPrice * band.room.qty) }, band.room, false, reason);
-      }
-    }
-
-    const before = match?.extra ?? null;
-    if (band.extra && before) {
-      if (before.qty !== band.extra.qty || before.unitPrice !== band.extra.unitPrice || before.description !== band.extra.description || match!.ratePlanId !== band.ratePlanId) {
-        await tx.folioCharge.update({ where: { id: before.id }, data: { ...band.extra, amount: amountOf(band.extra), ratePlanId: band.ratePlanId } });
-      }
-      if (band.isExtraManual ? !before.isManual || before.unitPrice !== band.extra.unitPrice : before.isManual) {
-        await recordPrice(before.id, before, band.extra, !band.isExtraManual, band.isExtraManual ? reason : `Returned to the ${planName} price`);
-      }
-    } else if (band.extra) {
-      const line = await tx.folioCharge.create({
-        data: {
-          bookingId: room.bookingId, source: 'ROOM', sourceId: room.id, parentChargeId: chargeId, ratePlanId: band.ratePlanId, chargeType: 'OVERNIGHT',
-          ...band.extra, amount: amountOf(band.extra), postedById: actor.id, postedAt: nextPostedAt(),
-        },
-      });
-      if (band.isExtraManual) {
-        await recordPrice(line.id, { unitPrice: band.extra.unitPrice, amount: amountOf(band.extra) }, band.extra, false, reason);
-      }
-    } else if (before) {
-      await tx.folioCharge.update({ where: { id: before.id }, data: { deletedAt: now } });
-    }
-
-    for (const night of band.nights) await writeNight(tx, room, night, chargeId);
-    written.push({ band, chargeId });
-  }
-
-  for (const leftover of open.values()) {
-    // Its nights joined another charge at the plan's price.
-    const released = leftover.isManual ? desired.find((n) => room.nights.get(n.date)?.chargeId === leftover.id && !n.isManual) : undefined;
-    if (released) {
-      const line = { description: leftover.description, qty: leftover.qty, unitPrice: released.unitPrice };
-      await recordPrice(leftover.id, leftover, line, true, `Returned to the ${released.ratePlanName ?? 'rate plan'} price`);
-    }
-    await tx.folioCharge.update({ where: { id: leftover.id }, data: { deletedAt: now } });
-    if (leftover.extra) await tx.folioCharge.update({ where: { id: leftover.extra.id }, data: { deletedAt: now } });
-  }
-  return written;
+function syncRoomCharges(tx: Tx, room: RoomFolio, desired: NightRate[], actor: BillingActor) {
+  return syncCharges(
+    tx,
+    {
+      line: { bookingId: room.bookingId, source: 'ROOM', sourceId: room.id },
+      charges: room.charges,
+      nights: room.nights,
+      group: (nights) => groupIntoBands(room.unit, nights),
+      writeNight: (t, night, chargeId) => writeNight(t, room, night, chargeId),
+    },
+    desired,
+    actor,
+  );
 }
 
 async function deleteNights(tx: Tx, nights: RoomNightState[]) {
@@ -550,17 +383,6 @@ async function unchargeNights(tx: Tx, room: RoomFolio, nights: RoomNightState[])
     if (!n.rowId) continue;
     if (n.isPicked || n.isManual || n.isExtraManual) await writeNight(tx, room, n, null);
     else await tx.roomNight.delete({ where: { id: n.rowId } });
-  }
-}
-
-export async function inRoomTransaction<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
-  try {
-    return await prisma.$transaction((tx) => work(tx as Tx));
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2002' || error.code === 'P2025')) {
-      throw new ApiError(409, 'CHARGES_CHANGED', "Someone else just changed this room's charges. Reload the page and try again.");
-    }
-    throw error;
   }
 }
 
@@ -661,6 +483,7 @@ export interface RoomNightView extends NightRate {
 export interface RoomNightsView {
   bookingUnitId: string;
   isDayTour: boolean;
+  isExclusive?: boolean;
   isReceipted: boolean;
   // Every night of the stay, or only the charged ones when the room has no
   // checkout date yet.
@@ -677,6 +500,12 @@ export interface RoomNightsView {
 export async function listRoomNights(bookingId: string): Promise<RoomNightsView[]> {
   const [rooms, plans] = await Promise.all([loadRoomFolios({ bookingId, releasedAt: null }), loadPricingPlans()]);
   return rooms.map((room) => {
+    if (room.isExclusive) {
+      return {
+        bookingUnitId: room.id, isDayTour: false, isExclusive: true, isReceipted: false, nights: [], unpriced: [],
+        chargedNights: 0, totalNights: null, chargedAmount: 0, problem: null,
+      };
+    }
     if (room.dayTour) {
       return {
         bookingUnitId: room.id, isDayTour: true, isReceipted: room.dayTour.isReceipted, nights: [], unpriced: [],

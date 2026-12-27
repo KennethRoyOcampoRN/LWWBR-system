@@ -310,3 +310,14 @@ export const voidReceiptSchema = z.object({
   voidReason: z.string().trim().min(1).max(500),
 });
 export type VoidReceiptInput = z.infer<typeof voidReceiptSchema>;
+
+// How an exclusive booking's extra guests are charged: the plan's own step,
+// the step they have now, or a typed price for the whole step.
+export const bandChoiceSchema = z
+  .discriminatedUnion('kind', [
+    z.object({ kind: z.literal('AUTO') }),
+    z.object({ kind: z.literal('KEEP') }),
+    z.object({ kind: z.literal('PRICE'), unitPrice: z.number().nonnegative(), reason: z.string().trim().min(1).max(500) }),
+  ])
+  .optional()
+  .default({ kind: 'AUTO' });

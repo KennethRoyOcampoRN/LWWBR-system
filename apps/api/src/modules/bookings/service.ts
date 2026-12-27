@@ -20,7 +20,10 @@ import { applyAutomaticUnitStatusChange } from '../units/service.js';
 // Spec.md §13 decision 18 (2026-11-06): checkout's own warn-but-allow
 // balance check reads the same whole-account truth the printed receipt
 // does — one computation, not two independently-maintained ones.
-import { describeRoomMove, inRoomTransaction, planRoomMove, requireNightsPriceable } from '../billing/roomNights.js';
+import { inRoomTransaction } from '../billing/chargeSync.js';
+import { requireNoSharedNumber } from '../billing/exclusiveConflicts.js';
+import { asNotice, emptyFolio, isExclusivePlan, planNewExclusive, sleepsOf, syncExclusive } from '../billing/exclusiveNights.js';
+import { describeRoomMove, planRoomMove, requireNightsPriceable } from '../billing/roomNights.js';
 import type { RoomChargeNotice } from '../billing/roomPricing.js';
 import { getFolioOutstandingBalance, postFolioCharge } from '../billing/service.js';
 import { requirePlanCoversRooms } from '../rateplans/service.js';
@@ -234,6 +237,10 @@ export async function checkInBooking(input: CheckInBookingInput, actor: BookingA
   if (new Set(unitIds).size !== unitIds.length) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'The same unit was selected more than once.');
   }
+  await requireNoSharedNumber(input.externalBookingId, false);
+  if (input.ratePlanId && isExclusivePlan(await prisma.ratePlan.findFirst({ where: { id: input.ratePlanId } }))) {
+    throw new ApiError(422, 'EXCLUSIVE_BOOKING', 'An exclusive booking needs a checkout date and a total guest count. Create it from the Cashier page, then check it in.');
+  }
 
   const units = await prisma.unit.findMany({ where: { id: { in: unitIds }, deletedAt: null } });
   if (units.length !== unitIds.length) {
@@ -430,6 +437,12 @@ const ACTIVE_BOOKING_UNIT_WHERE = { releasedAt: null } as const;
 // Everything is validated before anything is written: one unavailable
 // room, or one room the plan has no rate for, refuses the whole group.
 export async function createPreArrivalBooking(input: CreatePreArrivalBookingInput, actor: BookingActor) {
+  const chosenPlan = input.ratePlanId ? await prisma.ratePlan.findFirst({ where: { id: input.ratePlanId, deletedAt: null, isActive: true } }) : null;
+  if (isExclusivePlan(chosenPlan)) return createExclusiveBooking(input, chosenPlan!, actor);
+  if (input.exclusiveGuests !== undefined) throw new ApiError(422, 'VALIDATION_ERROR', 'A guest count for the whole booking is only for an exclusive rate plan. Count guests per room instead.');
+  if (input.units.length === 0) throw new ApiError(422, 'VALIDATION_ERROR', 'Choose at least one room.');
+  if (input.units.length > 10) throw new ApiError(422, 'VALIDATION_ERROR', 'A booking can take at most 10 rooms at once.');
+  await requireNoSharedNumber(input.externalBookingId, false);
   if (new Set(input.units.map((u) => u.unitId)).size !== input.units.length) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'The same unit was selected more than once.');
   }
@@ -446,7 +459,7 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
   }
 
   if (input.ratePlanId) {
-    const plan = await prisma.ratePlan.findFirst({ where: { id: input.ratePlanId, deletedAt: null, isActive: true } });
+    const plan = chosenPlan;
     if (!plan) {
       throw new ApiError(422, 'RATE_PLAN_INACTIVE', 'This rate plan is no longer active — pick a different one.');
     }
@@ -521,6 +534,57 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
   }
 
   return { booking: await getBooking(booking.id), roomChargeNotices };
+}
+
+// The whole resort for one party (spec.md §13 decision 78). Rooms can be
+// left out until the guests arrive; the nightly price doesn't depend on
+// them. Priced and checked against other bookings before anything is written.
+async function createExclusiveBooking(input: CreatePreArrivalBookingInput, plan: { id: string }, actor: BookingActor) {
+  // The client's decision, not a missing feature: exclusive use is sold by
+  // the night only.
+  if (input.chargeType === 'DAY_TOUR' || input.checkInDate === input.checkOutDate) {
+    throw new ApiError(422, 'EXCLUSIVE_DAY_TOUR', 'The resort is not offered exclusively for day tours. An exclusive booking needs at least one night.');
+  }
+  if (input.checkOutDate < input.checkInDate) throw new ApiError(422, 'VALIDATION_ERROR', 'Check-out date must be after check-in date.');
+  if (input.exclusiveGuests === undefined) throw new ApiError(422, 'VALIDATION_ERROR', 'Enter how many guests are coming in total, children included.');
+  // One count or the other, never both: they could disagree.
+  if (input.units.some((u) => u.pax !== undefined)) throw new ApiError(422, 'VALIDATION_ERROR', 'Guests of an exclusive booking are counted together, not per room.');
+  if (new Set(input.units.map((u) => u.unitId)).size !== input.units.length) throw new ApiError(422, 'VALIDATION_ERROR', 'The same unit was selected more than once.');
+  await requireNoSharedNumber(input.externalBookingId, true);
+  const units: Awaited<ReturnType<typeof requireAvailableUnitForNewAssignment>>[] = [];
+  for (const { unitId } of input.units) units.push(await requireAvailableUnitForNewAssignment(unitId));
+
+  const stay = { from: input.checkInDate, to: input.checkOutDate };
+  const rooms = units.map((u) => ({ bookingUnitId: u.id, unitCode: u.code, sleeps: sleepsOf(u), ...stay, isReleased: false }));
+  const guests = input.exclusiveGuests;
+  const { nights, notices } = await planNewExclusive({ fallbackPlanId: plan.id, guests, ...stay, rooms, bracket: input.bracket, confirm: input.confirm });
+
+  const occupiedFrom = resolveManilaDate(input.checkInDate);
+  const occupiedTo = resolveManilaDate(input.checkOutDate);
+  const booking = await inRoomTransaction(async (tx) => {
+    const created = await tx.booking.create({
+      data: {
+        referenceNo: input.externalBookingId, guestName: input.guestName, ...newBookingContact(input.guestContact),
+        source: 'OTHER', type: 'OVERNIGHT', status: 'CONFIRMED', arrivalDate: occupiedFrom, departureDate: occupiedTo, startAt: new Date(),
+        notes: input.notes, createdById: actor.id, ratePlanId: plan.id, exclusiveGuests: guests,
+        units: { create: units.map((u) => ({ unitId: u.id, occupiedFrom, occupiedTo, pax: null })) },
+      },
+    });
+    const folio = emptyFolio(created.id, { fallbackPlanId: plan.id, guests, start: stay.from, end: stay.to, rooms, status: 'CONFIRMED' });
+    await syncExclusive(tx, folio, nights, { id: actor.id });
+    return created;
+  });
+  for (const unit of units) await applyAutomaticUnitStatusChange(unit.id, 'OCCUPIED', actor);
+
+  try {
+    await getRealtimeAdapter().emit('property', 'booking.status.changed', {
+      entityId: booking.id, actorId: actor.id, at: new Date().toISOString(),
+      summary: `${input.externalBookingId} booked the whole resort — ${input.guestName}`, fromStatus: null, toStatus: 'CONFIRMED',
+    });
+  } catch (error) {
+    console.error('Realtime broadcast for booking.status.changed (exclusive) failed:', error);
+  }
+  return { booking: await getBooking(booking.id), roomChargeNotices: notices.map(asNotice) };
 }
 
 // Resolves a CONFIRMED (pre-arrival) booking one of three ways. All

@@ -281,7 +281,6 @@ describe('POST /api/v1/bookings/checkin — redesign 2026-08-24 (client decision
 
     expect(res.status).toBe(201);
     expect(mockPrisma.folioCharge.create).not.toHaveBeenCalled();
-    expect(mockPrisma.ratePlan.findFirst).not.toHaveBeenCalled();
   });
 
   it('does not create a duplicate referenceNo constraint issue — the same external ID can be reused across separate check-ins', async () => {

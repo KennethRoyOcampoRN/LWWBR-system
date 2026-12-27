@@ -709,28 +709,37 @@ model BookingNight {
   unitPrice     Decimal  @db.Decimal(12, 2)
   planUnitPrice Decimal? @db.Decimal(12, 2)
   isManual      Boolean  @default(false)
+  reason        String?
   // What the rooms held that night sleep. Null while none is assigned, so
   // nobody is counted as extra yet.
   capacity      Int?
-  // Guests over that capacity, and the step
-  // they fall in. bandPrice is null when nothing is charged for them.
+  // Guests over that capacity, and the step they fall in. bandPrice is null
+  // when nothing is charged for them.
   extraGuests   Int      @default(0)
   bandFrom      Int?
   bandTo        Int?
   bandPrice     Decimal? @db.Decimal(12, 2)
-  // The cashier set or kept this night's step; capacity changes leave it.
+  planBandPrice Decimal? @db.Decimal(12, 2)
+  // The cashier typed this night's step price, or kept the step when the
+  // rooms changed.
   isBandManual  Boolean  @default(false)
-  reason        String?
+  bandReason    String?
+  // Two separate charges, so a step that changes mid-stay doesn't split the
+  // resort's own line, and extra guests can still be billed after the
+  // nightly price is on a receipt.
   folioChargeId String?
+  bandChargeId  String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
   booking     Booking      @relation(fields: [bookingId], references: [id])
   ratePlan    RatePlan?    @relation(fields: [ratePlanId], references: [id])
-  folioCharge FolioCharge? @relation(fields: [folioChargeId], references: [id])
+  folioCharge FolioCharge? @relation("NightPrice", fields: [folioChargeId], references: [id])
+  bandCharge  FolioCharge? @relation("NightBand", fields: [bandChargeId], references: [id])
 
   @@unique([bookingId, date])
   @@index([folioChargeId])
+  @@index([bandChargeId])
 }
 
 model CheckInRecord {
@@ -851,16 +860,17 @@ model FolioCharge {
   // detected and soft-warned on (see postFolioCharge's own comment).
   ratePlanId String?
 
-  booking       Booking               @relation(fields: [bookingId], references: [id])
-  postedBy      User                  @relation("ChargePostedBy", fields: [postedById], references: [id])
-  voidedBy      User?                 @relation("ChargeVoidedBy", fields: [voidedById], references: [id])
-  ratePlan      RatePlan?             @relation(fields: [ratePlanId], references: [id])
-  receiptLines  ReceiptLine[]
-  overrides     FolioChargeOverride[]
-  parentCharge  FolioCharge?          @relation("FolioChargeExtraPerson", fields: [parentChargeId], references: [id])
-  childCharges  FolioCharge[]         @relation("FolioChargeExtraPerson")
-  nights        RoomNight[]
-  bookingNights BookingNight[]
+  booking         Booking               @relation(fields: [bookingId], references: [id])
+  postedBy        User                  @relation("ChargePostedBy", fields: [postedById], references: [id])
+  voidedBy        User?                 @relation("ChargeVoidedBy", fields: [voidedById], references: [id])
+  ratePlan        RatePlan?             @relation(fields: [ratePlanId], references: [id])
+  receiptLines    ReceiptLine[]
+  overrides       FolioChargeOverride[]
+  parentCharge    FolioCharge?          @relation("FolioChargeExtraPerson", fields: [parentChargeId], references: [id])
+  childCharges    FolioCharge[]         @relation("FolioChargeExtraPerson")
+  nights          RoomNight[]
+  exclusiveNights BookingNight[]        @relation("NightPrice")
+  exclusiveBands  BookingNight[]        @relation("NightBand")
 
   @@index([bookingId, status])
 }

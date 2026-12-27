@@ -38,7 +38,11 @@ export function createFakeBillingDb() {
       booking: (r) => table('booking').find((b) => b.id === r.bookingId) ?? null,
       nights: (r) => table('roomNight').filter((n) => n.bookingUnitId === r.id),
     },
-    booking: { units: (r) => table('bookingUnit').filter((u) => u.bookingId === r.id) },
+    booking: {
+      units: (r) => table('bookingUnit').filter((u) => u.bookingId === r.id),
+      ratePlan: (r) => table('ratePlan').find((p) => p.id === r.ratePlanId) ?? null,
+      exclusiveNights: (r) => table('bookingNight').filter((n) => n.bookingId === r.id),
+    },
     unit: { unitType: (r) => table('unitType').find((t) => t.id === r.unitTypeId) ?? null },
     folioCharge: {
       ratePlan: (r) => table('ratePlan').find((p) => p.id === r.ratePlanId) ?? null,
@@ -59,7 +63,7 @@ export function createFakeBillingDb() {
     receiptDeduction: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
     receiptLine: { receipt: (r) => table('receipt').find((x) => x.id === r.receiptId) ?? null },
   };
-  const targets: Record<string, string> = { unit: 'unit', booking: 'booking', nights: 'roomNight', units: 'bookingUnit', unitType: 'unitType', ratePlan: 'ratePlan', overrides: 'folioChargeOverride', rates: 'ratePlanRate', brackets: 'ratePlanBracket', receipt: 'receipt', settlements: 'folioSettlement', lines: 'receiptLine', deductions: 'receiptDeduction' };
+  const targets: Record<string, string> = { unit: 'unit', booking: 'booking', nights: 'roomNight', exclusiveNights: 'bookingNight', units: 'bookingUnit', unitType: 'unitType', ratePlan: 'ratePlan', overrides: 'folioChargeOverride', rates: 'ratePlanRate', brackets: 'ratePlanBracket', receipt: 'receipt', settlements: 'folioSettlement', lines: 'receiptLine', deductions: 'receiptDeduction' };
 
   function matches(model: string, row: Row, where: Where): boolean {
     return Object.entries(where ?? {}).every(([key, want]) => {

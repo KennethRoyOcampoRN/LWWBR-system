@@ -22,12 +22,12 @@ import {
   suggestFallbackPlan,
 } from '../rateplans/service.js';
 import { getResortIdentityForSnapshot } from '../settings/service.js';
+import { amountOfCharge, inRoomTransaction } from './chargeSync.js';
+import { deleteExclusiveCharge, isExclusivePlan, loadExclusiveFolio, overrideExclusiveCharge, releaseExclusiveCharge } from './exclusiveNights.js';
 import {
-  amountOfCharge,
   applySwitch,
   chargeRoomNights,
   detachDeletedCharge,
-  inRoomTransaction,
   loadPricingPlans,
   loadRoomFolios,
   overrideOvernightCharge,
@@ -238,6 +238,7 @@ export async function postFolioCharge(bookingId: string, input: PostFolioChargeI
     if (!input.sourceId || !input.ratePlanId) {
       throw new ApiError(422, 'VALIDATION_ERROR', 'sourceId and ratePlanId are required for ROOM charges.');
     }
+    await requireRoomBilling(booking);
     const { chargeId, warning } =
       input.chargeType === 'DAY_TOUR'
         ? await chargeDayTour(booking, input.sourceId, input.ratePlanId, input.confirmRatePlanMismatch, actor)
@@ -257,6 +258,12 @@ export async function postFolioCharge(bookingId: string, input: PostFolioChargeI
     data: { bookingId, source: input.source, sourceId: input.sourceId, ...line, amount: amountOf(line), postedById: actor.id, postedAt: new Date() },
   });
   return { ...folioChargeToJson(charge), warning: null };
+}
+
+// Rooms of an exclusive booking are included in its rate (decision 78).
+async function requireRoomBilling(booking: { ratePlanId: string | null }) {
+  const plan = booking.ratePlanId ? await prisma.ratePlan.findFirst({ where: { id: booking.ratePlanId } }) : null;
+  if (isExclusivePlan(plan)) throw new ApiError(422, 'EXCLUSIVE_BOOKING', 'This is an exclusive booking. Its rooms are included in the exclusive rate and are never charged on their own.');
 }
 
 // Day tours are priced whole on one plan, so a group drifting onto two
@@ -479,7 +486,7 @@ function planDayTourSwitch(room: RoomFolio, newPlan: { name: string }, priced: P
 // neither); deleting just the extra-person line — `existing.
 // parentChargeId` already set — leaves the room charge alone, the
 // default behavior below with no extra code needed for that direction.
-export async function deleteFolioCharge(id: string, _actor: BillingActor) {
+export async function deleteFolioCharge(id: string, actor: BillingActor) {
   const existing = await prisma.folioCharge.findFirst({ where: { id, deletedAt: null } });
   if (!existing) {
     throw new ApiError(404, 'NOT_FOUND', 'Folio charge not found');
@@ -490,6 +497,10 @@ export async function deleteFolioCharge(id: string, _actor: BillingActor) {
       'ALREADY_RECEIPTED',
       'This charge is already on an issued receipt — void that receipt instead of deleting the charge.',
     );
+  }
+  if (existing.source === 'EXCLUSIVE') {
+    await deleteExclusiveCharge(existing, actor);
+    return { id };
   }
   // Caught in review, 2026-11-26: the two charges are normally posted
   // (and therefore normally receipted) together, so this guard rarely
@@ -547,6 +558,10 @@ export async function overrideFolioCharge(id: string, input: OverrideFolioCharge
   if (existing.status === 'VOIDED') {
     throw new ApiError(409, 'ALREADY_VOIDED', 'A voided charge cannot be overridden.');
   }
+  if (existing.source === 'EXCLUSIVE') {
+    await overrideExclusiveCharge(existing, input.newUnitPrice, input.reason, actor);
+    return folioChargeToJson(await prisma.folioCharge.findUniqueOrThrow({ where: { id } }));
+  }
   if (existing.source === 'ROOM' && existing.chargeType === 'OVERNIGHT') {
     await overrideOvernightCharge(existing, input.newUnitPrice, input.reason, actor);
     return folioChargeToJson(await prisma.folioCharge.findUniqueOrThrow({ where: { id } }));
@@ -588,7 +603,8 @@ export async function useRatePlanPrice(id: string, actor: BillingActor) {
   if (existing.status === 'VOIDED') {
     throw new ApiError(409, 'ALREADY_VOIDED', 'A voided charge cannot be re-priced.');
   }
-  if (existing.source !== 'ROOM' || !existing.ratePlanId || !existing.sourceId) {
+  const isExclusive = existing.source === 'EXCLUSIVE';
+  if (!isExclusive && (existing.source !== 'ROOM' || !existing.ratePlanId || !existing.sourceId)) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'Only a room charge has a rate plan price to go back to.');
   }
   if (!isManuallyPriced(existing)) {
@@ -597,13 +613,14 @@ export async function useRatePlanPrice(id: string, actor: BillingActor) {
   if (await isReferencedByAnIssuedReceipt(id)) {
     throw new ApiError(409, 'ALREADY_RECEIPTED', 'This charge is already on an issued receipt — void that receipt first.');
   }
-  if (existing.chargeType === 'OVERNIGHT') {
-    await releaseOvernightCharge(existing, actor);
+  if (isExclusive || existing.chargeType === 'OVERNIGHT') {
+    if (isExclusive) await releaseExclusiveCharge(existing, actor);
+    else await releaseOvernightCharge(existing, actor);
     return folioChargeToJson(await prisma.folioCharge.findUniqueOrThrow({ where: { id } }));
   }
 
-  const room = await requireChargeableRoom(existing.bookingId, existing.sourceId);
-  const priced = await priceDayTour(room.unit, room.pax, existing.ratePlanId);
+  const room = await requireChargeableRoom(existing.bookingId, existing.sourceId!);
+  const priced = await priceDayTour(room.unit, room.pax, existing.ratePlanId!);
   const line = existing.parentChargeId ? priced.extraPerson : priced.room;
   if (!line) {
     throw new ApiError(
@@ -1177,7 +1194,15 @@ interface ReceiptStay {
 // The nights describe the stay; the lines bill the rooms. They are not
 // meant to add up: two rooms for the same night is one night (decision 67).
 // So this counts the nights on which at least one room was held.
-async function deriveStay(booking: { arrivalDate: Date; departureDate: Date | null }, bookingIds: string[]): Promise<ReceiptStay> {
+async function deriveStay(booking: { id: string; ratePlanId?: string | null; arrivalDate: Date; departureDate: Date | null }, bookingIds: string[]): Promise<ReceiptStay> {
+  // The whole resort is held whatever happens to one room, so an exclusive
+  // stay is the booking's own, plus any night already charged.
+  const exclusive = booking.ratePlanId ? await loadExclusiveFolio(booking.id) : null;
+  if (exclusive) {
+    const last = [...exclusive.nights.values()].filter((n) => n.chargeId).map((n) => addDays(n.date, 1));
+    const checkOutDate = [exclusive.end, ...last].sort().at(-1)!;
+    return { checkInDate: exclusive.start, checkOutDate, nightsOfStay: nightsOfStay(exclusive.start, checkOutDate).length, nightsNotHeld: [] };
+  }
   const rooms = await prisma.bookingUnit.findMany({
     where: { bookingId: { in: bookingIds }, deletedAt: null },
     include: { nights: true },

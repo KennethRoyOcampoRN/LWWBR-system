@@ -1,5 +1,6 @@
 import { CHARGE_TYPE_KEYS } from '@lwwbr/shared';
 import { z } from 'zod';
+import { bandChoiceSchema } from '../billing/schema.js';
 import { guestContactSchema } from './guestContact.js';
 
 // Redesign, 2026-08-24 (client decision, live-testing feedback): "this
@@ -150,7 +151,9 @@ export const createPreArrivalBookingSchema = z.object({
   externalBookingId: z.string().trim().min(1).max(200),
   checkInDate: z.string().date(),
   checkOutDate: z.string().date(),
-  units: z.array(z.object({ unitId: z.string().min(1), pax: z.number().int().positive().optional() })).min(1).max(10),
+  units: z.array(z.object({ unitId: z.string().min(1), pax: z.number().int().positive().optional() }))// Up to 10 rooms, except an exclusive booking: any number, or none yet.
+  // The service checks, since only the plan says which this is.
+  .max(200),
   notes: z.string().trim().max(2000).optional(),
   guestContact: guestContactSchema.optional(),
   // Spec.md §13 decision 53 (2026-12-21): the stored plan, chosen on
@@ -162,6 +165,11 @@ export const createPreArrivalBookingSchema = z.object({
   // is never guessed from dates at pricing time).
   ratePlanId: z.string().min(1).optional(),
   chargeType: z.enum(CHARGE_TYPE_KEYS).optional().default('OVERNIGHT'),
+  // Exclusive bookings only: everyone, children included. Rooms carry no
+  // counts of their own then.
+  exclusiveGuests: z.number().int().positive().max(5000).optional(),
+  bracket: bandChoiceSchema,
+  confirm: z.boolean().optional().default(false),
 });
 export type CreatePreArrivalBookingInput = z.infer<typeof createPreArrivalBookingSchema>;
 

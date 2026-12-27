@@ -19,6 +19,7 @@ import {
   voidReceiptSchema,
 } from './schema.js';
 import { listRatePlanOptionsForNewBooking } from '../rateplans/service.js';
+import { changeExclusiveCheckout, chargeExclusive, getExclusiveView, revertExclusive, setExclusiveNight } from './exclusiveNights.js';
 import { changeCheckoutDate, listRoomNights, revertRoomCharges, setNightRate } from './roomNights.js';
 import {
   changePaymentStatus,
@@ -346,5 +347,52 @@ billingRouter.post(
     const body = voidReceiptSchema.parse(req.body);
     const receipt = await voidReceipt(req.params.id as string, body, { id: req.authUser!.id });
     res.status(200).json({ receipt });
+  }),
+);
+
+// Exclusive bookings (spec.md §13 decision 78). Null for a booking billed
+// per room.
+billingRouter.get(
+  '/bookings/:bookingId/exclusive',
+  requirePermission('folio:read'),
+  asyncHandler(async (req, res) => {
+    res.status(200).json({ exclusive: await getExclusiveView(req.params.bookingId as string) });
+  }),
+);
+
+billingRouter.post(
+  '/bookings/:bookingId/exclusive/charges',
+  requirePermission('folio:charge'),
+  asyncHandler(async (req, res) => {
+    res.status(201).json(await chargeExclusive(req.params.bookingId as string, { id: req.authUser!.id }));
+  }),
+);
+
+billingRouter.delete(
+  '/bookings/:bookingId/exclusive/charges',
+  requirePermission('folio:void'),
+  asyncHandler(async (req, res) => {
+    await revertExclusive(req.params.bookingId as string, { id: req.authUser!.id });
+    res.status(204).end();
+  }),
+);
+
+billingRouter.patch(
+  '/bookings/:bookingId/exclusive/nights/:date',
+  requirePermission('folio:charge'),
+  asyncHandler(async (req, res) => {
+    const { bookingId, date } = nightParamsSchema.omit({ bookingUnitId: true }).parse(req.params);
+    await setExclusiveNight(bookingId, date, setNightRateSchema.parse(req.body), { id: req.authUser!.id });
+    res.status(204).end();
+  }),
+);
+
+billingRouter.patch(
+  '/bookings/:bookingId/exclusive/checkout-date',
+  requirePermission('folio:charge'),
+  asyncHandler(async (req, res) => {
+    const body = changeCheckoutDateSchema.parse(req.body);
+    const { notices, outcome } = await changeExclusiveCheckout(req.params.bookingId as string, body.checkOutDate, body.confirm, { id: req.authUser!.id });
+    res.status(200).json({ roomChargeNotices: notices, outcome });
   }),
 );
