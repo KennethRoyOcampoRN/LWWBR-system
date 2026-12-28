@@ -9991,3 +9991,8 @@ is a new report: payments and refunds by the day the cashier recorded them, whet
 there is a receipt. The one described in (100) is kept as "Receipts — billed and owed". The
 two won't match, and each page says why. Money shows as pesos on screen; the CSVs keep plain
 numbers.
+
+**Reports open on today's date in Manila (102).** No database change. Until 8:00 AM the
+Reports page used to open on yesterday. The revenue summary also says that deleted payments
+aren't counted, so a past day can come out lower than before, and that "Deleted bookings and
+payments", run from that day to today, shows what was removed.

@@ -6,6 +6,7 @@ import { SkeletonTableRows } from '../components/Skeleton.js';
 import { PAGE_TITLE, SECTION_TITLE } from '../components/typography.js';
 import { useAuth } from '../context/AuthContext.js';
 import { api, ApiRequestError } from '../lib/api.js';
+import { todayInManila } from '../lib/today.js';
 import { DEPARTMENT_LABELS } from '../lib/workOrderStyle.js';
 import { UNIT_STATUS_LABELS } from '../lib/unitStatusStyle.js';
 
@@ -198,7 +199,7 @@ const BY_ISSUE = 'By the date each receipt was issued. A receipt voided later st
 const ON_RECEIPTS = 'Payments are those shown on the receipts, not money collected that day.';
 const REPORT_BASIS: Partial<Record<ReportKey, string>> = {
   'revenue-summary':
-    "Gross and Refunds count money by the day the cashier recorded it, with or without a receipt. Net is Gross less Refunds. Discounts, including corrections, are from receipts issued that day. They already made the payment smaller, so they aren't taken off again. This won't match the Receipts reports, which count receipts by the day they were issued. A payment deleted later is no longer counted.",
+    "Gross and Refunds count money by the day the cashier recorded it, with or without a receipt. Net is Gross less Refunds. Discounts, including corrections, are from receipts issued that day. They already made the payment smaller, so they aren't taken off again. This won't match the Receipts reports, which count receipts by the day they were issued. Deleted payments aren't counted, so a past day can come out lower than when you last looked. To see what was deleted, run \"Deleted bookings and payments\" from that day to today.",
   'receipts-detail': BY_ISSUE,
   'receipts-summary': `What was billed, by the date each receipt was issued. A receipt voided later still counts under its issue date. ${ON_RECEIPTS} So this won't match the Revenue summary, which counts money by the day it was received.`,
   'receipts-by-cashier': `${BY_ISSUE} Voids and payments are counted under whoever issued the receipt, even if someone else took the payment. ${ON_RECEIPTS}`,
@@ -271,10 +272,6 @@ const SPECIFIC_REPORT_KEYS = [
   'deletions',
 ] as const;
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 function formatPercent(rate: number): string {
   return `${Math.round(rate * 100)}%`;
 }
@@ -301,8 +298,8 @@ export function ReportsPage() {
   const canExport = Boolean(user?.permissions['report:export']);
 
   const [reportKey, setReportKey] = useState<ReportKey>('occupancy');
-  const [from, setFrom] = useState(todayIso());
-  const [to, setTo] = useState(todayIso());
+  const [from, setFrom] = useState(todayInManila);
+  const [to, setTo] = useState(todayInManila);
   const [department, setDepartment] = useState<DepartmentKey | ''>('');
   const [report, setReport] = useState<ReportResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);

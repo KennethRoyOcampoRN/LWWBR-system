@@ -477,6 +477,21 @@ describe('ReportsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Run report' }));
     expect(await screen.findByRole('row', { name: '2026-12-27 ₱228,700.00 -₱700.50 2' })).toBeInTheDocument();
     expect(screen.getByText(/count money by the day the cashier recorded it/)).toBeInTheDocument();
+    expect(screen.getByText(/run "Deleted bookings and payments" from that day to today/)).toBeInTheDocument();
+  });
+
+  // Decision 102. 7am on the 28th in Manila is still the 27th in UTC.
+  it("opens on the resort's today, not UTC's", async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-27T23:00:00Z') });
+    try {
+      vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) =>
+        String(input).endsWith('/auth/me') ? jsonResponse(200, { user: managerUser }) : jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'nf' } })));
+      render(<App />);
+      expect(await screen.findByLabelText('From')).toHaveValue('2026-12-28');
+      expect(screen.getByLabelText('To')).toHaveValue('2026-12-28');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows deletions with money first, and marks money that has not come back', async () => {
