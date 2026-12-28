@@ -6,6 +6,7 @@ import { StatusBadge, type StatusBadgeVariant } from '../components/StatusBadge.
 import { PAGE_TITLE, SECTION_TITLE } from '../components/typography.js';
 import { useAuth } from '../context/AuthContext.js';
 import { api, ApiRequestError } from '../lib/api.js';
+import { addDays, useDateRange } from '../lib/today.js';
 
 // Visual redesign, round 2 (spec.md §13 decision 40, 2026-11-20): rest-
 // day status rendered as plain text before this round — same
@@ -830,14 +831,6 @@ function GeofenceManagementSection() {
   );
 }
 
-function defaultAuditRange() {
-  const to = new Date();
-  const from = new Date();
-  from.setDate(from.getDate() - 13); // last 14 days, inclusive of today
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
-  return { from: iso(from), to: iso(to) };
-}
-
 // Client follow-up, 2026-09-13: a general audit view for a shift:manage
 // holder to browse every clock-in/out, selfie + map included — not
 // just the flagged exceptions above. Bounded by date range (defaults to
@@ -852,7 +845,8 @@ function defaultAuditRange() {
 // clock action taken elsewhere on the page (e.g. a shift:manage holder
 // clocking themselves in/out above) show up here without a reload.
 function AllTimeLogsSection({ refreshSignal }: { refreshSignal: number }) {
-  const [range, setRange] = useState(defaultAuditRange);
+  // The last 14 days, today included.
+  const range = useDateRange((today) => addDays(today, -13));
   const [userId, setUserId] = useState('');
   const [users, setUsers] = useState<AssignableUser[]>([]);
   const [logs, setLogs] = useState<TimeLogRow[] | 'loading' | 'error'>('loading');
@@ -905,7 +899,7 @@ function AllTimeLogsSection({ refreshSignal }: { refreshSignal: number }) {
             type="date"
             className="rounded border border-gray-300 px-2 py-1"
             value={range.from}
-            onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))}
+            onChange={(e) => range.setFrom(e.target.value)}
           />
         </label>
         <label className="flex flex-col gap-1 text-sm">
@@ -914,7 +908,7 @@ function AllTimeLogsSection({ refreshSignal }: { refreshSignal: number }) {
             type="date"
             className="rounded border border-gray-300 px-2 py-1"
             value={range.to}
-            onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))}
+            onChange={(e) => range.setTo(e.target.value)}
           />
         </label>
         <label className="flex flex-col gap-1 text-sm">

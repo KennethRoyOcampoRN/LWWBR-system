@@ -21,7 +21,8 @@ import { StatusBadge } from '../components/StatusBadge.js';
 import { useAuth } from '../context/AuthContext.js';
 import { BOOKING_STATUS_BADGE_VARIANT, BOOKING_STATUS_LABELS } from '../lib/bookingStyle.js';
 import { api, ApiRequestError } from '../lib/api.js';
-import { todayInManila } from '../lib/today.js';
+import { useCheckInDate } from '../lib/today.js';
+import { DateMovedNote } from '../components/DateMovedNote.js';
 
 // Spec.md §13 decision 53 (2026-12-21): shared shape between this
 // form's own rate-plan picker and BillingPage.tsx's — a plan is never
@@ -55,8 +56,6 @@ interface ReadyUnit {
 const emptyPreArrivalForm = () => ({
   guestName: '',
   externalBookingId: '',
-  // Entered the day the guest arrives (decision 83).
-  checkInDate: todayInManila(),
   checkOutDate: '',
   notes: '',
   // Optional here: the billing card asks again, and fills in from these
@@ -221,6 +220,8 @@ function NewPreArrivalBookingForm({ bookingNumber, onCreated }: { bookingNumber?
   const [readyUnits, setReadyUnits] = useState<ReadyUnit[]>([]);
   // Selected rooms, in the order picked: unit id → guest count as typed.
   const [rooms, setRooms] = useState<{ unitId: string; pax: string }[]>([]);
+  // Entered the day the guest arrives (decision 83).
+  const { today, checkInDate, movedFrom, setCheckInDate, resetCheckInDate } = useCheckInDate(rooms.length > 0 || Object.values(form).some((value) => value !== ''));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -257,14 +258,14 @@ function NewPreArrivalBookingForm({ bookingNumber, onCreated }: { bookingNumber?
   }, []);
 
   useEffect(() => {
-    if (!chargeTypeTouched.current && form.checkInDate && form.checkOutDate) {
-      setChargeType(form.checkInDate === form.checkOutDate ? 'DAY_TOUR' : 'OVERNIGHT');
+    if (!chargeTypeTouched.current && checkInDate && form.checkOutDate) {
+      setChargeType(checkInDate === form.checkOutDate ? 'DAY_TOUR' : 'OVERNIGHT');
     }
-  }, [form.checkInDate, form.checkOutDate]);
+  }, [checkInDate, form.checkOutDate]);
 
   const roomIds = rooms.map((r) => r.unitId).join(',');
   useEffect(() => {
-    if (!form.checkInDate) {
+    if (!checkInDate) {
       setRatePlanOptions([]);
       setPickedRatePlanId(null);
       setSuggestedRatePlanId(null);
@@ -273,7 +274,7 @@ function NewPreArrivalBookingForm({ bookingNumber, onCreated }: { bookingNumber?
     // Ticking several rooms fires several requests; only the last one's
     // answer describes the rooms now selected.
     let stale = false;
-    const params = new URLSearchParams({ checkInDate: form.checkInDate, chargeType, includeExclusive: 'true' });
+    const params = new URLSearchParams({ checkInDate, chargeType, includeExclusive: 'true' });
     for (const unitId of roomIds.split(',').filter(Boolean)) params.append('unitIds', unitId);
     api
       .get<{ ratePlans: RatePlanOption[]; suggestedRatePlanId: string | null }>(`/rate-plans/for-new-booking?${params}`)
@@ -290,14 +291,14 @@ function NewPreArrivalBookingForm({ bookingNumber, onCreated }: { bookingNumber?
     return () => {
       stale = true;
     };
-  }, [roomIds, form.checkInDate, chargeType]);
+  }, [roomIds, checkInDate, chargeType]);
 
   function toggleRoom(unitId: string) {
     setRooms((prev) => (prev.some((r) => r.unitId === unitId) ? prev.filter((r) => r.unitId !== unitId) : [...prev, { unitId, pax: '' }]));
   }
 
   // A question was about the booking as it was typed then.
-  useEffect(() => setQuestion(null), [form.checkInDate, form.checkOutDate, form.externalBookingId, roomIds, ratePlanId, chargeType, exclusiveGuests]);
+  useEffect(() => setQuestion(null), [checkInDate, form.checkOutDate, form.externalBookingId, roomIds, ratePlanId, chargeType, exclusiveGuests]);
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -319,7 +320,7 @@ function NewPreArrivalBookingForm({ bookingNumber, onCreated }: { bookingNumber?
       const res = await api.post<{ booking: { id: string }; roomChargeNotices: { unitCode: string; message: string }[] }>('/bookings/pre-arrival', {
         guestName: form.guestName.trim(),
         externalBookingId: form.externalBookingId.trim(),
-        checkInDate: form.checkInDate,
+        checkInDate,
         checkOutDate: form.checkOutDate,
         units: rooms.map((r) => ({ unitId: r.unitId, pax: !isExclusive && r.pax ? Number(r.pax) : undefined })),
         ...(isExclusive ? { exclusiveGuests: Number(exclusiveGuests), bracket: answer.bracket } : {}),
@@ -329,6 +330,7 @@ function NewPreArrivalBookingForm({ bookingNumber, onCreated }: { bookingNumber?
         chargeType,
       });
       setForm(emptyPreArrivalForm());
+      resetCheckInDate();
       setRooms([]);
       setPickedRatePlanId(null);
       chargeTypeTouched.current = false;
@@ -384,16 +386,19 @@ function NewPreArrivalBookingForm({ bookingNumber, onCreated }: { bookingNumber?
           {contactField('contactNo')}
           {contactField('email')}
           <div className="sm:col-span-2">{contactField('address')}</div>
-          <Field label="Check-in date">
-            <input
-              required
-              type="date"
-              max={todayInManila()}
-              className={INPUT_CLASSES}
-              value={form.checkInDate}
-              onChange={(e) => setForm((f) => ({ ...f, checkInDate: e.target.value }))}
-            />
-          </Field>
+          <div className="flex flex-col gap-1">
+            <Field label="Check-in date">
+              <input
+                required
+                type="date"
+                max={today}
+                className={INPUT_CLASSES}
+                value={checkInDate}
+                onChange={(e) => setCheckInDate(e.target.value)}
+              />
+            </Field>
+            <DateMovedNote from={movedFrom} to={checkInDate} />
+          </div>
           <Field label="Check-out date">
             <input
               required

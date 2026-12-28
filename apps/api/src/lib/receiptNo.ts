@@ -8,7 +8,7 @@ import { format } from 'date-fns';
 // `new Date()`'s own getUTC*() components, which would roll the billing
 // number over at 8am Manila time (UTC midnight) instead of local
 // midnight, and NOT referenceNo.ts's generateReferenceNo(), whose
-// `YYMMDD`-scoped, UTC-based format doesn't match this feature's own
+// `YYMMDD`-scoped format doesn't match this feature's own
 // `{typedByCashier}-{MMDDYYYY}-{NN}` shape — this is a sibling to that
 // function, not a caller of it.
 const RESORT_TIMEZONE = 'Asia/Manila';

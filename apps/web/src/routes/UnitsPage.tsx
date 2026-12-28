@@ -35,7 +35,8 @@ import { StatusBadge } from '../components/StatusBadge.js';
 import { BODY, CAPTION, PAGE_TITLE, SECTION_TITLE } from '../components/typography.js';
 import { useAuth } from '../context/AuthContext.js';
 import { api, ApiRequestError } from '../lib/api.js';
-import { todayInManila } from '../lib/today.js';
+import { useCheckInDate } from '../lib/today.js';
+import { DateMovedNote } from '../components/DateMovedNote.js';
 import { BOOKING_STATUS_BADGE_VARIANT, BOOKING_STATUS_LABELS, BOOKING_TYPE_LABELS } from '../lib/bookingStyle.js';
 import { subscribeToUnitStatusChanges, type RealtimeConnectionStatus } from '../lib/realtime.js';
 import { UNIT_STATUS_CLASSES, UNIT_STATUS_LABELS } from '../lib/unitStatusStyle.js';
@@ -991,8 +992,8 @@ interface CheckInRatePlanOption {
 function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: () => void }) {
   const [guestName, setGuestName] = useState('');
   const [externalBookingId, setExternalBookingId] = useState('');
-  const [checkInDate, setCheckInDate] = useState(todayInManila);
   const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>([]);
+  const { today, checkInDate, movedFrom, setCheckInDate, resetCheckInDate } = useCheckInDate(guestName !== '' || externalBookingId !== '' || selectedUnitIds.length > 0);
   const [paxByUnitId, setPaxByUnitId] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [notReadyWarning, setNotReadyWarning] = useState<{ unitCode: string; unitStatus: string } | null>(null);
@@ -1064,7 +1065,7 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
       setNotReadyWarning(null);
       setGuestName('');
       setExternalBookingId('');
-      setCheckInDate(todayInManila());
+      resetCheckInDate();
       setChargeNotices(res.roomChargeNotices ?? []);
       setSelectedUnitIds([]);
       setPaxByUnitId({});
@@ -1137,12 +1138,13 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
           <input
             required
             type="date"
-            max={todayInManila()}
+            max={today}
             className="rounded border border-gray-300 px-2 py-1"
             value={checkInDate}
             onChange={(e) => setCheckInDate(e.target.value)}
           />
         </label>
+        <DateMovedNote from={movedFrom} to={checkInDate} />
 
         <details className="rounded border border-gray-200 bg-white p-3">
           <summary className="cursor-pointer text-sm font-medium">

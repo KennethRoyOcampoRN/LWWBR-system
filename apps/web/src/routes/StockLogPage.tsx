@@ -7,8 +7,8 @@ import { PageHeader } from '../components/PageHeader.js';
 import { MovementFilterBar, MovementList, useStockLogFilters } from '../components/StockMovements.js';
 import { useAuth } from '../context/AuthContext.js';
 import { api, ApiRequestError } from '../lib/api.js';
-import { EMPTY_FILTERS, formatChange, formatQty, toQuery } from '../lib/stockHistory.js';
-import { todayInManila } from '../lib/today.js';
+import { EMPTY_FILTERS, formatChange, formatQty, toQuery, type MovementFilters } from '../lib/stockHistory.js';
+import { useDateRange } from '../lib/today.js';
 
 interface TotalsRow {
   stockItemId: string;
@@ -32,10 +32,14 @@ function shortDate(day: string): string {
 export function StockLogPage() {
   const { user } = useAuth();
   const canExport = Boolean(user?.permissions['report:export']);
-  const [filters, setFilters] = useState(() => {
-    const today = todayInManila();
-    return { ...EMPTY_FILTERS, from: `${today.slice(0, 8)}01`, to: today };
-  });
+  const [others, setOthers] = useState(EMPTY_FILTERS);
+  const { from, to, setFrom, setTo } = useDateRange((today) => `${today.slice(0, 8)}01`);
+  const filters = { ...others, from, to };
+  function setFilters(next: MovementFilters) {
+    setOthers(next);
+    if (next.from !== from) setFrom(next.from);
+    if (next.to !== to) setTo(next.to);
+  }
   const options = useStockLogFilters();
   const [totals, setTotals] = useState<TotalsRow[] | 'loading' | 'error'>('loading');
   const [error, setError] = useState<string | null>(null);

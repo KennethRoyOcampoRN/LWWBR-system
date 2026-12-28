@@ -9996,3 +9996,10 @@ numbers.
 Reports page used to open on yesterday. The revenue summary also says that deleted payments
 aren't counted, so a past day can come out lower than before, and that "Deleted bookings and
 payments", run from that day to today, shows what was removed.
+
+**Dates stay right on a page left open (103).** No database change. The check-in form, the
+Cashier's new booking, Reports, the Stock log and "All time logs" move to the new day by
+themselves, unless someone picked the date. If midnight passes while a check-in is being
+typed, the form says the date moved. Reports clears yesterday's figures when it does.
+Reference numbers such as `WO-261228-0001` now carry the day in Manila. Older ones stay as
+they are: don't correct them.

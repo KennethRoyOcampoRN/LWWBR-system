@@ -1,3 +1,4 @@
+import { manilaDateKey } from './manilaDate.js';
 import { prisma } from './prisma.js';
 
 // Spec §6.1: "WorkOrder, Booking, FnbOrder, AmenityRequest, StockRequest,
@@ -7,12 +8,13 @@ import { prisma } from './prisma.js';
 // upsert's implicit INSERT-or-UPDATE takes a row-level lock in Postgres,
 // so two concurrent requests for the same scope still get distinct,
 // gapless sequence numbers rather than a race.
+//
+// The date is Manila's (decision 103). Before that it was UTC's, so numbers
+// made before 8 AM carry the day before. They stay as they are: people have
+// quoted them. The two can't collide, because the stamp is the sequence's own
+// key: a day that already has UTC-stamped numbers carries on from the last.
 export async function generateReferenceNo(prefix: string, digits = 4): Promise<string> {
-  const now = new Date();
-  const yy = String(now.getUTCFullYear() % 100).padStart(2, '0');
-  const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(now.getUTCDate()).padStart(2, '0');
-  const scope = `${prefix}-${yy}${mm}${dd}`;
+  const scope = `${prefix}-${manilaDateKey(new Date()).slice(2).replaceAll('-', '')}`;
 
   const { seq } = await prisma.referenceSequence.upsert({
     where: { scope },

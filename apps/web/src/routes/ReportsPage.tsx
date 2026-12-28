@@ -6,7 +6,7 @@ import { SkeletonTableRows } from '../components/Skeleton.js';
 import { PAGE_TITLE, SECTION_TITLE } from '../components/typography.js';
 import { useAuth } from '../context/AuthContext.js';
 import { api, ApiRequestError } from '../lib/api.js';
-import { todayInManila } from '../lib/today.js';
+import { formatDay, useDateRange } from '../lib/today.js';
 import { DEPARTMENT_LABELS } from '../lib/workOrderStyle.js';
 import { UNIT_STATUS_LABELS } from '../lib/unitStatusStyle.js';
 
@@ -204,7 +204,7 @@ const REPORT_BASIS: Partial<Record<ReportKey, string>> = {
   'receipts-summary': `What was billed, by the date each receipt was issued. A receipt voided later still counts under its issue date. ${ON_RECEIPTS} So this won't match the Revenue summary, which counts money by the day it was received.`,
   'receipts-by-cashier': `${BY_ISSUE} Voids and payments are counted under whoever issued the receipt, even if someone else took the payment. ${ON_RECEIPTS}`,
   'receipts-voids': 'By the date each receipt was voided, and who voided it. The other receipt reports go by the date of issue, so their void counts can differ.',
-  deletions: 'By the date each was deleted or marked no-show, and who did it. The amounts are what was recorded at that moment. What happened on the number since is looked up now.',
+  deletions: 'By the date each was deleted or marked no-show, and who did it. The amounts are what was recorded at that moment. What happened on the number since is looked up now. If a past day came out lower on the Revenue summary, run this from that day to today.',
 };
 
 // Build plan stage 5 (spec.md §13 decision 13, 2026-11-04): the three
@@ -298,10 +298,18 @@ export function ReportsPage() {
   const canExport = Boolean(user?.permissions['report:export']);
 
   const [reportKey, setReportKey] = useState<ReportKey>('occupancy');
-  const [from, setFrom] = useState(todayInManila);
-  const [to, setTo] = useState(todayInManila);
   const [department, setDepartment] = useState<DepartmentKey | ''>('');
   const [report, setReport] = useState<ReportResponse | null>(null);
+  // Yesterday's figures under today's date would be read as today's.
+  const [wasCleared, setWasCleared] = useState(false);
+  const { today, from, to, setFrom, setTo } = useDateRange(
+    (day) => day,
+    () => {
+      if (!report) return;
+      setReport(null);
+      setWasCleared(true);
+    },
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -316,6 +324,7 @@ export function ReportsPage() {
   const runReport = async (event: FormEvent) => {
     event.preventDefault();
     setLoading(true);
+    setWasCleared(false);
     setLoadError(null);
     setExportError(null);
     try {
@@ -364,6 +373,7 @@ export function ReportsPage() {
             onChange={(e) => {
               setReportKey(e.target.value as ReportKey);
               setReport(null);
+              setWasCleared(false);
             }}
             className="rounded border border-gray-300 px-2 py-1 text-sm"
           >
@@ -433,6 +443,7 @@ export function ReportsPage() {
         )}
       </form>
 
+      {wasCleared && <p role="status" className="text-sm font-medium text-ink">It&apos;s now {formatDay(today)}, so the dates moved to today. Run the report again.</p>}
       {loadError && <p role="alert" className="text-sm text-danger-600">{loadError}</p>}
       {exportError && <p role="alert" className="text-sm text-danger-600">{exportError}</p>}
 
