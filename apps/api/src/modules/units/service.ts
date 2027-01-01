@@ -1,5 +1,6 @@
 import { TZDate } from '@date-fns/tz';
 import { Prisma } from '@prisma/client';
+import { BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY } from '@lwwbr/shared';
 import {
   canOverrideAutomaticTransition,
   getTransition,
@@ -16,6 +17,9 @@ import { ApiError } from '../../lib/apiError.js';
 import { logAudit } from '../../lib/auditLog.js';
 import { prisma } from '../../lib/prisma.js';
 import { currentRooms } from '../bookings/currentRooms.js';
+import { endStay } from '../bookings/endStay.js';
+import { LOGGED, lockBooking, type LogClient } from '../billing/deletionLog.js';
+import { getFolioOutstandingBalance } from '../billing/service.js';
 // Second cross-module import in this codebase (see
 // applyAutomaticUnitStatusChange's own comment below for the first,
 // bookings -> units). Spec §7.1: "OCCUPIED -> VACANT_DIRTY happens
@@ -924,6 +928,38 @@ export async function bulkChangeUnitStatus(
   return { results, succeededCount, failedCount: results.length - succeededCount };
 }
 
+// Every booking that still holds a room. `live` ones are open, and `ending`
+// ones have a guest checked in with no other room left, so letting go of this
+// one ends the stay.
+async function holdsOn(unitId: string, client: Pick<typeof prisma, 'bookingUnit'> = prisma) {
+  const all = await client.bookingUnit.findMany({
+    where: { unitId, deletedAt: null, releasedAt: null, booking: { deletedAt: null } },
+    orderBy: { createdAt: 'desc' },
+    include: { booking: { include: { units: { where: { deletedAt: null, releasedAt: null }, include: { unit: { select: { status: true } } } } } } },
+  });
+  const live = all.filter((h) => !(BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY as readonly string[]).includes(h.booking.status));
+  const others = live.flatMap((h) => h.booking.units.filter((bu) => bu.unitId !== unitId && bu.unit.status === 'OCCUPIED'));
+  const current = await currentRooms(others.map((bu) => bu.unitId), client);
+  const keepsARoom = (bookingId: string) => others.some((bu) => bu.bookingId === bookingId && current.get(bu.unitId)?.id === bu.id);
+  const ending = live.filter((h) => h.booking.status === 'CHECKED_IN' && !keepsARoom(h.booking.id));
+  return { all, live, ending };
+}
+type RoomHolds = Awaited<ReturnType<typeof holdsOn>>;
+const NO_HOLDS: RoomHolds = { all: [], live: [], ending: [] };
+
+async function describeRelease(code: string, { live, ending }: RoomHolds): Promise<string> {
+  const lines: string[] = [];
+  for (const { id, booking } of live) {
+    let line = `${booking.guestName} (Booking ${booking.referenceNo}) still has ${code}. Making it Ready takes ${code} off that booking.`;
+    if (ending.some((h) => h.id === id)) {
+      const unpaid = await getFolioOutstandingBalance(booking);
+      line += ` It is their last room, so they will be checked out.${unpaid > 0 ? ` ₱${unpaid.toFixed(2)} is still unpaid.` : ''}`;
+    }
+    lines.push(line);
+  }
+  return `${lines.join('\n\n')}\n\nIf the guest is leaving now, use "Check out" instead: it also sends the room for cleaning.`;
+}
+
 // Forced status correction (client decision, 2026-08-22): deliberately
 // distinct from changeUnitStatus above. Staff sometimes forget to update
 // the system in real time, and someone with `unit:force_status` needs to
@@ -948,24 +984,38 @@ export async function forceUnitStatus(
   }
   const fromStatus = unit.status as UnitStatusKey;
 
-  const result = await prisma.unit.updateMany({
-    where: { id: unitId, version: input.version },
-    data: { status: input.toStatus, version: { increment: 1 } },
-  });
-  if (result.count === 0) {
-    throw new ApiError(409, 'VERSION_CONFLICT', 'This unit was changed by someone else — refresh and try again.');
+  // Ready means nobody is in the room, so whoever held it lets go (decision
+  // 107). Before, the old booking kept its hold and blocked the next guest.
+  const seen = input.toStatus === 'READY' ? await holdsOn(unitId) : NO_HOLDS;
+  if (seen.live.length > 0 && !input.confirmRelease) {
+    throw new ApiError(409, 'BOOKING_IN_ROOM', await describeRelease(unit.code, seen));
   }
 
-  await prisma.unitStatusEvent.create({
-    data: {
-      unitId,
-      fromStatus,
-      toStatus: input.toStatus,
-      actorId: actor.id,
-      note: input.note,
-      source: 'FORCED_CORRECTION',
-    },
-  });
+  const bookingsEnded = await prisma.$transaction(async (transaction) => {
+    const tx = transaction as unknown as LogClient;
+    for (const id of [...new Set(seen.all.map((h) => h.booking.id))].sort()) await lockBooking(tx, id);
+    const holds = input.toStatus === 'READY' ? await holdsOn(unitId, tx) : NO_HOLDS;
+    const key = (h: RoomHolds) => JSON.stringify([h.live.map((x) => x.id).sort(), h.ending.map((x) => x.id).sort()]);
+    if (key(holds) !== key(seen)) {
+      throw new ApiError(409, 'BOOKING_CHANGED', `The bookings on ${unit.code} just changed, so nothing was saved. Check the room and try again.`);
+    }
+
+    const result = await tx.unit.updateMany({
+      where: { id: unitId, version: input.version },
+      data: { status: input.toStatus, version: { increment: 1 } },
+    });
+    if (result.count === 0) {
+      throw new ApiError(409, 'VERSION_CONFLICT', 'This unit was changed by someone else — refresh and try again.');
+    }
+    await tx.unitStatusEvent.create({
+      data: { unitId, fromStatus, toStatus: input.toStatus, actorId: actor.id, note: input.note, source: 'FORCED_CORRECTION' },
+    });
+
+    const now = new Date();
+    for (const hold of holds.all) await tx.bookingUnit.update({ where: { id: hold.id }, data: { releasedAt: now, occupiedTo: now } });
+    for (const { booking } of holds.ending) await endStay(tx, booking.id, actor, now);
+    return holds.ending.map((h) => h.booking);
+  }, LOGGED);
 
   // Distinct from both the generic UPDATE row the audit extension already
   // writes and from UNIT_STATUS_AUTOMATIC_TRANSITION_OVERRIDE above — this
@@ -1001,6 +1051,17 @@ export async function forceUnitStatus(
     version: newVersion,
     note: input.note ?? null,
   });
+
+  for (const booking of bookingsEnded) {
+    try {
+      await getRealtimeAdapter().emit('property', 'booking.status.changed', {
+        entityId: booking.id, actorId: actor.id, at: new Date().toISOString(),
+        summary: `${booking.referenceNo} checked out — ${booking.guestName}`, fromStatus: 'CHECKED_IN', toStatus: 'CHECKED_OUT',
+      });
+    } catch (error) {
+      console.error('Realtime broadcast for booking.status.changed (forced Ready) failed:', error);
+    }
+  }
 
   return { id: unitId, status: input.toStatus, version: newVersion };
 }

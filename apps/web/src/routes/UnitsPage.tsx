@@ -429,14 +429,14 @@ function UnitDetailDrawer({
     }
   }
 
-  async function forceStatusCorrection() {
+  async function forceStatusCorrection(confirmRelease = false) {
     setForceError(null);
     setForcing(true);
     try {
       const trimmedNote = forceNote.trim();
       const result = await api.post<{ id: string; status: UnitStatusKey; version: number }>(
         `/units/${unit.id}/force-status`,
-        { toStatus: forceToStatus, version: unit.version, note: trimmedNote || undefined },
+        { toStatus: forceToStatus, version: unit.version, note: trimmedNote || undefined, confirmRelease },
       );
       onChanged({
         ...unit,
@@ -448,6 +448,8 @@ function UnitDetailDrawer({
     } catch (err) {
       if (err instanceof ApiRequestError && err.code === 'VERSION_CONFLICT') {
         setForceError('Someone else changed this unit — refresh the grid and try again.');
+      } else if (err instanceof ApiRequestError && err.code === 'BOOKING_IN_ROOM') {
+        if (window.confirm(`${err.message}\n\nClick OK to make it Ready anyway.`)) return await forceStatusCorrection(true);
       } else {
         setForceError(
           err instanceof ApiRequestError ? err.message : 'Could not force the status correction.',

@@ -7,7 +7,7 @@ const mockPrisma = {
   unitType: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   unit: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), delete: vi.fn(), count: vi.fn() },
   ratePlanRate: { deleteMany: vi.fn() },
-  $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+  $transaction: vi.fn(async (ops: Promise<unknown>[] | ((tx: unknown) => unknown)): Promise<unknown> => (typeof ops === 'function' ? ops(mockPrisma) : Promise.all(ops))),
   unitStatusEvent: { findMany: vi.fn(), create: vi.fn(), count: vi.fn() },
   bookingUnit: { count: vi.fn(), findMany: vi.fn() },
   workOrder: { findMany: vi.fn(), count: vi.fn() },
@@ -1039,6 +1039,8 @@ describe('POST /api/v1/units/bulk-status', () => {
 });
 
 describe('POST /api/v1/units/:id/force-status', () => {
+  beforeEach(() => void mockPrisma.bookingUnit.findMany.mockResolvedValue([]));
+
   it('rejects a caller without unit:force_status', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESORT_MANAGER'));
 

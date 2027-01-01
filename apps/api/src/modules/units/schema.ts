@@ -85,6 +85,7 @@ export const forceUnitStatusSchema = z.object({
   toStatus: z.enum(UNIT_STATUS_KEYS),
   note: z.string().trim().max(2000).optional(),
   version: z.number().int().nonnegative(),
+  confirmRelease: z.boolean().optional(),
 });
 
 export type BulkChangeUnitStatusInput = z.infer<typeof bulkChangeUnitStatusSchema>;

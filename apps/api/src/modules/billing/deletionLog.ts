@@ -14,7 +14,7 @@ import { peso } from './roomPricing.js';
 
 export type LogClient = Pick<
   typeof prisma,
-  'booking' | 'bookingUnit' | 'payment' | 'receipt' | 'amenityRequest' | 'user' | 'deletionLog' | 'unit' | 'unitStatusEvent' | 'folioSettlement' | '$queryRaw'
+  'booking' | 'bookingUnit' | 'checkOutRecord' | 'payment' | 'receipt' | 'amenityRequest' | 'user' | 'deletionLog' | 'unit' | 'unitStatusEvent' | 'folioSettlement' | '$queryRaw'
 >;
 
 // Enough for every room of an exclusive booking on a slow connection; the

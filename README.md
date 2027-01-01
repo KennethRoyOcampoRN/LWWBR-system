@@ -10011,3 +10011,22 @@ pressed once in Billing. A room that refused to check out while its card said "C
 will check out. Its older booking stays open: find it in the room's Bookings list and delete
 it if it was a mistake. To add stock items, give someone the Stock Manager role on the Users
 page; no other role can, System Admin included.
+
+**A check-out saves everything or nothing (decision 107, 2026-12-28).** No database change.
+A room stuck as "Checked in" that refuses to check out, like C03, checks out normally after
+updating. Don't force it to Ready before updating: the old version leaves its booking open.
+After updating, "Force status correction" to Ready also works. It asks first if a guest still
+has the room, and no cleaning job is made. To see what was left behind, these only read:
+
+```sql
+-- Who holds C03. Two rows means an earlier booking never let go of it.
+SELECT b."referenceNo", b."guestName", b.status, bu."createdAt"
+FROM "BookingUnit" bu JOIN "Booking" b ON b.id = bu."bookingId" JOIN "Unit" u ON u.id = bu."unitId"
+WHERE u.code = 'C03' AND bu."releasedAt" IS NULL AND bu."deletedAt" IS NULL AND b."deletedAt" IS NULL
+ORDER BY bu."createdAt";
+
+-- Checked in, but with no room left. Should be empty.
+SELECT b."referenceNo", b."guestName" FROM "Booking" b
+WHERE b.status = 'CHECKED_IN' AND b."deletedAt" IS NULL AND NOT EXISTS (
+  SELECT 1 FROM "BookingUnit" bu WHERE bu."bookingId" = b.id AND bu."releasedAt" IS NULL AND bu."deletedAt" IS NULL);
+```

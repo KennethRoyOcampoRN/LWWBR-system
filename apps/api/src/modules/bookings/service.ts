@@ -12,12 +12,13 @@ import { ApiError } from '../../lib/apiError.js';
 import { formatNight, manilaDateKey, resolveManilaDate, startOfManilaDay } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
 import { currentRooms } from './currentRooms.js';
+import { endStay } from './endStay.js';
 // First real cross-module import in this codebase — see
 // applyAutomaticUnitStatusChange's own doc comment in units/service.ts
 // for why: Unit/UnitStatusEvent lifecycle is owned there, check-in/
 // check-out are the trigger, and this avoids a second copy of the
 // version-increment / event-write / broadcast logic.
-import { announceUnitStatusChange, applyAutomaticUnitStatusChange } from '../units/service.js';
+import { announceUnitStatusChange, applyAutomaticUnitStatusChange, writeAutomaticUnitStatus, type UnitStatusChange } from '../units/service.js';
 // Spec.md §13 decision 18 (2026-11-06): checkout's own warn-but-allow
 // balance check reads the same whole-account truth the printed receipt
 // does — one computation, not two independently-maintained ones.
@@ -705,154 +706,92 @@ export async function resolveConfirmedBooking(
 // CHECKED_OUT — and only then gets its CheckOutRecord — once every one
 // of its own units has actually cleared, exactly as before; a partial
 // checkout leaves that particular Booking row at CHECKED_IN.
+//
+// One transaction (decision 107): every room, the record and the booking, or
+// nothing. They were saved one after another, so a failure partway left rooms
+// still held by a stay that had ended, and the next guest in one of them
+// could not be checked out. The screens and housekeeping are told afterwards:
+// nothing they do can undo or block a check-out.
 export async function checkOutUnits(unitIds: string[], input: CheckOutBookingInput, actor: BookingActor) {
-  // releasedAt: null, added in review 2026-11-05 (spec.md §13 decision
-  // 16) alongside the same gap found in listUnits/createFnbOrder/
-  // listUpcomingBookingsForUnit: without it, a unitId that was moved
-  // away from one booking into another (moveBookingUnit) still matches
-  // its old, released row here too — pulling a booking that no longer
-  // actually holds this unit into the checkout call's own validation and
-  // grouping, which could try to finalize the wrong Booking row. Same
-  // filter on the nested `units` include: the per-booking "is every
-  // unit of this booking clear" check below must only look at units the
-  // booking *currently* holds, not one it moved away from (which could
-  // easily still read OCCUPIED, just under someone else's booking now).
-  const live = await prisma.bookingUnit.findMany({
+  const holding = await prisma.bookingUnit.findMany({
     where: { unitId: { in: unitIds }, deletedAt: null, releasedAt: null, booking: { deletedAt: null } },
-    include: {
-      unit: true,
-      booking: { include: { units: { where: { releasedAt: null }, include: { unit: true } } } },
-    },
+    select: { bookingId: true },
   });
+  const bookingIds = [...new Set(holding.map((bu) => bu.bookingId))].sort();
 
-  // The same booking the unit card shows. Without this an older one that never
-  // let go of the room was checked too, and refused the guest who is in it.
-  const current = await currentRooms([...new Set(live.flatMap((bu) => [bu.unitId, ...bu.booking.units.map((u) => u.unitId)]))]);
-  const isCurrent = (row: { id: string; unitId: string }) => current.get(row.unitId)?.id === row.id;
-  const requested = live.filter(isCurrent).map((bu) => ({ ...bu, booking: { ...bu.booking, units: bu.booking.units.filter(isCurrent) } }));
+  const { changes, finalized } = await prisma.$transaction(async (transaction) => {
+    const tx = transaction as unknown as LogClient;
+    // Held first, then read: a second press of the button waits here, and then
+    // finds the rooms already out.
+    for (const id of bookingIds) await lockBooking(tx, id);
 
-  const foundUnitIds = new Set(requested.map((bu) => bu.unitId));
-  const missing = unitIds.filter((id) => !foundUnitIds.has(id));
-  if (missing.length > 0) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'One or more selected units are not part of any active booking.');
-  }
-
-  // Re-tightened 2026-11-05 (spec.md §13 decision 16): this briefly
-  // required only "not CANCELLED/CHECKED_OUT" (2026-08-24) because a
-  // legacy PENDING/CONFIRMED booking from before that redesign had no
-  // way to move forward at all, and this was its only escape hatch.
-  // That's no longer true — CONFIRMED now has real forward edges
-  // (CHECKED_IN/CANCELLED/NO_SHOW, BOOKING_TRANSITIONS) — so a
-  // CONFIRMED (pre-arrival, not-yet-arrived) booking must be routed
-  // through one of *those*, not accidentally "checked out" through
-  // this endpoint instead. Back to requiring CHECKED_IN specifically.
-  for (const bu of requested) {
-    if (bu.unit.status !== 'OCCUPIED') {
-      throw new ApiError(422, 'INVALID_TRANSITION', `${bu.unit.code} is not currently Occupied.`);
-    }
-    if (bu.booking.status !== 'CHECKED_IN') {
-      throw new ApiError(422, 'INVALID_TRANSITION', `Booking ${bu.booking.referenceNo} in ${bu.unit.code} is not checked in yet. Open it in Billing and press "Check in guest", then check out.`);
-    }
-  }
-
-  // Group the requested units by their own Booking row — a single
-  // checkout call can span more than one row (a group checked in across
-  // waves under the same external ID), and each row finalizes
-  // independently based on whether *its own* units are all clear. Built
-  // here, before any mutation, so both the balance check below and the
-  // actual finalization loop further down read the identical "would
-  // this booking actually finalize" answer from the same pre-mutation
-  // unit-status snapshot.
-  const requestedUnitIdsByBooking = new Map<string, Set<string>>();
-  const bookingById = new Map<string, (typeof requested)[number]['booking']>();
-  for (const bu of requested) {
-    bookingById.set(bu.booking.id, bu.booking);
-    const set = requestedUnitIdsByBooking.get(bu.booking.id) ?? new Set<string>();
-    set.add(bu.unit.id);
-    requestedUnitIdsByBooking.set(bu.booking.id, set);
-  }
-
-  // Spec.md §13 decision 18 (2026-11-06): warn but allow, not an
-  // unconditional status flip — reversing the "stays unconditional"
-  // framing reaffirmed as recently as 2026-08-23 and decision 13.
-  // Checked before any mutation (unit-status changes, BookingUnit.
-  // releasedAt below) so a 409 here never leaves a half-finished
-  // checkout behind — same confirm-and-proceed shape issueReceipt
-  // already uses for DUPLICATE_BILLING_NUMBER: the server computes and
-  // returns the balance, the caller resubmits with
-  // confirmOutstandingBalance: true only after the cashier's own
-  // confirm dialog.
-  if (!input.confirmOutstandingBalance) {
-    let totalOutstanding = 0;
-    for (const [bookingId, requestedIds] of requestedUnitIdsByBooking) {
-      const booking = bookingById.get(bookingId)!;
-      const stillOccupied = booking.units.some((bu) => !requestedIds.has(bu.unit.id) && bu.unit.status === 'OCCUPIED');
-      if (stillOccupied) continue;
-      totalOutstanding += await getFolioOutstandingBalance(booking);
-    }
-    if (totalOutstanding > 0) {
-      throw new ApiError(
-        409,
-        'OUTSTANDING_BALANCE',
-        `This booking still has an outstanding balance of ₱${totalOutstanding.toFixed(2)}. Confirm to check out anyway.`,
-      );
-    }
-  }
-
-  const checkOutMoment = new Date();
-  for (const bu of requested) {
-    await applyAutomaticUnitStatusChange(bu.unit.id, 'VACANT_DIRTY', actor);
-  }
-
-  // Bug caught in review, 2026-11-06 (spec.md §13 decision 16): this
-  // used to close out nothing on the BookingUnit row itself — only
-  // Unit.status changed. Two consequences, both real: (1) with
-  // occupiedTo left at the originally planned departure, a guest with
-  // several rooms who releases one two nights early would still have
-  // that room price to the full planned stay if a ROOM charge were
-  // posted against it afterward — the released room keeps billing for
-  // nights it was no longer held. (2) with releasedAt left null, this
-  // row kept reading as "still held" (releasedAt: null) forever —
-  // createFnbOrder's own active-assignment lookup, and every other
-  // query filtering on it, would have kept treating this guest as the
-  // unit's current occupant even after a new booking later moved in.
-  // Both now close here: releasedAt marks the row inactive
-  // unambiguously (see BookingUnit.releasedAt's own schema comment);
-  // occupiedTo is set to the actual checkout moment — not merely left
-  // alone — specifically so a later per-night price lookup reflects
-  // nights genuinely stayed, not the original plan.
-  for (const bu of requested) {
-    await prisma.bookingUnit.update({ where: { id: bu.id }, data: { releasedAt: checkOutMoment, occupiedTo: checkOutMoment } });
-  }
-
-  const finalizedBookingIds: string[] = [];
-  for (const [bookingId, requestedIds] of requestedUnitIdsByBooking) {
-    const booking = bookingById.get(bookingId)!;
-    const stillOccupied = booking.units.some(
-      (bu) => !requestedIds.has(bu.unit.id) && bu.unit.status === 'OCCUPIED',
-    );
-    if (stillOccupied) {
-      continue;
-    }
-
-    await prisma.checkOutRecord.create({
-      data: {
-        bookingId,
-        checkedOutAt: new Date(),
-        checkedOutById: actor.id,
-        damagesNoted: input.damagesNoted,
-        depositRefunded: input.depositRefunded,
+    // releasedAt: null on both levels: a room moved away from a booking still
+    // has its old row, and is not that booking's to check out.
+    const live = await tx.bookingUnit.findMany({
+      where: { unitId: { in: unitIds }, deletedAt: null, releasedAt: null, booking: { deletedAt: null } },
+      include: {
+        unit: true,
+        booking: { include: { units: { where: { releasedAt: null }, include: { unit: true } } } },
       },
     });
-    // endAt is the *actual* departure moment now, not a planned one —
-    // it was null since Check-in never collects a departure date (see
-    // the Prisma schema's own comment on Booking).
-    await prisma.booking.update({ where: { id: bookingId }, data: { status: 'CHECKED_OUT', endAt: new Date() } });
-    finalizedBookingIds.push(bookingId);
 
+    // The same booking the unit card shows. Without this an older one that never
+    // let go of the room was checked too, and refused the guest who is in it.
+    const current = await currentRooms([...new Set(live.flatMap((bu) => [bu.unitId, ...bu.booking.units.map((u) => u.unitId)]))], tx as unknown as typeof prisma);
+    const isCurrent = (row: { id: string; unitId: string }) => current.get(row.unitId)?.id === row.id;
+    const requested = live.filter(isCurrent);
+
+    const foundUnitIds = new Set(requested.map((bu) => bu.unitId));
+    if (unitIds.some((id) => !foundUnitIds.has(id))) {
+      throw new ApiError(422, 'VALIDATION_ERROR', 'One or more of these rooms is already checked out or has no booking now, so nothing was checked out. Reload the page.');
+    }
+    for (const bu of requested) {
+      if (bu.unit.status !== 'OCCUPIED') {
+        throw new ApiError(422, 'INVALID_TRANSITION', `${bu.unit.code} is not currently Occupied.`);
+      }
+      // A booking whose guest hasn't arrived goes through check-in or no-show
+      // (decision 16), not out through here.
+      if (bu.booking.status !== 'CHECKED_IN') {
+        throw new ApiError(422, 'INVALID_TRANSITION', `Booking ${bu.booking.referenceNo} in ${bu.unit.code} is not checked in yet. Open it in Billing and press "Check in guest", then check out.`);
+      }
+    }
+
+    // One call can span several bookings (a group checked in across waves).
+    // Each ends on its own, once none of its rooms is still occupied.
+    const ending = [...new Map(requested.map((bu) => [bu.booking.id, bu.booking])).values()].filter(
+      (booking) => !booking.units.some((bu) => isCurrent(bu) && !foundUnitIds.has(bu.unitId) && bu.unit.status === 'OCCUPIED'),
+    );
+
+    // Warn, but allow (decision 18).
+    if (!input.confirmOutstandingBalance) {
+      let totalOutstanding = 0;
+      for (const booking of ending) totalOutstanding += await getFolioOutstandingBalance(booking);
+      if (totalOutstanding > 0) {
+        throw new ApiError(
+          409,
+          'OUTSTANDING_BALANCE',
+          `This booking still has an outstanding balance of ₱${totalOutstanding.toFixed(2)}. Confirm to check out anyway.`,
+        );
+      }
+    }
+
+    const now = new Date();
+    const changes: UnitStatusChange[] = [];
+    for (const bu of requested) {
+      changes.push(await writeAutomaticUnitStatus(tx, bu.unit.id, 'VACANT_DIRTY', actor));
+      // Both, always: releasedAt ends the hold, and occupiedTo is the night
+      // count a later charge is priced by (decision 16).
+      await tx.bookingUnit.update({ where: { id: bu.id }, data: { releasedAt: now, occupiedTo: now } });
+    }
+    for (const booking of ending) await endStay(tx, booking.id, actor, now, input);
+    return { changes, finalized: ending };
+  }, LOGGED);
+
+  for (const change of changes) await announceUnitStatusChange(change, actor);
+  for (const booking of finalized) {
     try {
       await getRealtimeAdapter().emit('property', 'booking.status.changed', {
-        entityId: bookingId,
+        entityId: booking.id,
         actorId: actor.id,
         at: new Date().toISOString(),
         summary: `${booking.referenceNo} checked out — ${booking.guestName}`,
@@ -864,7 +803,7 @@ export async function checkOutUnits(unitIds: string[], input: CheckOutBookingInp
     }
   }
 
-  return { checkedOutUnitIds: unitIds, finalizedBookingIds };
+  return { checkedOutUnitIds: unitIds, finalizedBookingIds: finalized.map((b) => b.id) };
 }
 
 // Real gap found live-testing, 2026-08-23: bookings existed in complete
