@@ -10051,3 +10051,9 @@ No database change. If staff report "run out of disk space", free up space on th
 drive. Saving works again at once, with no restart. Then redo what was refused. If the message
 began "This may already be saved", reload the page and check first. The server's log has the
 details, under `DISK_FULL` or `AUDIT_LOG_FAILED`.
+
+**Everything that goes wrong is written down on the mini PC (decision 110, 2027-01-02).** No
+database change. Update as usual, including the restart. Then check that
+`apps\api\logs\server.log` exists and its last line says "api listening". If staff report an
+error number, search for it there. On a mini PC already set up, also run the five `nssm set`
+lines in `docs/local-hosting-setup.md` section 6, then restart the service.

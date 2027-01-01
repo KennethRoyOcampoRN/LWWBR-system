@@ -9,7 +9,7 @@ export type { RealtimeAdapter, RealtimeChannel, RealtimeEventPayload } from './t
 let cachedAdapter: RealtimeAdapter | undefined;
 let registeredSocketIoServer: Server | undefined;
 
-// Called once at boot by the self-hosted entrypoint (src/index.ts) after
+// Called once at boot by the self-hosted entrypoint (src/server.ts) after
 // attachSocketIoServer() creates the io instance — unlike the storage
 // adapter, Socket.IO needs an http.Server to attach to, which createApp()
 // deliberately doesn't own (it's shared with the Netlify function wrapper

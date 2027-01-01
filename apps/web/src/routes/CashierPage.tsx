@@ -361,11 +361,6 @@ function NewPreArrivalBookingForm({ bookingNumber, onCreated }: { bookingNumber?
     <Card>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <h2 className="text-base font-semibold text-ink">New pre-arrival booking</h2>
-        {error && (
-          <p role="alert" className="text-sm font-medium text-danger-600">
-            {error}
-          </p>
-        )}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Guest name">
             <input
@@ -517,6 +512,12 @@ function NewPreArrivalBookingForm({ bookingNumber, onCreated }: { bookingNumber?
             <input className={INPUT_CLASSES} value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />
           </Field>
         </div>
+        {/* By the button: at the top of a form this long it was off screen. */}
+        {error && (
+          <p role="alert" className="text-sm font-medium text-danger-600">
+            {error}
+          </p>
+        )}
         {question ? (
           <ExclusivePrompt
             key={JSON.stringify(question)}

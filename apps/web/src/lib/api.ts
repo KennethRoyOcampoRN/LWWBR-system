@@ -15,6 +15,17 @@ export class ApiRequestError extends Error {
   }
 }
 
+// For a failure that isn't the API's own, which always sends a message.
+const UNREADABLE = 'The server gave no proper answer. If you were saving something, reload the page and check whether it went through before trying again.';
+
+// No answer at all: the server is stopped, or this device is off the wifi.
+// fetch fails with something like "Failed to fetch", and each page would only
+// say that it could not do what was asked.
+const reach = (path: string, init?: RequestInit) =>
+  fetch(`/api/v1${path}`, { ...init, credentials: 'include' }).catch(() => {
+    throw new ApiRequestError(0, 'UNREACHABLE', "The resort's main computer could not be reached. Check this device's wifi, and that the computer is on. If you were saving something, check whether it went through before trying again.");
+  });
+
 // Access tokens are short-lived (15 min, see apps/api's tokens.ts) by
 // design — spec's session model expects the refresh token to renew them
 // transparently. Until this existed, nothing on the frontend ever called
@@ -30,9 +41,8 @@ async function request<T>(path: string, init?: RequestInit, skipRefresh = false)
   // boundary=...` when it serializes the body, and a hardcoded
   // 'application/json' here would make the server unable to parse it.
   const isFormData = init?.body instanceof FormData;
-  const res = await fetch(`/api/v1${path}`, {
+  const res = await reach(path, {
     ...init,
-    credentials: 'include',
     headers: { ...(isFormData ? {} : { 'Content-Type': 'application/json' }), ...init?.headers },
   });
 
@@ -56,7 +66,7 @@ async function request<T>(path: string, init?: RequestInit, skipRefresh = false)
     throw new ApiRequestError(
       res.status,
       error?.code ?? 'UNKNOWN_ERROR',
-      error?.message ?? 'Request failed',
+      error?.message ?? UNREADABLE,
       error?.details,
     );
   }
@@ -70,7 +80,7 @@ async function request<T>(path: string, init?: RequestInit, skipRefresh = false)
 // mirrors its one-retry-on-401 behavior so a short-lived access token
 // doesn't fail a download the user is actively waiting on.
 async function downloadCsv(path: string, skipRefresh = false): Promise<Blob> {
-  const res = await fetch(`/api/v1${path}`, { credentials: 'include' });
+  const res = await reach(path);
   if (!res.ok) {
     if (res.status === 401 && !skipRefresh) {
       await request('/auth/refresh', { method: 'POST' }, true).catch(() => undefined);
@@ -78,7 +88,7 @@ async function downloadCsv(path: string, skipRefresh = false): Promise<Blob> {
     }
     const body = await res.json().catch(() => null);
     const error = (body as { error?: { code?: string; message?: string; details?: unknown } } | null)?.error;
-    throw new ApiRequestError(res.status, error?.code ?? 'UNKNOWN_ERROR', error?.message ?? 'Request failed', error?.details);
+    throw new ApiRequestError(res.status, error?.code ?? 'UNKNOWN_ERROR', error?.message ?? UNREADABLE, error?.details);
   }
   return res.blob();
 }

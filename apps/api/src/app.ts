@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
@@ -8,6 +9,7 @@ import { ZodError } from 'zod';
 import { ApiError } from './lib/apiError.js';
 import { explainSaveFailure } from './lib/saveFailure.js';
 import { forceHttps } from './lib/forceHttps.js';
+import { getRequestContext } from './lib/requestContext.js';
 import { attachRequestContext } from './lib/requestContextMiddleware.js';
 import { amenitiesRouter } from './modules/amenities/router.js';
 import { authRouter } from './modules/auth/router.js';
@@ -47,6 +49,14 @@ export interface CreateAppOptions {
   // through to index.html, the normal SPA-router pattern, rather than a
   // JSON 404). Absent for every other deployment and for tests.
   serveStaticDir?: string;
+}
+
+function logError(what: string, req: Request, err: unknown) {
+  // No query string, which can hold a signed file link. An unreadable request
+  // comes with its whole body, which can hold a password.
+  const path = req.originalUrl.split('?')[0];
+  const isUnreadable = err instanceof Error && 'body' in err;
+  console.error(`${what}: ${req.method} ${path}, user ${getRequestContext().actorId ?? 'not signed in'}\n`, isUnreadable ? err.stack : err);
 }
 
 export function createApp(options: CreateAppOptions = {}) {
@@ -136,10 +146,11 @@ export function createApp(options: CreateAppOptions = {}) {
 
   // Spec §4.8: all API errors return { error: { code, message, details? } }
   // and never leak stack traces in production.
-  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     const isProd = process.env.NODE_ENV === 'production';
 
     if (err instanceof ApiError) {
+      if (err.status >= 500) logError(err.code, req, err);
       res.status(err.status).json({
         error: {
           code: err.code,
@@ -176,24 +187,23 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
 
-    // Logged in production too: whoever is told about it has to find it.
     const failure = explainSaveFailure(err);
     if (failure) {
-      console.error(`${failure.code}:`, err);
+      logError(failure.code, req, err);
       res.status(failure.status).json({ error: { code: failure.code, message: failure.message } });
       return;
     }
 
-    const message = err instanceof Error ? err.message : 'Internal server error';
-    if (!isProd) {
-      console.error(err);
-    }
-    res.status(500).json({
-      error: {
-        code: 'INTERNAL_ERROR',
-        message: isProd ? 'Internal server error' : message,
-      },
-    });
+    // What went wrong goes in the server's log, always. What the browser is
+    // told stays general in production, with a number that finds it there.
+    const number = randomBytes(2).toString('hex').toUpperCase();
+    logError(`Error ${number}`, req, err);
+    const message = isProd
+      ? `Something went wrong on the resort's main computer. If you were saving something, reload the page and check whether it went through before trying again. If this keeps happening, tell the system admin: error ${number}.`
+      : err instanceof Error
+        ? err.message
+        : 'Internal server error';
+    res.status(500).json({ error: { code: 'INTERNAL_ERROR', message } });
   });
 
   return app;

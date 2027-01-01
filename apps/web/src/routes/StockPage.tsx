@@ -161,13 +161,12 @@ export function StockPage() {
   }
 
   async function toggleActive(item: StockItemRow) {
+    setDeleteError(null);
     try {
       await api.patch(`/stock-items/${item.id}`, { isActive: !item.isActive });
       await fetchItems();
-    } catch {
-      // Surfaced via the catalog reload failing silently is acceptable
-      // here — this is a low-stakes toggle, not a form submission with
-      // its own error slot.
+    } catch (err) {
+      setDeleteError(err instanceof ApiRequestError ? err.message : `Could not change ${item.name}.`);
     }
   }
 

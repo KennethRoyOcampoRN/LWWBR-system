@@ -885,7 +885,7 @@ describe('BillingPage', () => {
         ['a charged room whose total stays', answer({}), 'R01 now checks out Sat, Nov 14 (last night Fri, Nov 13). The total did not change.'],
         ['a refusal', () => jsonResponse(409, { error: { code: 'ALREADY_RECEIPTED', message: 'Void that receipt first.' } }), 'Void that receipt first.'],
         ['a confirmation with no numbers', () => jsonResponse(409, { error: { code: 'STAY_CHANGE', message: 'Confirm to change it.' } }), 'Confirm to change it.'],
-        ['no connection', () => Promise.reject(new TypeError('offline')), 'The server could not be reached, so the checkout date may not have changed. Check it above before trying again.'],
+        ['no connection', () => Promise.reject(new TypeError('offline')), "The resort's main computer could not be reached. Check this device's wifi, and that the computer is on. If you were saving something, check whether it went through before trying again."],
       ])('%s', async (_name, reply, message) => {
         const user = userEvent.setup();
         openRooms(threeNights, reply);

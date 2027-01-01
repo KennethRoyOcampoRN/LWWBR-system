@@ -70,7 +70,7 @@ const envSchema = z.object({
   // digest actually tries to send, so the app still boots without them
   // and every other endpoint is unaffected if they're never configured.
   // Client decision, 2026-10-27 (spec.md §13 decision 11): the self-
-  // hosted mini PC entrypoint (src/index.ts) serves the built SPA from
+  // hosted mini PC entrypoint (src/server.ts) serves the built SPA from
   // this same process/port when this is on — off by default so ordinary
   // `npm run dev` (Vite serving the frontend separately, proxying /api
   // here) is unaffected. WEB_DIST_DIR is resolved relative to this

@@ -87,3 +87,20 @@ describe('api client', () => {
     expect(result.file.id).toBe('file_1');
   });
 });
+
+describe('a failure that is not one of the API\'s own answers', () => {
+  const failure = (answer: () => Promise<Response>) => {
+    vi.stubGlobal('fetch', vi.fn(answer));
+    return api.post('/bookings', {}).catch((error: unknown) => error as Error);
+  };
+
+  it('says the computer could not be reached, not that fetch failed', async () => {
+    const error = await failure(() => Promise.reject(new TypeError('Failed to fetch')));
+    expect(error).toMatchObject({ name: 'ApiRequestError', code: 'UNREACHABLE', message: expect.stringContaining("Check this device's wifi") });
+  });
+
+  it('says what to do when the answer cannot be read', async () => {
+    const error = await failure(() => Promise.resolve(new Response('<html>', { status: 502 })));
+    expect(error).toMatchObject({ status: 502, message: expect.stringContaining('reload the page and check') });
+  });
+});

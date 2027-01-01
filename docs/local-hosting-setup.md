@@ -132,9 +132,19 @@ boring and bulletproof, which is exactly the property "must survive a
    - **Startup directory**: `C:\LWWBR\app\apps\api`
    - **Arguments**: `dist\index.js`
    - On the **Details** tab, set Startup type to **Automatic**.
-   - On the **I/O** tab, optionally redirect stdout/stderr to log files
-     (e.g. `C:\LWWBR\logs\api.out.log` / `api.err.log`) — useful for
-     diagnosing a crash after the fact.
+   Then keep what the service prints, which NSSM otherwise throws away.
+   The server keeps its own log as well (see "When something goes wrong"
+   below); this catches the little it can't, such as Node itself failing.
+   Rotation splits it into 5 MB pieces. NSSM never deletes them, so clear
+   out the old ones about once a year:
+   ```powershell
+   mkdir C:\LWWBR\logs
+   C:\NSSM\nssm.exe set LWWBR-API AppStdout C:\LWWBR\logs\service.log
+   C:\NSSM\nssm.exe set LWWBR-API AppStderr C:\LWWBR\logs\service.log
+   C:\NSSM\nssm.exe set LWWBR-API AppRotateFiles 1
+   C:\NSSM\nssm.exe set LWWBR-API AppRotateOnline 1
+   C:\NSSM\nssm.exe set LWWBR-API AppRotateBytes 5242880
+   ```
 3. Start it: `C:\NSSM\nssm.exe start LWWBR-API`, or via
    `services.msc`.
 4. Confirm: open a browser on the mini PC itself to
@@ -144,6 +154,25 @@ boring and bulletproof, which is exactly the property "must survive a
 To update after a code change: stop the service, `git pull`,
 `npm install` (if dependencies changed), `npm run build`, start the
 service again.
+
+### When something goes wrong
+
+The server writes every unexpected error, and every start, to
+`C:\LWWBR\app\apps\api\logs\server.log`. It needs no setting. At 5 MB it
+becomes `server.1.log` and a new one begins; the last nine are kept, 50 MB in
+all. Times are Philippine time.
+
+- **Staff read out an error number** ("tell the system admin: error F434"):
+  open the file in Notepad and search for it. Below it is what really
+  happened, with the page and the user's ID.
+- **The app doesn't open at all**: look at the last lines. "The server
+  stopped:" says why, also when it never got as far as starting.
+- **Sending it to the developer**: copy the whole `logs` folder. It can hold
+  guests' names and details, so send it privately.
+- **After PostgreSQL restarts**, the first try or two can be refused with an
+  error number ("Server has closed the connection" in the file). Then it
+  works again; the app doesn't need a restart.
+- If the disk is full, this file may miss entries too. Free up space first.
 
 ## 7. Scheduled jobs — Windows Task Scheduler
 
@@ -269,6 +298,9 @@ Before considering the mini PC live:
       the LWWBR-API service shows Running in `services.msc`, and
       `http://localhost:3001` serves the login screen within a minute
       or two of boot.
+- [ ] Open `C:\LWWBR\app\apps\api\logs\server.log` and find "api
+      listening" with the time of that reboot. No file means nothing that
+      goes wrong later will leave a trace, so don't go live without it.
 - [ ] Log in from a second device on the same LAN (confirms the
       service is actually reachable over the network, not just
       `localhost`).
