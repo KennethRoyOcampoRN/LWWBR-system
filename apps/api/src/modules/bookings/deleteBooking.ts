@@ -56,7 +56,8 @@ export async function releaseRooms(tx: LogClient, held: BookingForLog['held'], t
   const now = new Date();
   const changes: UnitStatusChange[] = [];
   const current = await currentRooms(held.map((room) => room.unit.id), tx as unknown as typeof prisma);
-  for (const room of held) {
+  // In id order, as every other path locks rooms.
+  for (const room of [...held].sort((a, b) => (a.unit.id < b.unit.id ? -1 : 1))) {
     await tx.bookingUnit.update({ where: { id: room.id }, data: { releasedAt: now, occupiedTo: now } });
     // Someone else may be in it by now.
     const isTheirs = (current.get(room.unit.id)?.id ?? room.id) === room.id;

@@ -10030,3 +10030,16 @@ SELECT b."referenceNo", b."guestName" FROM "Booking" b
 WHERE b.status = 'CHECKED_IN' AND b."deletedAt" IS NULL AND NOT EXISTS (
   SELECT 1 FROM "BookingUnit" bu WHERE bu."bookingId" = b.id AND bu."releasedAt" IS NULL AND bu."deletedAt" IS NULL);
 ```
+
+**Giving out and moving rooms saves everything or nothing (decision 108, 2027-01-01).** No
+database change. Update as usual: stop the service, `git pull`, `npm run build`, start it.
+The Check out button is in Units, on the room's card, not in Billing.
+
+If the second query under decision 107 lists a booking, end it like this after updating:
+
+1. Open it in Billing, then "Manage rooms". For an exclusive booking whose dates have passed,
+   first change its checkout date to tomorrow. Nights are added to the bill for now.
+2. Give it any Ready room.
+3. Exclusive: change the checkout date back, and the added nights come off. Ordinary: delete
+   the charge for the added room, if there is one. Check that the total is what it was.
+4. In Units, check that room out. It goes to Dirty, with a cleaning job.

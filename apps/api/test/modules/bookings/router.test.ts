@@ -16,9 +16,9 @@ const mockPrisma = {
   fnbOrder: { findMany: vi.fn(() => Promise.resolve([])) },
   booking: { create: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
   checkInRecord: { create: vi.fn() },
-  checkOutRecord: { create: vi.fn() },
+  checkOutRecord: { upsert: vi.fn() },
   // Spec §7.1's auto-created HOUSEKEEPING ticket on checkout — see
-  // createWorkOrder's own call inside applyAutomaticUnitStatusChange
+  // createWorkOrder's own call inside announceUnitStatusChange
   // (units/service.ts). setting.findUnique backs createWorkOrder's own
   // getPhotoRequirements() read (falls back to shared defaults when it
   // resolves null, same as every other Setting-backed lookup in this
@@ -89,7 +89,7 @@ function validCheckInBody(overrides: Partial<Record<string, unknown>> = {}) {
   };
 }
 
-// The plain unit row applyAutomaticUnitStatusChange fetches on its own
+// The plain unit row writeAutomaticUnitStatus fetches on its own
 // (a separate query from any booking-nested unit include) — kept in
 // sync with each test's own unit status by whichever variant it needs.
 function fakeUnitForTransition(overrides: Partial<Record<string, unknown>> = {}) {
@@ -158,7 +158,7 @@ beforeEach(() => {
   mockPrisma.unitStatusEvent.create.mockResolvedValue({});
   mockPrisma.booking.update.mockResolvedValue({});
   mockPrisma.checkInRecord.create.mockResolvedValue({});
-  mockPrisma.checkOutRecord.create.mockResolvedValue({});
+  mockPrisma.checkOutRecord.upsert.mockResolvedValue({});
   mockPrisma.workOrder.create.mockResolvedValue({ id: 'wo_1', referenceNo: 'WO-260824-0001', photos: [] });
   // Spec.md §13 decision 18: checkOutUnits's own pre-mutation balance
   // check (getFolioOutstandingBalance) — no siblings, no charges, no
@@ -555,12 +555,12 @@ describe('POST /api/v1/bookings/checkout — checklist-based, redesign 2026-08-2
     expect(mockPrisma.unitStatusEvent.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ fromStatus: 'OCCUPIED', toStatus: 'VACANT_DIRTY', source: 'AUTOMATIC' }) }),
     );
-    expect(mockPrisma.checkOutRecord.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ bookingId: 'booking_1', checkedOutById: 'user_1' }) }),
+    expect(mockPrisma.checkOutRecord.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ create: expect.objectContaining({ bookingId: 'booking_1', checkedOutById: 'user_1' }) }),
     );
     // No balance/payment field anywhere in the write path.
-    expect(mockPrisma.checkOutRecord.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.not.objectContaining({ balance: expect.anything() }) }),
+    expect(mockPrisma.checkOutRecord.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ create: expect.not.objectContaining({ balance: expect.anything() }) }),
     );
     expect(mockPrisma.booking.update).toHaveBeenCalledWith({
       where: { id: 'booking_1' },
@@ -598,7 +598,7 @@ describe('POST /api/v1/bookings/checkout — checklist-based, redesign 2026-08-2
     // change or BookingUnit.releasedAt write.
     expect(mockPrisma.unit.updateMany).not.toHaveBeenCalled();
     expect(mockPrisma.bookingUnit.update).not.toHaveBeenCalled();
-    expect(mockPrisma.checkOutRecord.create).not.toHaveBeenCalled();
+    expect(mockPrisma.checkOutRecord.upsert).not.toHaveBeenCalled();
   });
 
   it('checks out anyway with confirmOutstandingBalance: true', async () => {
@@ -669,7 +669,7 @@ describe('POST /api/v1/bookings/checkout — checklist-based, redesign 2026-08-2
     expect(res.status).toBe(200);
     expect(res.body.finalizedBookingIds).toEqual([]);
     expect(mockPrisma.unit.updateMany).toHaveBeenCalledTimes(1);
-    expect(mockPrisma.checkOutRecord.create).not.toHaveBeenCalled();
+    expect(mockPrisma.checkOutRecord.upsert).not.toHaveBeenCalled();
     expect(mockPrisma.booking.update).not.toHaveBeenCalled();
   });
 
@@ -728,7 +728,7 @@ describe('POST /api/v1/bookings/checkout — checklist-based, redesign 2026-08-2
     expect(res.status).toBe(200);
     expect(res.body.finalizedBookingIds).toEqual(['booking_1']);
     expect(mockPrisma.unit.updateMany).toHaveBeenCalledTimes(2);
-    expect(mockPrisma.checkOutRecord.create).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.checkOutRecord.upsert).toHaveBeenCalledTimes(1);
   });
 
   it('a checkout call spanning two different Booking rows (a group checked in across waves) finalizes each independently', async () => {
@@ -756,9 +756,9 @@ describe('POST /api/v1/bookings/checkout — checklist-based, redesign 2026-08-2
     // booking_a fully clears (its only unit); booking_b does not (unit_3
     // is still Occupied and wasn't part of this call).
     expect(res.body.finalizedBookingIds).toEqual(['booking_a']);
-    expect(mockPrisma.checkOutRecord.create).toHaveBeenCalledTimes(1);
-    expect(mockPrisma.checkOutRecord.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ bookingId: 'booking_a' }) }),
+    expect(mockPrisma.checkOutRecord.upsert).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.checkOutRecord.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ create: expect.objectContaining({ bookingId: 'booking_a' }) }),
     );
   });
 
@@ -1537,7 +1537,7 @@ describe('POST /api/v1/bookings/:bookingId/resolve — resolving a CONFIRMED (pr
       expect.objectContaining({ data: expect.objectContaining({ status: 'READY' }) }),
     );
     // READY is excluded from the VACANT_DIRTY-gated auto-housekeeping-
-    // ticket guard in applyAutomaticUnitStatusChange — no WorkOrder here.
+    // ticket guard in announceUnitStatusChange — no WorkOrder here.
     expect(mockPrisma.workOrder.create).not.toHaveBeenCalled();
   });
 

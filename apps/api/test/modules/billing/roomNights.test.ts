@@ -7,10 +7,11 @@ vi.mock('../../../src/lib/prisma.js', () => ({ prisma: db.client }));
 vi.mock('../../../src/adapters/realtime/index.js', () => ({ getRealtimeAdapter: () => ({ emit: vi.fn() }) }));
 vi.mock('../../../src/modules/units/service.js', async (original) => ({
   ...(await original<object>()),
-  applyAutomaticUnitStatusChange: vi.fn(),
+  announceUnitStatusChange: vi.fn(),
+  writeAutomaticUnitStatus: vi.fn(),
 }));
 
-const { applyAutomaticUnitStatusChange } = await import('../../../src/modules/units/service.js');
+const { writeAutomaticUnitStatus } = await import('../../../src/modules/units/service.js');
 const { createApp } = await import('../../../src/app.js');
 const { signAccessToken } = await import('../../../src/modules/auth/tokens.js');
 
@@ -25,7 +26,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-22T04:00:00Z')); // noon in Manila
   db.reset();
-  vi.mocked(applyAutomaticUnitStatusChange).mockClear();
+  vi.mocked(writeAutomaticUnitStatus).mockClear();
   db.insert('user', {
     id: 'user_1', employeeCode: 'LWW-1', fullName: 'Cashier', email: null, department: 'FRONT_OFFICE', isActive: true, mustChangePassword: false,
     roles: [{ role: { key: 'CASHIER' } }],
@@ -764,7 +765,7 @@ describe('moves at the edges', () => {
     await charge();
     await move({ confirmSplit: true });
     expect(posted('bu1')).toEqual([]);
-    expect(vi.mocked(applyAutomaticUnitStatusChange).mock.calls.map(([id, status]) => [id, status])).toEqual([['u1', 'VACANT_DIRTY'], ['u2', 'OCCUPIED']]);
+    expect(vi.mocked(writeAutomaticUnitStatus).mock.calls.map(([, id, status]) => [id, status])).toEqual([['u1', 'VACANT_DIRTY'], ['u2', 'OCCUPIED']]);
     const [old, created] = db.rows('bookingUnit');
     expect(old).toMatchObject({ releasedAt: new Date(), occupiedTo: new Date() });
     expect(created).toMatchObject({ unitId: 'u2', occupiedTo: manila('2026-12-24'), releasedAt: null });

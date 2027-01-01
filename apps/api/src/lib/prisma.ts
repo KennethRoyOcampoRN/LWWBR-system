@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { PrismaClient, type Prisma } from '@prisma/client';
 import {
   isAudited,
@@ -15,12 +16,14 @@ import { getRequestContext } from './requestContext.js';
 // so a future module can't forget to audit itself the way a per-call-site
 // convention could be forgotten.
 //
-// NOT verified against a live database from this sandbox — this
-// session's network is blocked to the hosted Supabase project (see the
-// M0 commits). The logic this depends on (auditExtension.ts) is unit
-// tested directly; the $allOperations wiring below follows Prisma's
-// documented extension API but its actual behavior against Postgres
-// needs confirming on a machine that can reach the database.
+// Inside a transaction the log row is written in that transaction (decision
+// 108). Written on a connection of its own, it outlived a change that was
+// undone, and with `connection_limit=1` it waited for the connection the
+// transaction was holding until both failed. Prisma doesn't hand an extension
+// the transaction it runs in, so `transactionInProgress` carries it.
+type Transaction = Parameters<Parameters<PrismaClient['$transaction']>[0]>[0];
+const transactionInProgress = new AsyncLocalStorage<Transaction>();
+
 function createAuditedPrismaClient() {
   const base = new PrismaClient();
 
@@ -33,11 +36,11 @@ function createAuditedPrismaClient() {
             return query(args);
           }
 
+          const db = transactionInProgress.getStore() ?? base;
           let before: unknown;
           if (needsBeforeRead(operation) && args && typeof args === 'object' && 'where' in args) {
-            // Read through `base`, not the extended client, so this
-            // lookup doesn't re-trigger this same extension.
-            const delegate = (base as unknown as Record<string, { findUnique: (args: unknown) => Promise<unknown> }>)[
+            // A read isn't audited, so this can't trigger the extension again.
+            const delegate = (db as unknown as Record<string, { findUnique: (args: unknown) => Promise<unknown> }>)[
               modelDelegateName(model)
             ];
             before = await delegate?.findUnique({ where: args.where }).catch(() => undefined);
@@ -53,7 +56,7 @@ function createAuditedPrismaClient() {
             // would drop a background write. The extra latency on every
             // mutation is the accepted cost of spec §4.4 being a hard
             // requirement, not optional.
-            await base.auditLog.create({
+            await db.auditLog.create({
               data: {
                 actorId: context.actorId,
                 action: operation.toUpperCase(),
@@ -82,9 +85,37 @@ function createAuditedPrismaClient() {
 // during local `tsx watch` dev — see spec §3.1 ("assume every request is a
 // cold start; keep the Prisma client a module singleton guarded for
 // hot-reload"). In a real serverless cold start this simply runs once.
-const globalForPrisma = globalThis as unknown as { prisma?: ReturnType<typeof createAuditedPrismaClient> };
+type AuditedClient = ReturnType<typeof createAuditedPrismaClient>;
 
-export const prisma = globalForPrisma.prisma ?? createAuditedPrismaClient();
+// While `$transaction(async (tx) => ...)` runs, everything it calls is part of
+// it, including code that uses `prisma` and code that starts a transaction
+// itself. So a service can be called from inside another's transaction: its
+// writes are undone with the rest, it sees what the transaction has written,
+// and nothing waits for a second connection (decision 108).
+function joinTransactions(client: AuditedClient): AuditedClient {
+  const start = client.$transaction.bind(client) as (work: unknown, options?: unknown) => Promise<unknown>;
+  const $transaction = (work: unknown, options?: unknown) => {
+    const current = transactionInProgress.getStore();
+    if (typeof work !== 'function') {
+      if (current) throw new Error('Inside a transaction, use $transaction(async (tx) => ...) and not a list.');
+      return start(work, options);
+    }
+    // A query starts only when it is awaited, so `work` is awaited in here.
+    return current ? work(current) : start((tx: Transaction) => transactionInProgress.run(tx, async () => await work(tx)), options);
+  };
+  return new Proxy(client, {
+    get(target, name) {
+      if (name === '$transaction') return $transaction;
+      const current = transactionInProgress.getStore();
+      const source = current && name in current ? current : target;
+      return Reflect.get(source, name, source);
+    },
+  });
+}
+
+const globalForPrisma = globalThis as unknown as { prisma?: AuditedClient };
+
+export const prisma = globalForPrisma.prisma ?? joinTransactions(createAuditedPrismaClient());
 
 if (process.env.NODE_ENV !== 'production') {
   globalForPrisma.prisma = prisma;

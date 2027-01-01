@@ -8,7 +8,8 @@ vi.mock('../../../src/lib/prisma.js', () => ({ prisma: db.client }));
 vi.mock('../../../src/adapters/realtime/index.js', () => ({ getRealtimeAdapter: () => ({ emit: vi.fn() }) }));
 vi.mock('../../../src/modules/units/service.js', async (original) => ({
   ...(await original<object>()),
-  applyAutomaticUnitStatusChange: vi.fn((id: string, status: string) => {
+  announceUnitStatusChange: vi.fn(),
+  writeAutomaticUnitStatus: vi.fn((_client: unknown, id: string, status: string) => {
     db.rows('unit').find((u) => u.id === id)!.status = status;
   }),
 }));

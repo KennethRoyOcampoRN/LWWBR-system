@@ -21,7 +21,7 @@ import { endStay } from '../bookings/endStay.js';
 import { LOGGED, lockBooking, type LogClient } from '../billing/deletionLog.js';
 import { getFolioOutstandingBalance } from '../billing/service.js';
 // Second cross-module import in this codebase (see
-// applyAutomaticUnitStatusChange's own comment below for the first,
+// writeAutomaticUnitStatus's own comment below for the first,
 // bookings -> units). Spec §7.1: "OCCUPIED -> VACANT_DIRTY happens
 // automatically on check-out and auto-creates a HOUSEKEEPING work order
 // for that unit" — WorkOrder lifecycle (referenceNo generation, the
@@ -118,14 +118,8 @@ export interface UnitStatusChange {
   version: number;
 }
 
-export async function applyAutomaticUnitStatusChange(unitId: string, toStatus: AutomaticStatus, actor: AutomaticActor): Promise<UnitStatusChange> {
-  const change = await writeAutomaticUnitStatus(prisma, unitId, toStatus, actor);
-  await announceUnitStatusChange(change, actor);
-  return change;
-}
-
-// The two halves, for a caller saving the change together with others in one
-// transaction (decision 96): write inside it, announce once it is saved.
+// In two halves, because it is always saved together with others in one
+// transaction (decisions 96, 108): write inside it, announce once it is saved.
 export async function writeAutomaticUnitStatus(
   client: Pick<typeof prisma, 'unit' | 'unitStatusEvent'>,
   unitId: string,

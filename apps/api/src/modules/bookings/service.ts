@@ -14,15 +14,15 @@ import { prisma } from '../../lib/prisma.js';
 import { currentRooms } from './currentRooms.js';
 import { endStay } from './endStay.js';
 // First real cross-module import in this codebase — see
-// applyAutomaticUnitStatusChange's own doc comment in units/service.ts
+// writeAutomaticUnitStatus's own doc comment in units/service.ts
 // for why: Unit/UnitStatusEvent lifecycle is owned there, check-in/
 // check-out are the trigger, and this avoids a second copy of the
 // version-increment / event-write / broadcast logic.
-import { announceUnitStatusChange, applyAutomaticUnitStatusChange, writeAutomaticUnitStatus, type UnitStatusChange } from '../units/service.js';
+import { announceUnitStatusChange, writeAutomaticUnitStatus, type UnitStatusChange } from '../units/service.js';
 // Spec.md §13 decision 18 (2026-11-06): checkout's own warn-but-allow
 // balance check reads the same whole-account truth the printed receipt
 // does — one computation, not two independently-maintained ones.
-import { inRoomTransaction } from '../billing/chargeSync.js';
+import { inRoomTransaction, type Tx } from '../billing/chargeSync.js';
 import { lockBooking, logBooking, LOGGED, readBookingForLog, type LogClient } from '../billing/deletionLog.js';
 import { exclusiveRoomStay } from '../billing/exclusiveChanges.js';
 import { asNotice, emptyFolio, isExclusivePlan, loadExclusiveFolio, planNewExclusive, requireExclusiveFolio, syncExclusive } from '../billing/exclusiveNights.js';
@@ -53,7 +53,7 @@ import type {
 // anymore. A Booking row now only ever comes into existence via
 // checkInBooking below, already occupying real rooms right now.
 
-// department/roles/permissions, added 2026-08-24: applyAutomaticUnitStatusChange
+// department/roles/permissions, added 2026-08-24: announceUnitStatusChange
 // needs the caller's full identity (not just id) to auto-create the
 // post-checkout HOUSEKEEPING work order via createWorkOrder, which
 // itself expects that shape. req.authUser (router.ts) already carries
@@ -66,14 +66,38 @@ interface BookingActor {
   permissions: Partial<Record<PermissionKey, PermissionScope>>;
 }
 
+// Every way a room is given out or moved goes through here (decision 108): the
+// booking and then its rooms are locked, everything is checked and saved in
+// one transaction, and only then are the screens and housekeeping told. Half of
+// it saved left a room held by a booking while the board said Ready, free to be
+// given to a second guest. `work` may use `prisma`, which joins the transaction.
+async function changeRooms<T>(
+  lock: { bookingId?: string; unitIds: string[] },
+  actor: BookingActor,
+  work: (tx: Tx, setStatus: (unitId: string, status: 'OCCUPIED' | 'VACANT_DIRTY') => Promise<void>) => Promise<T>,
+): Promise<T> {
+  const changes: UnitStatusChange[] = [];
+  const result = await inRoomTransaction(async (tx) => {
+    if (lock.bookingId) await lockBooking(tx as unknown as LogClient, lock.bookingId);
+    await lockRooms(lock.unitIds);
+    return work(tx, async (unitId, status) => void changes.push(await writeAutomaticUnitStatus(prisma, unitId, status, actor)));
+  }, LOGGED);
+  for (const change of changes) await announceUnitStatusChange(change, actor);
+  return result;
+}
+
+// Two people giving out the same room: the second waits, then finds it taken.
+async function lockRooms(unitIds: string[]) {
+  await prisma.$queryRaw`SELECT "id" FROM "Unit" WHERE "id" = ANY(${unitIds}) ORDER BY "id" FOR NO KEY UPDATE`;
+}
+
 // Spec.md §13 decision 53 (2026-12-21), item 5: "post the room charge
 // automatically on booking creation, once a plan and a room are both
 // present, through the existing postFolioCharge ROOM path — no new
 // pricing code." Called right after a BookingUnit exists, for each
-// room, once per creation call. Never allowed to fail the booking
-// itself — a guest and a room existing is the real event; the charge
-// is a convenience on top of it, and a gap here is never silent in the
-// way that matters: decision 52's own uncharged-room notice on the
+// room, once per creation call, and in the same transaction (decision 108).
+// A rule that refuses the charge never fails the booking — a guest and a
+// room existing is the real event — and the gap is never silent: decision 52's own uncharged-room notice on the
 // billing summary catches exactly this case, by design, whatever the
 // reason (no checkout date yet on a walk-up OVERNIGHT room, the chosen
 // plan not covering this room's unit type, a rate-plan mismatch against
@@ -98,9 +122,11 @@ async function tryAutoPostRoomCharge(
     );
     return warning ? { unitCode: room.unitCode, message: warning } : null;
   } catch (error) {
-    console.error(`Auto-post of room charge failed for booking ${bookingId}/unit ${room.bookingUnitId} — left uncharged:`, error);
-    const reason = error instanceof ApiError ? error.message : 'Charge it from Manage rooms.';
-    return { unitCode: room.unitCode, message: `Not charged yet — ${reason}` };
+    // Refused by a rule, such as no rate for this room: nothing was written,
+    // the guest still needs the room, and the notice says why it is uncharged.
+    // Anything else broke, and undoes the room with the charge (decision 108).
+    if (!(error instanceof ApiError) || error.code === 'CHARGES_CHANGED') throw error;
+    return { unitCode: room.unitCode, message: `Not charged yet — ${error.message}` };
   }
 }
 
@@ -255,111 +281,115 @@ export async function checkInBooking(input: CheckInBookingInput, actor: BookingA
   if (new Set(unitIds).size !== unitIds.length) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'The same unit was selected more than once.');
   }
-  await requireNoSharedNumber(input.externalBookingId, false);
-  if (input.ratePlanId && isExclusivePlan(await prisma.ratePlan.findFirst({ where: { id: input.ratePlanId } }))) {
-    throw new ApiError(422, 'EXCLUSIVE_BOOKING', 'An exclusive booking needs a checkout date and a total guest count. Create it from the Cashier page, then check it in.');
-  }
-
-  const units = await prisma.unit.findMany({ where: { id: { in: unitIds }, deletedAt: null } });
-  if (units.length !== unitIds.length) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'One or more selected units could not be found.');
-  }
-
-  for (const unit of units) {
-    // Real bug found live-testing, 2026-08-25: common areas (Beach
-    // Front, CR-Female/Male, Function Hall, Pool, Restaurant —
-    // COMMON_AREA/FACILITY) were checkable-into alongside real guest
-    // accommodations. The picker now filters these out client-side
-    // (UnitsPage.tsx), but this is the real block — same "never even
-    // try, and reject it anyway if it somehow reaches here" pairing as
-    // every other unavailable-unit check in this loop.
-    if (!isBookableUnitKind(unit.type)) {
-      throw new ApiError(422, 'UNIT_NOT_BOOKABLE', `${unit.code} is not a guest accommodation and cannot be checked in.`, {
-        unitId: unit.id,
-        unitCode: unit.code,
-        unitType: unit.type,
-      });
+  const { booking, units, roomChargeNotices } = await changeRooms({ unitIds }, actor, async (tx, setStatus) => {
+    await requireNoSharedNumber(input.externalBookingId, false);
+    if (input.ratePlanId && isExclusivePlan(await prisma.ratePlan.findFirst({ where: { id: input.ratePlanId } }))) {
+      throw new ApiError(422, 'EXCLUSIVE_BOOKING', 'An exclusive booking needs a checkout date and a total guest count. Create it from the Cashier page, then check it in.');
     }
-    if (unit.status === 'OUT_OF_ORDER' || unit.status === 'BLOCKED') {
-      throw new ApiError(
-        409,
-        'UNIT_UNAVAILABLE',
-        `${unit.code} is ${unit.status === 'OUT_OF_ORDER' ? 'out of order' : 'blocked'} and cannot be checked in.`,
-        { unitId: unit.id, unitCode: unit.code, reason: unit.status },
-      );
-    }
-    if (unit.status === 'OCCUPIED') {
-      throw new ApiError(409, 'UNIT_UNAVAILABLE', `${unit.code} is already occupied by another booking.`, {
-        unitId: unit.id,
-        unitCode: unit.code,
-        reason: 'OCCUPIED',
-      });
-    }
-    // Spec §7.5: "A unit that simply isn't READY yet at check-in raises
-    // a warning the front desk acknowledges rather than a hard block —
-    // real check-ins happen while the room is still being finished."
-    if (unit.status !== 'READY' && !input.acknowledgeNotReady) {
-      throw new ApiError(
-        409,
-        'UNIT_NOT_READY',
-        `${unit.code} is not Ready yet (currently ${unit.status}) — confirm to check in anyway.`,
-        { unitId: unit.id, unitCode: unit.code, unitStatus: unit.status },
-      );
-    }
-  }
 
-  // type/source are constants, not collected by the new form — see the
-  // Prisma schema's own comment on Booking for why they're kept rather
-  // than dropped (a later milestone may still want them).
-  const booking = await prisma.booking.create({
-    data: {
-      referenceNo: input.externalBookingId,
-      guestName: input.guestName,
-      source: 'OTHER',
-      type: 'OVERNIGHT',
-      status: 'CHECKED_IN',
-      arrivalDate: resolveManilaDate(input.checkInDate),
-      startAt: new Date(),
-      notes: input.notes,
-      createdById: actor.id,
-      ratePlanId: input.ratePlanId ?? null,
-      units: { create: input.units.map((u) => ({ unitId: u.unitId, pax: u.pax ?? null })) },
-    },
-    include: { units: true },
-  });
-
-  for (const unit of units) {
-    await applyAutomaticUnitStatusChange(unit.id, 'OCCUPIED', actor);
-  }
-
-  // Spec.md §13 decision 53, item 5: a walk-up room only auto-posts
-  // when it can actually be priced without a checkout date — true for
-  // DAY_TOUR (no night count to resolve), never true for OVERNIGHT
-  // here, since this form collects no checkout date at all (see this
-  // schema's own header comment). An OVERNIGHT walk-up room stays
-  // uncharged until the cashier supplies one from Manage Rooms — the
-  // same exception item 5 itself names.
-  const roomChargeNotices: RoomChargeNotice[] = [];
-  if (input.ratePlanId && input.chargeType === 'DAY_TOUR') {
-    for (const bu of booking.units) {
-      const unitCode = units.find((u) => u.id === bu.unitId)!.code;
-      const notice = await tryAutoPostRoomCharge(booking.id, { bookingUnitId: bu.id, unitCode }, input.ratePlanId, input.chargeType, actor);
-      if (notice) roomChargeNotices.push(notice);
+    const units = await prisma.unit.findMany({ where: { id: { in: unitIds }, deletedAt: null } });
+    if (units.length !== unitIds.length) {
+      throw new ApiError(422, 'VALIDATION_ERROR', 'One or more selected units could not be found.');
     }
-  }
 
-  await prisma.checkInRecord.create({
-    data: {
-      bookingId: booking.id,
-      checkedInAt: new Date(),
-      checkedInById: actor.id,
-      waiverSigned: input.waiverSigned,
-      wristbandsIssued: input.wristbandsIssued,
-      keyDepositAmount: input.keyDepositAmount,
-      vehiclePlate: input.vehiclePlate,
-      idPresented: input.idPresented,
-      notes: input.notes,
-    },
+    for (const unit of units) {
+      // Real bug found live-testing, 2026-08-25: common areas (Beach
+      // Front, CR-Female/Male, Function Hall, Pool, Restaurant —
+      // COMMON_AREA/FACILITY) were checkable-into alongside real guest
+      // accommodations. The picker now filters these out client-side
+      // (UnitsPage.tsx), but this is the real block — same "never even
+      // try, and reject it anyway if it somehow reaches here" pairing as
+      // every other unavailable-unit check in this loop.
+      if (!isBookableUnitKind(unit.type)) {
+        throw new ApiError(422, 'UNIT_NOT_BOOKABLE', `${unit.code} is not a guest accommodation and cannot be checked in.`, {
+          unitId: unit.id,
+          unitCode: unit.code,
+          unitType: unit.type,
+        });
+      }
+      if (unit.status === 'OUT_OF_ORDER' || unit.status === 'BLOCKED') {
+        throw new ApiError(
+          409,
+          'UNIT_UNAVAILABLE',
+          `${unit.code} is ${unit.status === 'OUT_OF_ORDER' ? 'out of order' : 'blocked'} and cannot be checked in.`,
+          { unitId: unit.id, unitCode: unit.code, reason: unit.status },
+        );
+      }
+      if (unit.status === 'OCCUPIED') {
+        throw new ApiError(409, 'UNIT_UNAVAILABLE', `${unit.code} is already occupied by another booking.`, {
+          unitId: unit.id,
+          unitCode: unit.code,
+          reason: 'OCCUPIED',
+        });
+      }
+      // Spec §7.5: "A unit that simply isn't READY yet at check-in raises
+      // a warning the front desk acknowledges rather than a hard block —
+      // real check-ins happen while the room is still being finished."
+      if (unit.status !== 'READY' && !input.acknowledgeNotReady) {
+        throw new ApiError(
+          409,
+          'UNIT_NOT_READY',
+          `${unit.code} is not Ready yet (currently ${unit.status}) — confirm to check in anyway.`,
+          { unitId: unit.id, unitCode: unit.code, unitStatus: unit.status },
+        );
+      }
+    }
+
+    // type/source are constants, not collected by the new form — see the
+    // Prisma schema's own comment on Booking for why they're kept rather
+    // than dropped (a later milestone may still want them).
+    const booking = await tx.booking.create({
+      data: {
+        referenceNo: input.externalBookingId,
+        guestName: input.guestName,
+        source: 'OTHER',
+        type: 'OVERNIGHT',
+        status: 'CHECKED_IN',
+        arrivalDate: resolveManilaDate(input.checkInDate),
+        startAt: new Date(),
+        notes: input.notes,
+        createdById: actor.id,
+        ratePlanId: input.ratePlanId ?? null,
+        units: { create: input.units.map((u) => ({ unitId: u.unitId, pax: u.pax ?? null })) },
+      },
+      include: { units: true },
+    });
+
+    for (const unit of units) {
+      await setStatus(unit.id, 'OCCUPIED');
+    }
+
+    // Spec.md §13 decision 53, item 5: a walk-up room only auto-posts
+    // when it can actually be priced without a checkout date — true for
+    // DAY_TOUR (no night count to resolve), never true for OVERNIGHT
+    // here, since this form collects no checkout date at all (see this
+    // schema's own header comment). An OVERNIGHT walk-up room stays
+    // uncharged until the cashier supplies one from Manage Rooms — the
+    // same exception item 5 itself names.
+    const roomChargeNotices: RoomChargeNotice[] = [];
+    if (input.ratePlanId && input.chargeType === 'DAY_TOUR') {
+      for (const bu of booking.units) {
+        const unitCode = units.find((u) => u.id === bu.unitId)!.code;
+        const notice = await tryAutoPostRoomCharge(booking.id, { bookingUnitId: bu.id, unitCode }, input.ratePlanId, input.chargeType, actor);
+        if (notice) roomChargeNotices.push(notice);
+      }
+    }
+
+    await prisma.checkInRecord.create({
+      data: {
+        bookingId: booking.id,
+        checkedInAt: new Date(),
+        checkedInById: actor.id,
+        waiverSigned: input.waiverSigned,
+        wristbandsIssued: input.wristbandsIssued,
+        keyDepositAmount: input.keyDepositAmount,
+        vehiclePlate: input.vehiclePlate,
+        idPresented: input.idPresented,
+        notes: input.notes,
+      },
+    });
+
+    return { booking, units, roomChargeNotices };
   });
 
   try {
@@ -461,83 +491,87 @@ export async function createPreArrivalBooking(input: CreatePreArrivalBookingInpu
   if (input.exclusiveGuests !== undefined) throw new ApiError(422, 'VALIDATION_ERROR', 'A guest count for the whole booking is only for an exclusive rate plan. Count guests per room instead.');
   if (input.units.length === 0) throw new ApiError(422, 'VALIDATION_ERROR', 'Choose at least one room.');
   if (input.units.length > 10) throw new ApiError(422, 'VALIDATION_ERROR', 'A booking can take at most 10 rooms at once.');
-  await requireNoSharedNumber(input.externalBookingId, false);
-  if (new Set(input.units.map((u) => u.unitId)).size !== input.units.length) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'The same unit was selected more than once.');
-  }
-  const occupiedFrom = resolveManilaDate(input.checkInDate);
-  const occupiedTo = resolveManilaDate(input.checkOutDate);
-  const isSameDay = occupiedTo.getTime() === occupiedFrom.getTime();
-  if (occupiedTo < occupiedFrom || (isSameDay && input.chargeType !== 'DAY_TOUR')) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'Check-out date must be after check-in date, unless this is a day tour.');
-  }
-
-  const units: Awaited<ReturnType<typeof requireAvailableUnitForNewAssignment>>[] = [];
-  for (const { unitId } of input.units) {
-    units.push(await requireAvailableUnitForNewAssignment(unitId));
-  }
-
-  if (input.ratePlanId) {
-    const plan = chosenPlan;
-    if (!plan) {
-      throw new ApiError(422, 'RATE_PLAN_INACTIVE', 'This rate plan is no longer active — pick a different one.');
+  const { booking, units, roomChargeNotices } = await changeRooms({ unitIds: input.units.map((u) => u.unitId) }, actor, async (tx, setStatus) => {
+    await requireNoSharedNumber(input.externalBookingId, false);
+    if (new Set(input.units.map((u) => u.unitId)).size !== input.units.length) {
+      throw new ApiError(422, 'VALIDATION_ERROR', 'The same unit was selected more than once.');
     }
-    if (input.chargeType === 'DAY_TOUR') {
-      await requirePlanCoversRooms(
-        plan,
-        units.map((u) => ({
-          bookingUnitId: u.id,
-          unitCode: u.code,
-          unitTypeId: u.unitTypeId,
-          unitTypeName: u.unitType.name,
-          chargeType: input.chargeType,
-        })),
-        'Booking refused',
-      );
-    } else {
-      await requireNightsPriceable(
-        units.map((u, i) => ({ unit: u, pax: input.units[i]!.pax ?? null })),
-        plan.id,
-        input.checkInDate,
-        input.checkOutDate,
-      );
+    const occupiedFrom = resolveManilaDate(input.checkInDate);
+    const occupiedTo = resolveManilaDate(input.checkOutDate);
+    const isSameDay = occupiedTo.getTime() === occupiedFrom.getTime();
+    if (occupiedTo < occupiedFrom || (isSameDay && input.chargeType !== 'DAY_TOUR')) {
+      throw new ApiError(422, 'VALIDATION_ERROR', 'Check-out date must be after check-in date, unless this is a day tour.');
     }
-  }
 
-  const booking = await prisma.booking.create({
-    data: {
-      referenceNo: input.externalBookingId,
-      guestName: input.guestName,
-      ...newBookingContact(input.guestContact),
-      source: 'OTHER',
-      type: 'OVERNIGHT',
-      status: 'CONFIRMED',
-      arrivalDate: occupiedFrom,
-      departureDate: occupiedTo,
-      startAt: new Date(),
-      notes: input.notes,
-      createdById: actor.id,
-      ratePlanId: input.ratePlanId ?? null,
-      units: { create: input.units.map((u) => ({ unitId: u.unitId, occupiedFrom, occupiedTo, pax: u.pax ?? null })) },
-    },
-    include: { units: true },
+    const units: Awaited<ReturnType<typeof requireAvailableUnitForNewAssignment>>[] = [];
+    for (const { unitId } of input.units) {
+      units.push(await requireAvailableUnitForNewAssignment(unitId));
+    }
+
+    if (input.ratePlanId) {
+      const plan = chosenPlan;
+      if (!plan) {
+        throw new ApiError(422, 'RATE_PLAN_INACTIVE', 'This rate plan is no longer active — pick a different one.');
+      }
+      if (input.chargeType === 'DAY_TOUR') {
+        await requirePlanCoversRooms(
+          plan,
+          units.map((u) => ({
+            bookingUnitId: u.id,
+            unitCode: u.code,
+            unitTypeId: u.unitTypeId,
+            unitTypeName: u.unitType.name,
+            chargeType: input.chargeType,
+          })),
+          'Booking refused',
+        );
+      } else {
+        await requireNightsPriceable(
+          units.map((u, i) => ({ unit: u, pax: input.units[i]!.pax ?? null })),
+          plan.id,
+          input.checkInDate,
+          input.checkOutDate,
+        );
+      }
+    }
+
+    const booking = await tx.booking.create({
+      data: {
+        referenceNo: input.externalBookingId,
+        guestName: input.guestName,
+        ...newBookingContact(input.guestContact),
+        source: 'OTHER',
+        type: 'OVERNIGHT',
+        status: 'CONFIRMED',
+        arrivalDate: occupiedFrom,
+        departureDate: occupiedTo,
+        startAt: new Date(),
+        notes: input.notes,
+        createdById: actor.id,
+        ratePlanId: input.ratePlanId ?? null,
+        units: { create: input.units.map((u) => ({ unitId: u.unitId, occupiedFrom, occupiedTo, pax: u.pax ?? null })) },
+      },
+      include: { units: true },
+    });
+
+    for (const unit of units) {
+      await setStatus(unit.id, 'OCCUPIED');
+    }
+
+    // Coverage is already settled above, so what can still leave a room
+    // uncharged here is a day tour under the same external ID charged on a
+    // different plan.
+    const roomChargeNotices: RoomChargeNotice[] = [];
+    if (input.ratePlanId) {
+      for (const bu of booking.units) {
+        const unitCode = units.find((u) => u.id === bu.unitId)!.code;
+        const notice = await tryAutoPostRoomCharge(booking.id, { bookingUnitId: bu.id, unitCode }, input.ratePlanId, input.chargeType, actor);
+        if (notice) roomChargeNotices.push(notice);
+      }
+    }
+
+    return { booking, units, roomChargeNotices };
   });
-
-  for (const unit of units) {
-    await applyAutomaticUnitStatusChange(unit.id, 'OCCUPIED', actor);
-  }
-
-  // Coverage is already settled above, so what can still leave a room
-  // uncharged here is a day tour under the same external ID charged on a
-  // different plan.
-  const roomChargeNotices: RoomChargeNotice[] = [];
-  if (input.ratePlanId) {
-    for (const bu of booking.units) {
-      const unitCode = units.find((u) => u.id === bu.unitId)!.code;
-      const notice = await tryAutoPostRoomCharge(booking.id, { bookingUnitId: bu.id, unitCode }, input.ratePlanId, input.chargeType, actor);
-      if (notice) roomChargeNotices.push(notice);
-    }
-  }
 
   try {
     await getRealtimeAdapter().emit('property', 'booking.status.changed', {
@@ -569,17 +603,17 @@ async function createExclusiveBooking(input: CreatePreArrivalBookingInput, plan:
   // One count or the other, never both: they could disagree.
   if (input.units.some((u) => u.pax !== undefined)) throw new ApiError(422, 'VALIDATION_ERROR', 'Guests of an exclusive booking are counted together, not per room.');
   if (new Set(input.units.map((u) => u.unitId)).size !== input.units.length) throw new ApiError(422, 'VALIDATION_ERROR', 'The same unit was selected more than once.');
-  await requireNoSharedNumber(input.externalBookingId, true);
-  const units: Awaited<ReturnType<typeof requireAvailableUnitForNewAssignment>>[] = [];
-  for (const { unitId } of input.units) units.push(await requireAvailableUnitForNewAssignment(unitId));
-
-  const stay = { from: input.checkInDate, to: input.checkOutDate };
   const guests = input.exclusiveGuests;
-  const { nights, notices } = await planNewExclusive({ fallbackPlanId: plan.id, guests, ...stay, bracket: input.bracket });
+  const { booking, notices } = await changeRooms({ unitIds: input.units.map((u) => u.unitId) }, actor, async (tx, setStatus) => {
+    await requireNoSharedNumber(input.externalBookingId, true);
+    const units: Awaited<ReturnType<typeof requireAvailableUnitForNewAssignment>>[] = [];
+    for (const { unitId } of input.units) units.push(await requireAvailableUnitForNewAssignment(unitId));
 
-  const occupiedFrom = resolveManilaDate(input.checkInDate);
-  const occupiedTo = resolveManilaDate(input.checkOutDate);
-  const booking = await inRoomTransaction(async (tx) => {
+    const stay = { from: input.checkInDate, to: input.checkOutDate };
+    const { nights, notices } = await planNewExclusive({ fallbackPlanId: plan.id, guests, ...stay, bracket: input.bracket });
+
+    const occupiedFrom = resolveManilaDate(input.checkInDate);
+    const occupiedTo = resolveManilaDate(input.checkOutDate);
     const created = await tx.booking.create({
       data: {
         referenceNo: input.externalBookingId, guestName: input.guestName, ...newBookingContact(input.guestContact),
@@ -590,9 +624,9 @@ async function createExclusiveBooking(input: CreatePreArrivalBookingInput, plan:
     });
     const folio = emptyFolio(created.id, { fallbackPlanId: plan.id, guests, start: stay.from, end: stay.to, hasRooms: units.length > 0, status: 'CONFIRMED' });
     await syncExclusive(tx, folio, nights, { id: actor.id });
-    return created;
+    for (const unit of units) await setStatus(unit.id, 'OCCUPIED');
+    return { booking: created, notices };
   });
-  for (const unit of units) await applyAutomaticUnitStatusChange(unit.id, 'OCCUPIED', actor);
 
   try {
     await getRealtimeAdapter().emit('property', 'booking.status.changed', {
@@ -622,7 +656,7 @@ async function createExclusiveBooking(input: CreatePreArrivalBookingInput, plan:
 // NO_SHOW releases the unit. A room that was booked but
 // never actually slept in isn't dirty — it goes straight back to
 // READY, not VACANT_DIRTY (no HOUSEKEEPING ticket either, the same
-// toStatus === 'VACANT_DIRTY' guard in applyAutomaticUnitStatusChange
+// toStatus === 'VACANT_DIRTY' guard in announceUnitStatusChange
 // already excludes READY from that for free). Without this release, a
 // cancelled or no-show booking would leave its unit permanently
 // OCCUPIED and unbookable — the main failure mode this design
@@ -739,7 +773,8 @@ export async function checkOutUnits(unitIds: string[], input: CheckOutBookingInp
     // let go of the room was checked too, and refused the guest who is in it.
     const current = await currentRooms([...new Set(live.flatMap((bu) => [bu.unitId, ...bu.booking.units.map((u) => u.unitId)]))], tx as unknown as typeof prisma);
     const isCurrent = (row: { id: string; unitId: string }) => current.get(row.unitId)?.id === row.id;
-    const requested = live.filter(isCurrent);
+    // In id order, as every other path locks rooms.
+    const requested = live.filter(isCurrent).sort((a, b) => (a.unitId < b.unitId ? -1 : 1));
 
     const foundUnitIds = new Set(requested.map((bu) => bu.unitId));
     if (unitIds.some((id) => !foundUnitIds.has(id))) {
@@ -971,79 +1006,86 @@ export async function searchBookings(query: SearchBookingsQuery) {
 // multi-room booking, not something this function needs to detect or
 // prevent — it only ever closes the one row it was told to move.
 export async function moveBookingUnit(bookingId: string, input: MoveBookingUnitInput, actor: BookingActor) {
-  const booking = await prisma.booking.findFirst({ where: { id: bookingId, deletedAt: null } });
-  if (!booking) {
-    throw new ApiError(404, 'NOT_FOUND', 'Booking not found');
-  }
-  if (BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY.includes(booking.status as BookingStatusKey)) {
-    throw new ApiError(422, 'INVALID_TRANSITION', 'This booking is already closed out and cannot be moved.');
-  }
+  const moved = await changeRooms({ bookingId, unitIds: [input.fromUnitId, input.toUnitId] }, actor, async (tx, setStatus) => {
+    const booking = await prisma.booking.findFirst({ where: { id: bookingId, deletedAt: null } });
+    if (!booking) {
+      throw new ApiError(404, 'NOT_FOUND', 'Booking not found');
+    }
+    if (BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY.includes(booking.status as BookingStatusKey)) {
+      throw new ApiError(422, 'INVALID_TRANSITION', 'This booking is already closed out and cannot be moved.');
+    }
 
-  const now = new Date();
-  const activeAssignment = await prisma.bookingUnit.findFirst({
-    where: { bookingId, unitId: input.fromUnitId, deletedAt: null, ...ACTIVE_BOOKING_UNIT_WHERE },
-    include: { unit: true },
-  });
-  if (!activeAssignment) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'This booking has no current, open assignment for that unit.');
-  }
-
-  const toUnit = await prisma.unit.findFirst({ where: { id: input.toUnitId, deletedAt: null }, include: { unitType: true } });
-  if (!toUnit) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'The destination unit could not be found.');
-  }
-  if (!isBookableUnitKind(toUnit.type)) {
-    throw new ApiError(422, 'UNIT_NOT_BOOKABLE', `${toUnit.code} is not a guest accommodation and cannot be moved into.`);
-  }
-  if (toUnit.status === 'OUT_OF_ORDER' || toUnit.status === 'BLOCKED' || toUnit.status === 'OCCUPIED') {
-    throw new ApiError(409, 'UNIT_UNAVAILABLE', `${toUnit.code} is not available to move into (currently ${toUnit.status}).`, {
-      unitId: toUnit.id,
-      unitCode: toUnit.code,
-      reason: toUnit.status,
+    const now = new Date();
+    const activeAssignment = await prisma.bookingUnit.findFirst({
+      where: { bookingId, unitId: input.fromUnitId, deletedAt: null, ...ACTIVE_BOOKING_UNIT_WHERE },
+      include: { unit: true },
     });
-  }
+    if (!activeAssignment) {
+      throw new ApiError(422, 'VALIDATION_ERROR', 'This booking has no current, open assignment for that unit.');
+    }
 
-  const folio = booking.ratePlanId ? await loadExclusiveFolio(bookingId) : null;
-  if (folio) {
-    // No split and nothing to charge: the resort's price doesn't depend on
-    // the room.
-    const today = manilaDateKey(now);
-    const from = folio.start > today ? folio.start : today;
-    await inRoomTransaction(async (tx) => {
+    const toUnit = await prisma.unit.findFirst({ where: { id: input.toUnitId, deletedAt: null }, include: { unitType: true } });
+    if (!toUnit) {
+      throw new ApiError(422, 'VALIDATION_ERROR', 'The destination unit could not be found.');
+    }
+    if (!isBookableUnitKind(toUnit.type)) {
+      throw new ApiError(422, 'UNIT_NOT_BOOKABLE', `${toUnit.code} is not a guest accommodation and cannot be moved into.`);
+    }
+    if (toUnit.status === 'OUT_OF_ORDER' || toUnit.status === 'BLOCKED' || toUnit.status === 'OCCUPIED') {
+      throw new ApiError(409, 'UNIT_UNAVAILABLE', `${toUnit.code} is not available to move into (currently ${toUnit.status}).`, {
+        unitId: toUnit.id,
+        unitCode: toUnit.code,
+        reason: toUnit.status,
+      });
+    }
+
+    const folio = booking.ratePlanId ? await loadExclusiveFolio(bookingId) : null;
+    if (folio) {
+      // No split and nothing to charge: the resort's price doesn't depend on
+      // the room.
+      const today = manilaDateKey(now);
+      const from = folio.start > today ? folio.start : today;
       await tx.bookingUnit.update({ where: { id: activeAssignment.id }, data: { releasedAt: now, occupiedTo: from > today ? resolveManilaDate(from) : now } });
       await tx.bookingUnit.create({
         data: { bookingId, unitId: toUnit.id, occupiedFrom: from > today ? resolveManilaDate(from) : now, occupiedTo: resolveManilaDate(folio.end), pax: null },
       });
+      await setMoveStatuses(activeAssignment.unitId, toUnit.id, setStatus);
+      return { booking, fromUnit: activeAssignment.unit, toUnit, notices: [] as RoomChargeNotice[], now };
+    }
+
+    const move = await planRoomMove({
+      bookingId,
+      bookingUnitId: activeAssignment.id,
+      toUnit,
+      now,
+      isUnchargedDayTour: input.chargeType === 'DAY_TOUR',
+      withoutSplit: input.moveWithoutSplit,
     });
-    return finishRoomMove(booking, activeAssignment.unit, toUnit, [], now, actor);
-  }
+    if (move.proposal && !input.confirmSplit) {
+      throw new ApiError(409, 'ROOM_MOVE_SPLIT', `${describeRoomMove(move.proposal)} Confirm to move this guest.`, move.proposal);
+    }
 
-  const move = await planRoomMove({
-    bookingId,
-    bookingUnitId: activeAssignment.id,
-    toUnit,
-    now,
-    isUnchargedDayTour: input.chargeType === 'DAY_TOUR',
-    withoutSplit: input.moveWithoutSplit,
-  });
-  if (move.proposal && !input.confirmSplit) {
-    throw new ApiError(409, 'ROOM_MOVE_SPLIT', `${describeRoomMove(move.proposal)} Confirm to move this guest.`, move.proposal);
-  }
-
-  // The move and its charges succeed or fail together: a moved guest with
-  // an uncorrected charge is the double billing this exists to stop.
-  await inRoomTransaction(async (tx) => {
+    // The move and its charges succeed or fail together: a moved guest with
+    // an uncorrected charge is the double billing this exists to stop.
     await tx.bookingUnit.update({ where: { id: activeAssignment.id }, data: { releasedAt: now, occupiedTo: now } });
     const created = await tx.bookingUnit.create({
       data: { bookingId, unitId: toUnit.id, occupiedFrom: move.occupiedFrom, occupiedTo: move.occupiedTo, pax: activeAssignment.pax },
     });
     await move.applyCharges(tx, created.id, { id: actor.id });
-  });
 
-  return finishRoomMove(booking, activeAssignment.unit, toUnit, move.notices, now, actor);
+    await setMoveStatuses(activeAssignment.unitId, toUnit.id, setStatus);
+    return { booking, fromUnit: activeAssignment.unit, toUnit, notices: move.notices, now };
+  });
+  return announceRoomMove(moved.booking, moved.fromUnit, moved.toUnit, moved.notices, moved.now, actor);
 }
 
-async function finishRoomMove(
+async function setMoveStatuses(fromUnitId: string, toUnitId: string, setStatus: (unitId: string, status: 'OCCUPIED' | 'VACANT_DIRTY') => Promise<void>) {
+  // Someone else may be in the room this booking never let go of.
+  if (!(await currentRooms([fromUnitId])).has(fromUnitId)) await setStatus(fromUnitId, 'VACANT_DIRTY');
+  await setStatus(toUnitId, 'OCCUPIED');
+}
+
+async function announceRoomMove(
   booking: { id: string; referenceNo: string; status: string },
   fromUnit: { id: string; code: string },
   toUnit: { id: string; code: string },
@@ -1051,10 +1093,6 @@ async function finishRoomMove(
   now: Date,
   actor: BookingActor,
 ) {
-  // Someone else may be in the room this booking never let go of.
-  if (!(await currentRooms([fromUnit.id])).has(fromUnit.id)) await applyAutomaticUnitStatusChange(fromUnit.id, 'VACANT_DIRTY', actor);
-  await applyAutomaticUnitStatusChange(toUnit.id, 'OCCUPIED', actor);
-
   try {
     await getRealtimeAdapter().emit('property', 'booking.status.changed', {
       entityId: booking.id,
@@ -1096,34 +1134,38 @@ function resolveAddedRoomStay(
 // unit goes OCCUPIED the same way. For a room that joins the group after
 // the booking was made; rooms known up front go in at creation.
 export async function addUnitToBooking(bookingId: string, input: AddUnitToBookingInput, actor: BookingActor) {
-  const booking = await prisma.booking.findFirst({ where: { id: bookingId, deletedAt: null } });
-  if (!booking) {
-    throw new ApiError(404, 'NOT_FOUND', 'Booking not found');
-  }
-  if (BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY.includes(booking.status as BookingStatusKey)) {
-    throw new ApiError(422, 'INVALID_TRANSITION', 'This booking is already closed out — a room cannot be added to it.');
-  }
+  const { booking, unit, now, roomChargeNotices } = await changeRooms({ bookingId, unitIds: [input.unitId] }, actor, async (tx, setStatus) => {
+    const booking = await prisma.booking.findFirst({ where: { id: bookingId, deletedAt: null } });
+    if (!booking) {
+      throw new ApiError(404, 'NOT_FOUND', 'Booking not found');
+    }
+    if (BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY.includes(booking.status as BookingStatusKey)) {
+      throw new ApiError(422, 'INVALID_TRANSITION', 'This booking is already closed out — a room cannot be added to it.');
+    }
 
-  if (booking.ratePlanId && (await loadExclusiveFolio(bookingId))) {
-    throw new ApiError(422, 'EXCLUSIVE_BOOKING', 'This is an exclusive booking. Use "Assign rooms" in Manage rooms.');
-  }
+    if (booking.ratePlanId && (await loadExclusiveFolio(bookingId))) {
+      throw new ApiError(422, 'EXCLUSIVE_BOOKING', 'This is an exclusive booking. Use "Assign rooms" in Manage rooms.');
+    }
 
-  const unit = await requireAvailableUnitForNewAssignment(input.unitId);
-  const now = new Date();
-  const { occupiedFrom, occupiedTo } = resolveAddedRoomStay(booking, input.chargeType, now);
-  const bookingUnit = await prisma.bookingUnit.create({
-    data: { bookingId, unitId: unit.id, occupiedFrom, occupiedTo, pax: input.pax ?? null },
+    const unit = await requireAvailableUnitForNewAssignment(input.unitId);
+    const now = new Date();
+    const { occupiedFrom, occupiedTo } = resolveAddedRoomStay(booking, input.chargeType, now);
+    const bookingUnit = await tx.bookingUnit.create({
+      data: { bookingId, unitId: unit.id, occupiedFrom, occupiedTo, pax: input.pax ?? null },
+    });
+    await setStatus(unit.id, 'OCCUPIED');
+
+    // Unlike creation, a plan with no rate for this room doesn't refuse
+    // the room: the guest needs it either way, and the notice says why it
+    // is still uncharged.
+    const roomChargeNotices: RoomChargeNotice[] = [];
+    if (booking.ratePlanId && (input.chargeType === 'DAY_TOUR' || occupiedTo)) {
+      const notice = await tryAutoPostRoomCharge(bookingId, { bookingUnitId: bookingUnit.id, unitCode: unit.code }, booking.ratePlanId, input.chargeType, actor);
+      if (notice) roomChargeNotices.push(notice);
+    }
+
+    return { booking, unit, now, roomChargeNotices };
   });
-  await applyAutomaticUnitStatusChange(unit.id, 'OCCUPIED', actor);
-
-  // Unlike creation, a plan with no rate for this room doesn't refuse
-  // the room: the guest needs it either way, and the notice says why it
-  // is still uncharged.
-  const roomChargeNotices: RoomChargeNotice[] = [];
-  if (booking.ratePlanId && (input.chargeType === 'DAY_TOUR' || occupiedTo)) {
-    const notice = await tryAutoPostRoomCharge(bookingId, { bookingUnitId: bookingUnit.id, unitCode: unit.code }, booking.ratePlanId, input.chargeType, actor);
-    if (notice) roomChargeNotices.push(notice);
-  }
 
   try {
     await getRealtimeAdapter().emit('property', 'booking.status.changed', {
@@ -1145,21 +1187,22 @@ export async function addUnitToBooking(bookingId: string, input: AddUnitToBookin
 // record who is where and change nothing on the bill (decision 84). Giving
 // them out is the check-in: rooms wait until the guest is here (decision 104).
 export async function assignExclusiveRooms(bookingId: string, input: AssignExclusiveRoomsInput, actor: BookingActor) {
-  const folio = await requireExclusiveFolio(bookingId);
-  if (BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY.includes(folio.status as BookingStatusKey)) {
-    throw new ApiError(422, 'INVALID_TRANSITION', 'This booking is already closed out — a room cannot be added to it.');
-  }
-  if (new Set(input.unitIds).size !== input.unitIds.length) throw new ApiError(422, 'VALIDATION_ERROR', 'The same unit was selected more than once.');
-  const units: Awaited<ReturnType<typeof requireAvailableUnitForNewAssignment>>[] = [];
-  for (const id of input.unitIds) units.push(await requireAvailableUnitForNewAssignment(id));
+  const { folio, units } = await changeRooms({ bookingId, unitIds: input.unitIds }, actor, async (tx, setStatus) => {
+    const folio = await requireExclusiveFolio(bookingId);
+    if (BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY.includes(folio.status as BookingStatusKey)) {
+      throw new ApiError(422, 'INVALID_TRANSITION', 'This booking is already closed out — a room cannot be added to it.');
+    }
+    if (new Set(input.unitIds).size !== input.unitIds.length) throw new ApiError(422, 'VALIDATION_ERROR', 'The same unit was selected more than once.');
+    const units: Awaited<ReturnType<typeof requireAvailableUnitForNewAssignment>>[] = [];
+    for (const id of input.unitIds) units.push(await requireAvailableUnitForNewAssignment(id));
 
-  const stay = exclusiveRoomStay(folio);
-  const dates = { occupiedFrom: resolveManilaDate(stay.from), occupiedTo: resolveManilaDate(stay.to) };
-  await inRoomTransaction(async (tx) => {
+    const stay = exclusiveRoomStay(folio);
+    const dates = { occupiedFrom: resolveManilaDate(stay.from), occupiedTo: resolveManilaDate(stay.to) };
     for (const u of units) await tx.bookingUnit.create({ data: { bookingId, unitId: u.id, ...dates, pax: null } });
     await tx.booking.updateMany({ where: { id: bookingId, status: 'CONFIRMED' }, data: { status: 'CHECKED_IN' } });
+    for (const u of units) await setStatus(u.id, 'OCCUPIED');
+    return { folio, units };
   });
-  for (const u of units) await applyAutomaticUnitStatusChange(u.id, 'OCCUPIED', actor);
 
   const booking = await getBooking(bookingId);
   try {

@@ -219,9 +219,9 @@ export async function syncCharges(tx: Tx, target: ChargeTarget, desired: NightRa
   return written;
 }
 
-export async function inRoomTransaction<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
+export async function inRoomTransaction<T>(work: (tx: Tx) => Promise<T>, options?: { timeout: number; maxWait: number }): Promise<T> {
   try {
-    return await prisma.$transaction((tx) => work(tx as Tx));
+    return await prisma.$transaction((tx) => work(tx as Tx), options);
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2002' || error.code === 'P2025')) {
       throw new ApiError(409, 'CHARGES_CHANGED', "Someone else just changed this booking's charges. Reload the page and try again.");

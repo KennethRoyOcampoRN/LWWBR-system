@@ -13,9 +13,10 @@ export async function endStay(
 ) {
   const leftovers = await tx.bookingUnit.findMany({ where: { bookingId, deletedAt: null, releasedAt: null }, select: { id: true } });
   for (const { id } of leftovers) await tx.bookingUnit.update({ where: { id }, data: { releasedAt: now, occupiedTo: now } });
-  await tx.checkOutRecord.create({
-    data: { bookingId, checkedOutAt: now, checkedOutById: actor.id, damagesNoted: details.damagesNoted, depositRefunded: details.depositRefunded },
-  });
+  // A check-out that failed partway before decision 107 could leave its record
+  // behind on a booking still checked in, which then could never be ended.
+  const record = { checkedOutAt: now, checkedOutById: actor.id, damagesNoted: details.damagesNoted, depositRefunded: details.depositRefunded };
+  await tx.checkOutRecord.upsert({ where: { bookingId }, create: { bookingId, ...record }, update: record });
   // endAt is the actual departure, not the planned one.
   await tx.booking.update({ where: { id: bookingId }, data: { status: 'CHECKED_OUT', endAt: now } });
 }
