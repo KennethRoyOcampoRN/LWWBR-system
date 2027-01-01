@@ -10035,7 +10035,9 @@ WHERE b.status = 'CHECKED_IN' AND b."deletedAt" IS NULL AND NOT EXISTS (
 database change. Update as usual: stop the service, `git pull`, `npm run build`, start it.
 The Check out button is in Units, on the room's card, not in Billing.
 
-If the second query under decision 107 lists a booking, end it like this after updating:
+If the second query under decision 107 lists a booking, **change nothing and send the rows to
+the developer first**. Each one is walked through separately, since a step can touch the bill.
+For reference, after updating:
 
 1. Open it in Billing, then "Manage rooms". For an exclusive booking whose dates have passed,
    first change its checkout date to tomorrow. Nights are added to the bill for now.
