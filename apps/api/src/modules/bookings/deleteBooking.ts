@@ -2,6 +2,7 @@ import { BOOKING_STATUSES_NOT_BILLED } from '@lwwbr/shared';
 import { getRealtimeAdapter } from '../../adapters/realtime/index.js';
 import { ApiError } from '../../lib/apiError.js';
 import { prisma } from '../../lib/prisma.js';
+import { currentRooms } from './currentRooms.js';
 import { fingerprint, lockBooking, logBooking, LOGGED, readBookingForLog, type BookingForLog, type LogClient } from '../billing/deletionLog.js';
 import { announceUnitStatusChange, writeAutomaticUnitStatus, type UnitStatusChange } from '../units/service.js';
 import type { DeleteBookingInput } from './schema.js';
@@ -54,9 +55,12 @@ export async function previewBookingDeletion(id: string) {
 export async function releaseRooms(tx: LogClient, held: BookingForLog['held'], toStatus: 'READY' | 'VACANT_DIRTY', actor: Actor) {
   const now = new Date();
   const changes: UnitStatusChange[] = [];
+  const current = await currentRooms(held.map((room) => room.unit.id), tx as unknown as typeof prisma);
   for (const room of held) {
     await tx.bookingUnit.update({ where: { id: room.id }, data: { releasedAt: now, occupiedTo: now } });
-    if (room.unit.status === 'OCCUPIED') changes.push(await writeAutomaticUnitStatus(tx, room.unit.id, toStatus, actor));
+    // Someone else may be in it by now.
+    const isTheirs = (current.get(room.unit.id)?.id ?? room.id) === room.id;
+    if (isTheirs && room.unit.status === 'OCCUPIED') changes.push(await writeAutomaticUnitStatus(tx, room.unit.id, toStatus, actor));
   }
   return changes;
 }

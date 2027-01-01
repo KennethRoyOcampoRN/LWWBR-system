@@ -10003,3 +10003,11 @@ themselves, unless someone picked the date. If midnight passes while a check-in 
 typed, the form says the date moved. Reports clears yesterday's figures when it does.
 Reference numbers such as `WO-261228-0001` now carry the day in Manila. Older ones stay as
 they are: don't correct them.
+
+**Exclusive check-out, panels under the strip, and the Stock log (decisions 104 to 106,
+2026-12-28).** No database change. Assigning rooms to an exclusive booking now checks the
+guest in. One already given its rooms but still "Awaiting arrival" needs "Check in guest"
+pressed once in Billing. A room that refused to check out while its card said "Checked in"
+will check out. Its older booking stays open: find it in the room's Bookings list and delete
+it if it was a mistake. To add stock items, give someone the Stock Manager role on the Users
+page; no other role can, System Admin included.

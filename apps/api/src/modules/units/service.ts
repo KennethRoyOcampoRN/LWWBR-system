@@ -1,7 +1,6 @@
 import { TZDate } from '@date-fns/tz';
 import { Prisma } from '@prisma/client';
 import {
-  BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY,
   canOverrideAutomaticTransition,
   getTransition,
   type BookingStatusKey,
@@ -16,6 +15,7 @@ import { getRealtimeAdapter } from '../../adapters/realtime/index.js';
 import { ApiError } from '../../lib/apiError.js';
 import { logAudit } from '../../lib/auditLog.js';
 import { prisma } from '../../lib/prisma.js';
+import { currentRooms } from '../bookings/currentRooms.js';
 // Second cross-module import in this codebase (see
 // applyAutomaticUnitStatusChange's own comment below for the first,
 // bookings -> units). Spec §7.1: "OCCUPIED -> VACANT_DIRTY happens
@@ -349,49 +349,18 @@ export async function listUnits(): Promise<UnitSummaryWithNote[]> {
   // bookings/service.ts, reused here rather than re-derived — only
   // CANCELLED/CHECKED_OUT/NO_SHOW are excluded.
   //
-  // Correction, caught in review 2026-11-05 (spec.md §13 decision 16):
-  // this used to also claim a unit can never have two simultaneously-
-  // active BookingUnit rows, so "the" current booking per unit was
-  // always well-defined — true before moveBookingUnit existed. After a
-  // room move, a unit has one *released* row (whoever moved out) and
-  // one *live* row (whoever's there now), both potentially matching a
-  // non-excluded booking. Without a releasedAt filter, the Map built
-  // below keys by unitId and the last matching row wins arbitrarily —
-  // the unit card could show the wrong guest's name and booking ID,
-  // exactly the field the client asked to put on every card.
-  // releasedAt: null (BookingUnit's own schema comment) is the one
-  // date-independent way to tell "the live assignment" apart from one
-  // that's been moved away from.
-  const occupiedUnitIds = units.filter((u) => u.status === 'OCCUPIED').map((u) => u.id);
-  const activeBookingUnits =
-    occupiedUnitIds.length === 0
-      ? []
-      : await prisma.bookingUnit.findMany({
-          where: {
-            unitId: { in: occupiedUnitIds },
-            deletedAt: null,
-            releasedAt: null,
-            booking: { deletedAt: null, status: { notIn: [...BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY] } },
-          },
-          select: { unitId: true, booking: { select: { id: true, referenceNo: true, guestName: true, status: true } } },
-        });
-  const currentBookingByUnitId = new Map(
-    activeBookingUnits.map((bu) => [
-      bu.unitId,
-      {
-        bookingId: bu.booking.id,
-        referenceNo: bu.booking.referenceNo,
-        guestName: bu.booking.guestName,
-        status: bu.booking.status as BookingStatusKey,
-      },
-    ]),
-  );
+  // See currentRooms for what happens when two bookings hold one room.
+  const current = await currentRooms(units.filter((u) => u.status === 'OCCUPIED').map((u) => u.id));
+  const currentBookingOf = (unitId: string): UnitCurrentBooking | null => {
+    const booking = current.get(unitId)?.booking;
+    return booking ? { bookingId: booking.id, referenceNo: booking.referenceNo, guestName: booking.guestName, status: booking.status as BookingStatusKey } : null;
+  };
 
   return units.map((u) => ({
     ...u,
     status: u.status as UnitStatusKey,
     latestNote: latestByUnitId.get(u.id)?.note ?? null,
-    currentBooking: currentBookingByUnitId.get(u.id) ?? null,
+    currentBooking: currentBookingOf(u.id),
   }));
 }
 

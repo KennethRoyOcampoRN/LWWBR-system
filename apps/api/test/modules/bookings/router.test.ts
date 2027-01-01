@@ -146,6 +146,7 @@ function bookingUnitRow(unitId: string, booking: ReturnType<typeof fakeBookingWi
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockPrisma.bookingUnit.findMany.mockReset().mockResolvedValue([]);
   mockPrisma.auditLog.findFirst.mockResolvedValue(null);
   mockPrisma.auditLog.count.mockResolvedValue(0);
   mockPrisma.auditLog.findMany.mockResolvedValue([]);
@@ -657,7 +658,9 @@ describe('POST /api/v1/bookings/checkout — checklist-based, redesign 2026-08-2
       { unitId: 'unit_1', code: 'R01', status: 'OCCUPIED' },
       { unitId: 'unit_2', code: 'R02', status: 'OCCUPIED' },
     ]);
-    mockPrisma.bookingUnit.findMany.mockResolvedValue([bookingUnitRow('unit_1', booking)]);
+    mockPrisma.bookingUnit.findMany
+      .mockResolvedValueOnce([bookingUnitRow('unit_1', booking)])
+      .mockResolvedValue([bookingUnitRow('unit_1', booking), bookingUnitRow('unit_2', booking)]);
     mockPrisma.unit.findFirst.mockResolvedValue(fakeUnitForTransition({ status: 'OCCUPIED' }));
 
     const res = await request(createApp()).post('/api/v1/bookings/checkout').set('Cookie', authCookie()).send({ unitIds: ['unit_1'] });
@@ -684,7 +687,9 @@ describe('POST /api/v1/bookings/checkout — checklist-based, redesign 2026-08-2
       { unitId: 'unit_2', code: 'R02', status: 'OCCUPIED' },
       { unitId: 'unit_3', code: 'R03', status: 'OCCUPIED' },
     ]);
-    mockPrisma.bookingUnit.findMany.mockResolvedValue([bookingUnitRow('unit_1', booking)]);
+    mockPrisma.bookingUnit.findMany
+      .mockResolvedValueOnce([bookingUnitRow('unit_1', booking)])
+      .mockResolvedValue([bookingUnitRow('unit_1', booking), bookingUnitRow('unit_2', booking), bookingUnitRow('unit_3', booking)]);
     mockPrisma.unit.findFirst.mockResolvedValue(fakeUnitForTransition({ status: 'OCCUPIED' }));
     mockPrisma.bookingUnit.update.mockResolvedValue({});
 
@@ -731,11 +736,11 @@ describe('POST /api/v1/bookings/checkout — checklist-based, redesign 2026-08-2
       { unitId: 'unit_2', code: 'R02', status: 'OCCUPIED' },
       { unitId: 'unit_3', code: 'R03', status: 'OCCUPIED' },
     ]);
-    mockPrisma.bookingUnit.findMany.mockResolvedValue([
+    mockPrisma.bookingUnit.findMany.mockResolvedValueOnce([
       bookingUnitRow('unit_1', bookingA),
       bookingUnitRow('unit_2', bookingB),
       // unit_3 (also under booking_b) is NOT part of this checkout call.
-    ]);
+    ]).mockResolvedValue([bookingUnitRow('unit_1', bookingA), bookingUnitRow('unit_2', bookingB), bookingUnitRow('unit_3', bookingB)]);
     mockPrisma.unit.findFirst.mockImplementation(({ where }: { where: { id: string } }) =>
       Promise.resolve(fakeUnitForTransition({ id: where.id, status: 'OCCUPIED' })),
     );

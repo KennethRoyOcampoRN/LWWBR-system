@@ -1266,15 +1266,14 @@ describe('BillingPage', () => {
     // own field (decision 23 made it unconditional) — Take Payment
     // renders first in DOM order, so the Add-discount form's is index 1.
     await user.type(screen.getByLabelText('What the receipt will say'), 'Downpayment');
-    await user.type(screen.getAllByLabelText('Amount')[1]!, '500');
+    await user.type(screen.getAllByLabelText('Amount')[0]!, '500');
     await user.click(screen.getAllByRole('button', { name: 'Add discount' }).at(-1)!);
 
     await waitFor(() => expect(screen.getAllByText(/-₱500\.00/).length).toBeGreaterThan(0));
     await user.click(screen.getAllByRole('button', { name: 'Edit' })[0]!);
 
-    // Now [Take Payment, edit dialog, Add-deduction form] — the edit
-    // dialog's own field is still index 1, same slot as before.
-    const amountField = (await screen.findAllByLabelText('Amount'))[1]!;
+    // Now [the edit form, the add form, Take Payment].
+    const amountField = (await screen.findAllByLabelText('Amount'))[0]!;
     await user.clear(amountField);
     await user.type(amountField, '600');
     expect(screen.queryByLabelText('Reason')).not.toBeInTheDocument();
@@ -1374,11 +1373,11 @@ describe('BillingPage', () => {
 
     // Record GCash: it counts the same way (decision 99).
     // "Amount" is ambiguous again now that "Add discount" is also open
-    // — the Take Payment panel's own field is first in DOM order.
+    // — Take Payment's own field is last, below the panel.
     postedPaymentBody = null;
     await user.selectOptions(screen.getByLabelText('Method'), 'GCASH');
-    await user.clear(screen.getAllByLabelText('Amount')[0]!);
-    await user.type(screen.getAllByLabelText('Amount')[0]!, '1000');
+    await user.clear(screen.getAllByLabelText('Amount').at(-1)!);
+    await user.type(screen.getAllByLabelText('Amount').at(-1)!, '1000');
     await user.type(screen.getByLabelText(/reference/i), 'GC-1');
     await user.click(screen.getByRole('button', { name: 'Record payment' }));
 

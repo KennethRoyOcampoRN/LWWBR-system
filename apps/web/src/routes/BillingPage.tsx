@@ -903,18 +903,24 @@ export function BillingPage() {
     setHighlightedRoomId(bookingUnitId);
   }
 
-  // On a small screen the panel opens below the fold, which looked like
-  // nothing had happened (decision 88). Not when jumping to one room: that
-  // scrolls to the room itself.
+  // The panels are near the top now, so opening one usually needs no scroll,
+  // and a jump would take the strip away (decision 105). Only when the
+  // buttons are out of sight, or so low that the panel would open unseen.
+  function showPanels() {
+    const top = panelBar.current?.getBoundingClientRect().top ?? 0;
+    if (top < 0 || top > window.innerHeight * 0.6) panelBar.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }
+
+  // Not when jumping to one room: that scrolls to the room itself.
   useEffect(() => {
-    if (rightPanel && !highlightedRoomId) panelBar.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    if (rightPanel && !highlightedRoomId) showPanels();
     // Only when a panel opens, not when a room's highlight fades.
   }, [rightPanel]);
 
   function goTo(part: ProgressKey, state: string) {
     if (part === 'room') {
       if (firstUnchargedRoom) return goToUnchargedRoom(firstUnchargedRoom.id);
-      if (rightPanel === 'manageRooms') return panelBar.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      if (rightPanel === 'manageRooms') return showPanels();
       return setRightPanel('manageRooms');
     }
     if (part === 'payment' && state === 'waiting') return setRightPanel('paymentHistory');
@@ -1667,14 +1673,14 @@ export function BillingPage() {
           appearing instead on its own receipt's card in the always-
           visible stack to the right — nothing to badge, because
           nothing is ambiguous.
-          Three regions: (1) this top row — guest/rooms/booking and
+          Three regions, under the strip and its panels: (1) the top row — guest/rooms/booking and
           the whole-account Amount due (outstandingBalance, decisions
           23/24 — kept, not retired: the client's own sample receipt
           is issued *with* a balance outstanding, so the account-wide
           number has to keep meaning something even after a receipt
           exists) with its own totals bridge beneath it, beside Take
           Payment, unconditional, never a toggle. (2) the button bar,
-          full width, holding what's left: Add charge/Add discount/
+          above that row since decision 105, holding what's left: Add charge/Add discount/
           Manage rooms/Dates on receipt/Payment history — Print Receipt
           and Past Receipts aren't here, because issuing now lives
           directly in "Next receipt" below (it *is* the next
@@ -1690,6 +1696,7 @@ export function BillingPage() {
           always visible, each card self-contained. */}
       {preview !== 'loading' && preview !== 'error' && booking !== 'loading' && booking !== 'error' && (
         <>
+          <div className="flex flex-col gap-3">
           <BookingProgress
             input={{
               rooms: roomNights && {
@@ -1710,361 +1717,9 @@ export function BillingPage() {
             }}
             onGo={goTo}
           />
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
-            <Card>
-              <div className="flex flex-col gap-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="text-lg font-semibold text-ink">{booking.guestName}</p>
-                    <p className="text-sm text-ink-secondary">
-                      {exclusive && `Whole resort, ${exclusive.guests} guests · `}
-                      {activeUnits.length > 0 ? activeUnits.map((u) => u.unit.code).join(', ') : exclusive ? 'No rooms assigned yet' : 'No rooms held'} · Booking{' '}
-                      {booking.referenceNo}
-                      <span role="status" className="ml-2 text-xs text-ink-muted">
-                        {guestContact.saveState === 'saving' ? 'Saving details…' : guestContact.saveState === 'saved' ? 'Details saved' : ''}
-                      </span>
-                    </p>
-                  </div>
-                  <StatusBadge variant={BOOKING_STATUS_BADGE_VARIANT[booking.status]}>
-                    {BOOKING_STATUS_LABELS[booking.status]}
-                  </StatusBadge>
-                </div>
-                {resultAt('summary')}
-                <GuestContactLines contact={guestContact} />
-                {/* Spec.md §13 decision 29 (2026-11-15): the client's own
-                    words — "very noteworthy which is selected on the
-                    top" — this is the single biggest determinant of
-                    what the guest pays, so it sits beside "Amount due,"
-                    not tucked inside Manage rooms (which only ever
-                    consumes this same selection). One plan for the
-                    whole booking, not per room — spec.md §13 decision
-                    53: now a real server call (switchRatePlan), not a
-                    local setState, since changing it re-prices every
-                    live room's charge. */}
-                {ratePlanOptions.length > 0 && (
-                  <div className="flex flex-col gap-1 rounded-lg border-2 border-brand-300 bg-brand-50 p-3">
-                    <label htmlFor="rate-plan-select" className="text-xs font-semibold uppercase tracking-wide text-brand-700">
-                      Rate plan
-                    </label>
-                    <select
-                      id="rate-plan-select"
-                      className={INPUT_CLASSES}
-                      value={selectedRatePlanId ?? ''}
-                      disabled={switchingPlan}
-                      onChange={(e) => {
-                        if (e.target.value) void switchRatePlan(e.target.value);
-                      }}
-                    >
-                      {!selectedRatePlanId && <option value="">Select…</option>}
-                      {ratePlanOptions.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                          {p.kind === 'EXCLUSIVE' ? ' — exclusive, whole resort' : ''}
-                          {p.uncoveredUnits.length > 0
-                            ? ` — no rate for ${p.uncoveredUnits.map((u) => u.unitCode).join(', ')}`
-                            : ''}
-                        </option>
-                      ))}
-                    </select>
-                    {/* Spec.md §13 decision 53: a hint, not an auto-
-                        selection — Booking.ratePlanId only ever changes
-                        through switchRatePlan, including the very first
-                        choice, so the suggestion is something the
-                        cashier picks, never something that silently
-                        applies itself. */}
-                    {!selectedRatePlanId && suggestedRatePlanId && (
-                      <p className="text-xs text-brand-700">
-                        Suggested: {ratePlanOptions.find((p) => p.id === suggestedRatePlanId)?.name ?? ''}
-                      </p>
-                    )}
-                    {selectedRatePlanId && nightsOnOtherPlans > 0 && (
-                      <div className="flex flex-col items-start gap-1 text-xs text-brand-700">
-                        <p>
-                          This plan prices {allNights.length - nightsOnOtherPlans} of {allNights.length} nights. The others use the plan for their own dates, or one
-                          picked by hand.
-                        </p>
-                        <button type="button" disabled={switchingPlan} onClick={() => void switchRatePlan(selectedRatePlanId, true)} className="font-medium underline">
-                          Use this plan for all nights
-                        </button>
-                      </div>
-                    )}
-                    {switchingPlan && <p className="text-xs text-ink-secondary">Switching plan…</p>}
-                  </div>
-                )}
-                {ratePlanLoadError && (
-                  <p role="alert" className="text-sm font-medium text-danger-600">
-                    {ratePlanLoadError}
-                  </p>
-                )}
-                {planSwitchError && (
-                  <p role="alert" className="text-sm font-medium text-danger-600">
-                    {planSwitchError}
-                  </p>
-                )}
-                {planSwitchQuestion && (
-                  <ExclusivePrompt
-                    key={JSON.stringify(planSwitchQuestion.question)}
-                    question={planSwitchQuestion.question}
-                    busy={switchingPlan}
-                    confirmLabel="Switch to exclusive"
-                    onAnswer={(answer) => void switchRatePlan(planSwitchQuestion.ratePlanId, planSwitchQuestion.allNights, answer)}
-                    onCancel={() => setPlanSwitchQuestion(null)}
-                  />
-                )}
-                {/* Spec.md §13 decision 53: "show the cashier what
-                    changed — old total, new total" — the client's own
-                    instruction, rather than silently swapping the
-                    numbers under them. Dismissible, not sticky; the
-                    actual new numbers are already live in the figures
-                    below regardless of whether this is dismissed. */}
-                {planSwitchSummary && (
-                  <div role="status" className="flex flex-col gap-1 rounded-lg border border-brand-300 bg-brand-50 p-3 text-sm">
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="font-medium text-ink">
-                        {planSwitchSummary.changes.length === 0
-                          ? `Rate plan set to ${planSwitchSummary.ratePlanName}. No room charges changed.`
-                          : planSwitchSummary.changes.every((c) => c.newlyCharged)
-                            ? `Charged at ${planSwitchSummary.ratePlanName} prices`
-                            : `New prices from ${planSwitchSummary.ratePlanName}`}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setPlanSwitchSummary(null)}
-                        className="text-xs text-ink-secondary underline"
-                      >
-                        Close
-                      </button>
-                    </div>
-                    {planSwitchSummary.changes.length > 0 && (
-                      <p className="text-ink-secondary">
-                        {planSwitchSummary.oldTotal === planSwitchSummary.newTotal ? (
-                          `Total unchanged at ${formatPeso(planSwitchSummary.newTotal)}`
-                        ) : (
-                          <>
-                            {formatPeso(planSwitchSummary.oldTotal)} → <span className="font-medium text-ink">{formatPeso(planSwitchSummary.newTotal)}</span>
-                          </>
-                        )}
-                      </p>
-                    )}
-                    <ul className="flex flex-col gap-0.5 text-xs text-ink-secondary">
-                      {planSwitchSummary.changes.map((c) => (
-                        <li key={c.bookingUnitId}>
-                          {c.unitCode}:{' '}
-                          {c.newlyCharged ? `charged ${formatPeso(c.newAmount)}` : `${formatPeso(c.oldAmount)} → ${formatPeso(c.newAmount)}`}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {roomChargeNotices.length > 0 && (
-                  <div role="status" className="flex items-start justify-between gap-2 rounded-lg border border-warning-300 bg-warning-50 p-3 text-sm text-warning-700">
-                    <ul className="flex flex-col gap-1">
-                      {roomChargeNotices.map((n) => (
-                        <li key={`${n.unitCode}-${n.message}`}>
-                          <span className="font-medium">{n.unitCode}:</span> {n.message}
-                        </li>
-                      ))}
-                    </ul>
-                    <button type="button" onClick={() => setRoomChargeNotices([])} className="shrink-0 text-xs underline">
-                      Close
-                    </button>
-                  </div>
-                )}
-                {/* Money figures from before the last action must never
-                    pass for current: the cashier's next move would be to
-                    take the payment again. */}
-                {summaryError ? (
-                  <div role="alert" className="flex flex-col items-start gap-2 rounded-lg border-2 border-danger-600 bg-danger-50 p-3 text-sm text-ink">
-                    <p className="text-base font-semibold">Amount due is out of date</p>
-                    <p>
-                      The totals couldn't be refreshed after the last change, so they are hidden. Don't take a payment until they are back. {summaryError}
-                    </p>
-                    <Button type="button" variant="secondary" onClick={() => {
-                        void runPreview();
-                        refetchFolio();
-                        refetchPayments();
-                      }} disabled={previewing}>
-                      {previewing ? 'Refreshing…' : 'Refresh totals'}
-                    </Button>
-                  </div>
-                ) : (
-                <div aria-busy={previewing}>
-                  <p className={`${CAPTION} font-medium uppercase tracking-wide`}>
-                    {isCredit ? 'Guest credit' : 'Amount due'}
-                    {previewing && ' — updating…'}
-                  </p>
-                  {/* Visual redesign round 2 (spec.md §13 decision 40):
-                      NUMERIC_HERO, the one hero figure on this page. */}
-                  {/* Net of discounts typed but not issued yet, the same figure as
-                      the breakdown below (decision 76). */}
-                  <p className={NUMERIC_HERO}>{formatPeso(Math.abs(preview.amountDue))}</p>
-                  {isCredit && (
-                    <p className="mt-0.5 text-sm text-ink-secondary">
-                      Paid ahead: the guest owes nothing yet, and this comes off the bill as charges are added.
-                    </p>
-                  )}
-                  {/* Spec.md §13 decision 52 (2026-12-21), client
-                      testing: a label beside the figure itself, not
-                      just the notice box below — the client's own
-                      report was misreading "Amount due ₱0.00" as
-                      "settled" without ever reading that far, so the
-                      number needs its own qualifier right where his
-                      eye actually lands, not only further down the
-                      card. Chosen over suppressing the "settled"
-                      reading some other way (graying the figure out,
-                      say) because the amount itself is correct and
-                      real — zero payments and zero discounts are true
-                      facts — only the *reading* of "zero therefore
-                      done" is wrong, so the fix is a word next to the
-                      number, not a different-looking number. */}
-                  {missingExclusiveNights > 0 && (
-                    <p className="mt-0.5 text-xs font-medium text-warning-600">
-                      Not final — {missingExclusiveNights} of {exclusive!.totalNights} exclusive nights not charged
-                    </p>
-                  )}
-                  {unchargedRooms.length > 0 && (
-                    <p className="mt-0.5 text-xs font-medium text-warning-600">
-                      Not final — {unchargedRooms.length} room{unchargedRooms.length === 1 ? '' : 's'} {notCharged}
-                    </p>
-                  )}
-                </div>
-                )}
-                {exclusive?.warnings.filter((w) => !roomChargeNotices.some((n) => n.message === w)).map((warning) => (
-                  <p key={warning} className="text-xs font-medium text-warning-600">
-                    {warning}
-                  </p>
-                ))}
-                {/* Spec.md §13 decisions 23/24: the whole-account
-                    bridge — reads the exact same server-computed
-                    fields the headline above reads, so this box's own
-                    numbers can never drift from each other. This is a
-                    different, wider total than "Next receipt" own
-                    totals below: this one covers every charge ever
-                    posted (receipted or not); that one covers only
-                    what the next receipt would bill. */}
-                {!summaryError && (
-                <div className="flex flex-col gap-1 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm">
-                  <div className="flex justify-between">
-                    <span>Charges</span>
-                    <span className="font-mono tabular-nums">{formatPeso(preview.chargesTotal)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Less payments</span>
-                    <span className="font-mono tabular-nums">-{formatPeso(preview.paymentsTotal)}</span>
-                  </div>
-                  {preview.refundsTotal > 0 && (
-                    <div className="flex justify-between">
-                      <span>Plus refunds given</span>
-                      <span className="font-mono tabular-nums">{formatPeso(preview.refundsTotal)}</span>
-                    </div>
-                  )}
-                  <div className="flex justify-between">
-                    <span>Less discounts</span>
-                    <span className="font-mono tabular-nums">-{formatPeso(preview.discountsTotal)}</span>
-                  </div>
-                  <div className="flex justify-between border-t border-gray-300 pt-1 text-base font-semibold text-ink">
-                    <span>{preview.amountDue < 0 ? 'Guest credit' : 'Amount due'}</span>
-                    <span className="font-mono tabular-nums">{formatPeso(Math.abs(preview.amountDue))}</span>
-                  </div>
-                  {preview.unappliedDiscounts > 0 && (
-                    <p className="text-xs text-ink-secondary">
-                      Discounts of {formatPeso(preview.unappliedDiscounts)} aren't counted until this receipt has enough charges.
-                    </p>
-                  )}
-                </div>
-                )}
-              </div>
-            </Card>
-
-            {/* Spec.md §13 decision 23: Take Payment is not a toggle —
-                it's the main job, always beside the amount it's read
-                against. */}
-            <Section title="Take Payment">
-              {paymentError && (
-                <p role="alert" className="text-sm font-medium text-danger-600">
-                  {paymentError}
-                </p>
-              )}
-              {recordedPayment && (
-                <p role="status" className="text-sm font-medium text-ink">
-                  {formatPeso(recordedPayment.amount)} {PAYMENT_METHOD_LABELS[recordedPayment.method]} {recordedPayment.kind === 'REFUND' ? 'refund ' : ''}recorded.{' '}
-                  {summaryError
-                    ? `Don't ${recordedPayment.kind === 'REFUND' ? 'pay it out' : 'take it'} again: only the totals failed to refresh.`
-                    : 'It counts now.'}
-                </p>
-              )}
-              <form
-                className="flex flex-col gap-3"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleSubmitPayment();
-                }}
-              >
-                <Field label="Amount">
-                  <input
-                    ref={paymentAmount}
-                    type="number"
-                    min="0.01"
-                    step="0.01"
-                    className={INPUT_CLASSES}
-                    value={paymentForm.amount}
-                    onChange={(e) => changePaymentForm({ amount: e.target.value })}
-                  />
-                </Field>
-                <Field label="Method">
-                  <select
-                    className={INPUT_CLASSES}
-                    value={paymentForm.method}
-                    onChange={(e) => changePaymentForm({ method: e.target.value as PaymentMethodKey })}
-                  >
-                    {PAYMENT_METHOD_KEYS.map((key) => (
-                      <option key={key} value={key}>
-                        {PAYMENT_METHOD_LABELS[key]}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <PaymentKindPicker value={paymentForm.kind} onChange={(kind) => changePaymentForm({ kind })} />
-                <Field label="Reference No. (optional)">
-                  <input
-                    className={INPUT_CLASSES}
-                    value={paymentForm.referenceNo}
-                    onChange={(e) => changePaymentForm({ referenceNo: e.target.value })}
-                  />
-                </Field>
-                {refundWarning ? (
-                  <div role="alert" className="flex flex-col gap-3 rounded-lg border-2 border-warning-600 bg-warning-50 p-3 text-sm text-ink">
-                    <p>{refundWarning}</p>
-                    <div className="flex flex-wrap gap-2">
-                      <Button type="button" onClick={() => void handleSubmitPayment(true)} disabled={postingPayment}>
-                        Refund anyway
-                      </Button>
-                      <Button type="button" variant="secondary" onClick={() => setRefundWarning(null)}>
-                        Cancel
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <Button type="submit" variant={paymentForm.kind === 'REFUND' ? 'danger' : 'primary'} disabled={postingPayment}>
-                    {postingPayment ? 'Recording…' : paymentForm.kind === 'REFUND' ? 'Record refund' : 'Record payment'}
-                  </Button>
-                )}
-              </form>
-            </Section>
-          </div>
-
-          {/* Spec.md §13 decision 25: the button bar — full width,
-              separating the header from the working area below. Print
-              Receipt and Past Receipts aren't buttons anymore (see the
-              region comment above); Take Payment isn't either, since
-              it already has its own permanent box up top.
-              Spec.md §13 decision 26: a 5-column grid stretched each
-              button across its own equal-width cell, so a short label
-              like "Add charge" sat left-aligned against a lot of empty
-              cell — reading as "four buttons, then Payment history
-              alone far to the right" rather than one grouped row. A
-              flex row lets buttons hug their own content and each
-              other instead. */}
+          {/* The panels sit right under the strip, and what they open pushes
+              the bill down (decision 105). The buttons hug their labels in
+              one row (decision 26). */}
           <div ref={panelBar} className="flex scroll-mt-4 flex-col">
           <div className="flex flex-wrap items-end gap-x-3">
             {PANELS.map(([key, label]) => (
@@ -2275,6 +1930,7 @@ export function BillingPage() {
             {rightPanel === 'manageRooms' && exclusive && bookingId && (
               <Section title="Manage rooms" actions={closePanel} description="This booking has the whole resort at one price per night.">
                 <ExclusiveRooms
+                  isAwaitingArrival={booking.status === 'CONFIRMED'}
                   bookingId={bookingId}
                   view={exclusive}
                   rooms={activeUnits.map((bu) => ({ unitId: bu.unitId, code: bu.unit.code, name: bu.unit.name }))}
@@ -2737,6 +2393,349 @@ export function BillingPage() {
             )}
 
           </div>
+          </div>
+          </div>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
+            <Card>
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-lg font-semibold text-ink">{booking.guestName}</p>
+                    <p className="text-sm text-ink-secondary">
+                      {exclusive && `Whole resort, ${exclusive.guests} guests · `}
+                      {activeUnits.length > 0 ? activeUnits.map((u) => u.unit.code).join(', ') : exclusive ? 'No rooms assigned yet' : 'No rooms held'} · Booking{' '}
+                      {booking.referenceNo}
+                      <span role="status" className="ml-2 text-xs text-ink-muted">
+                        {guestContact.saveState === 'saving' ? 'Saving details…' : guestContact.saveState === 'saved' ? 'Details saved' : ''}
+                      </span>
+                    </p>
+                  </div>
+                  <StatusBadge variant={BOOKING_STATUS_BADGE_VARIANT[booking.status]}>
+                    {BOOKING_STATUS_LABELS[booking.status]}
+                  </StatusBadge>
+                </div>
+                {resultAt('summary')}
+                <GuestContactLines contact={guestContact} />
+                {/* Spec.md §13 decision 29 (2026-11-15): the client's own
+                    words — "very noteworthy which is selected on the
+                    top" — this is the single biggest determinant of
+                    what the guest pays, so it sits beside "Amount due,"
+                    not tucked inside Manage rooms (which only ever
+                    consumes this same selection). One plan for the
+                    whole booking, not per room — spec.md §13 decision
+                    53: now a real server call (switchRatePlan), not a
+                    local setState, since changing it re-prices every
+                    live room's charge. */}
+                {ratePlanOptions.length > 0 && (
+                  <div className="flex flex-col gap-1 rounded-lg border-2 border-brand-300 bg-brand-50 p-3">
+                    <label htmlFor="rate-plan-select" className="text-xs font-semibold uppercase tracking-wide text-brand-700">
+                      Rate plan
+                    </label>
+                    <select
+                      id="rate-plan-select"
+                      className={INPUT_CLASSES}
+                      value={selectedRatePlanId ?? ''}
+                      disabled={switchingPlan}
+                      onChange={(e) => {
+                        if (e.target.value) void switchRatePlan(e.target.value);
+                      }}
+                    >
+                      {!selectedRatePlanId && <option value="">Select…</option>}
+                      {ratePlanOptions.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                          {p.kind === 'EXCLUSIVE' ? ' — exclusive, whole resort' : ''}
+                          {p.uncoveredUnits.length > 0
+                            ? ` — no rate for ${p.uncoveredUnits.map((u) => u.unitCode).join(', ')}`
+                            : ''}
+                        </option>
+                      ))}
+                    </select>
+                    {/* Spec.md §13 decision 53: a hint, not an auto-
+                        selection — Booking.ratePlanId only ever changes
+                        through switchRatePlan, including the very first
+                        choice, so the suggestion is something the
+                        cashier picks, never something that silently
+                        applies itself. */}
+                    {!selectedRatePlanId && suggestedRatePlanId && (
+                      <p className="text-xs text-brand-700">
+                        Suggested: {ratePlanOptions.find((p) => p.id === suggestedRatePlanId)?.name ?? ''}
+                      </p>
+                    )}
+                    {selectedRatePlanId && nightsOnOtherPlans > 0 && (
+                      <div className="flex flex-col items-start gap-1 text-xs text-brand-700">
+                        <p>
+                          This plan prices {allNights.length - nightsOnOtherPlans} of {allNights.length} nights. The others use the plan for their own dates, or one
+                          picked by hand.
+                        </p>
+                        <button type="button" disabled={switchingPlan} onClick={() => void switchRatePlan(selectedRatePlanId, true)} className="font-medium underline">
+                          Use this plan for all nights
+                        </button>
+                      </div>
+                    )}
+                    {switchingPlan && <p className="text-xs text-ink-secondary">Switching plan…</p>}
+                  </div>
+                )}
+                {ratePlanLoadError && (
+                  <p role="alert" className="text-sm font-medium text-danger-600">
+                    {ratePlanLoadError}
+                  </p>
+                )}
+                {planSwitchError && (
+                  <p role="alert" className="text-sm font-medium text-danger-600">
+                    {planSwitchError}
+                  </p>
+                )}
+                {planSwitchQuestion && (
+                  <ExclusivePrompt
+                    key={JSON.stringify(planSwitchQuestion.question)}
+                    question={planSwitchQuestion.question}
+                    busy={switchingPlan}
+                    confirmLabel="Switch to exclusive"
+                    onAnswer={(answer) => void switchRatePlan(planSwitchQuestion.ratePlanId, planSwitchQuestion.allNights, answer)}
+                    onCancel={() => setPlanSwitchQuestion(null)}
+                  />
+                )}
+                {/* Spec.md §13 decision 53: "show the cashier what
+                    changed — old total, new total" — the client's own
+                    instruction, rather than silently swapping the
+                    numbers under them. Dismissible, not sticky; the
+                    actual new numbers are already live in the figures
+                    below regardless of whether this is dismissed. */}
+                {planSwitchSummary && (
+                  <div role="status" className="flex flex-col gap-1 rounded-lg border border-brand-300 bg-brand-50 p-3 text-sm">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-medium text-ink">
+                        {planSwitchSummary.changes.length === 0
+                          ? `Rate plan set to ${planSwitchSummary.ratePlanName}. No room charges changed.`
+                          : planSwitchSummary.changes.every((c) => c.newlyCharged)
+                            ? `Charged at ${planSwitchSummary.ratePlanName} prices`
+                            : `New prices from ${planSwitchSummary.ratePlanName}`}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setPlanSwitchSummary(null)}
+                        className="text-xs text-ink-secondary underline"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    {planSwitchSummary.changes.length > 0 && (
+                      <p className="text-ink-secondary">
+                        {planSwitchSummary.oldTotal === planSwitchSummary.newTotal ? (
+                          `Total unchanged at ${formatPeso(planSwitchSummary.newTotal)}`
+                        ) : (
+                          <>
+                            {formatPeso(planSwitchSummary.oldTotal)} → <span className="font-medium text-ink">{formatPeso(planSwitchSummary.newTotal)}</span>
+                          </>
+                        )}
+                      </p>
+                    )}
+                    <ul className="flex flex-col gap-0.5 text-xs text-ink-secondary">
+                      {planSwitchSummary.changes.map((c) => (
+                        <li key={c.bookingUnitId}>
+                          {c.unitCode}:{' '}
+                          {c.newlyCharged ? `charged ${formatPeso(c.newAmount)}` : `${formatPeso(c.oldAmount)} → ${formatPeso(c.newAmount)}`}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {roomChargeNotices.length > 0 && (
+                  <div role="status" className="flex items-start justify-between gap-2 rounded-lg border border-warning-300 bg-warning-50 p-3 text-sm text-warning-700">
+                    <ul className="flex flex-col gap-1">
+                      {roomChargeNotices.map((n) => (
+                        <li key={`${n.unitCode}-${n.message}`}>
+                          <span className="font-medium">{n.unitCode}:</span> {n.message}
+                        </li>
+                      ))}
+                    </ul>
+                    <button type="button" onClick={() => setRoomChargeNotices([])} className="shrink-0 text-xs underline">
+                      Close
+                    </button>
+                  </div>
+                )}
+                {/* Money figures from before the last action must never
+                    pass for current: the cashier's next move would be to
+                    take the payment again. */}
+                {summaryError ? (
+                  <div role="alert" className="flex flex-col items-start gap-2 rounded-lg border-2 border-danger-600 bg-danger-50 p-3 text-sm text-ink">
+                    <p className="text-base font-semibold">Amount due is out of date</p>
+                    <p>
+                      The totals couldn't be refreshed after the last change, so they are hidden. Don't take a payment until they are back. {summaryError}
+                    </p>
+                    <Button type="button" variant="secondary" onClick={() => {
+                        void runPreview();
+                        refetchFolio();
+                        refetchPayments();
+                      }} disabled={previewing}>
+                      {previewing ? 'Refreshing…' : 'Refresh totals'}
+                    </Button>
+                  </div>
+                ) : (
+                <div aria-busy={previewing}>
+                  <p className={`${CAPTION} font-medium uppercase tracking-wide`}>
+                    {isCredit ? 'Guest credit' : 'Amount due'}
+                    {previewing && ' — updating…'}
+                  </p>
+                  {/* Visual redesign round 2 (spec.md §13 decision 40):
+                      NUMERIC_HERO, the one hero figure on this page. */}
+                  {/* Net of discounts typed but not issued yet, the same figure as
+                      the breakdown below (decision 76). */}
+                  <p className={NUMERIC_HERO}>{formatPeso(Math.abs(preview.amountDue))}</p>
+                  {isCredit && (
+                    <p className="mt-0.5 text-sm text-ink-secondary">
+                      Paid ahead: the guest owes nothing yet, and this comes off the bill as charges are added.
+                    </p>
+                  )}
+                  {/* Spec.md §13 decision 52 (2026-12-21), client
+                      testing: a label beside the figure itself, not
+                      just the notice box below — the client's own
+                      report was misreading "Amount due ₱0.00" as
+                      "settled" without ever reading that far, so the
+                      number needs its own qualifier right where his
+                      eye actually lands, not only further down the
+                      card. Chosen over suppressing the "settled"
+                      reading some other way (graying the figure out,
+                      say) because the amount itself is correct and
+                      real — zero payments and zero discounts are true
+                      facts — only the *reading* of "zero therefore
+                      done" is wrong, so the fix is a word next to the
+                      number, not a different-looking number. */}
+                  {missingExclusiveNights > 0 && (
+                    <p className="mt-0.5 text-xs font-medium text-warning-600">
+                      Not final — {missingExclusiveNights} of {exclusive!.totalNights} exclusive nights not charged
+                    </p>
+                  )}
+                  {unchargedRooms.length > 0 && (
+                    <p className="mt-0.5 text-xs font-medium text-warning-600">
+                      Not final — {unchargedRooms.length} room{unchargedRooms.length === 1 ? '' : 's'} {notCharged}
+                    </p>
+                  )}
+                </div>
+                )}
+                {exclusive?.warnings.filter((w) => !roomChargeNotices.some((n) => n.message === w)).map((warning) => (
+                  <p key={warning} className="text-xs font-medium text-warning-600">
+                    {warning}
+                  </p>
+                ))}
+                {/* Spec.md §13 decisions 23/24: the whole-account
+                    bridge — reads the exact same server-computed
+                    fields the headline above reads, so this box's own
+                    numbers can never drift from each other. This is a
+                    different, wider total than "Next receipt" own
+                    totals below: this one covers every charge ever
+                    posted (receipted or not); that one covers only
+                    what the next receipt would bill. */}
+                {!summaryError && (
+                <div className="flex flex-col gap-1 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm">
+                  <div className="flex justify-between">
+                    <span>Charges</span>
+                    <span className="font-mono tabular-nums">{formatPeso(preview.chargesTotal)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Less payments</span>
+                    <span className="font-mono tabular-nums">-{formatPeso(preview.paymentsTotal)}</span>
+                  </div>
+                  {preview.refundsTotal > 0 && (
+                    <div className="flex justify-between">
+                      <span>Plus refunds given</span>
+                      <span className="font-mono tabular-nums">{formatPeso(preview.refundsTotal)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between">
+                    <span>Less discounts</span>
+                    <span className="font-mono tabular-nums">-{formatPeso(preview.discountsTotal)}</span>
+                  </div>
+                  <div className="flex justify-between border-t border-gray-300 pt-1 text-base font-semibold text-ink">
+                    <span>{preview.amountDue < 0 ? 'Guest credit' : 'Amount due'}</span>
+                    <span className="font-mono tabular-nums">{formatPeso(Math.abs(preview.amountDue))}</span>
+                  </div>
+                  {preview.unappliedDiscounts > 0 && (
+                    <p className="text-xs text-ink-secondary">
+                      Discounts of {formatPeso(preview.unappliedDiscounts)} aren't counted until this receipt has enough charges.
+                    </p>
+                  )}
+                </div>
+                )}
+              </div>
+            </Card>
+
+            {/* Spec.md §13 decision 23: Take Payment is not a toggle —
+                it's the main job, always beside the amount it's read
+                against. */}
+            <Section title="Take Payment">
+              {paymentError && (
+                <p role="alert" className="text-sm font-medium text-danger-600">
+                  {paymentError}
+                </p>
+              )}
+              {recordedPayment && (
+                <p role="status" className="text-sm font-medium text-ink">
+                  {formatPeso(recordedPayment.amount)} {PAYMENT_METHOD_LABELS[recordedPayment.method]} {recordedPayment.kind === 'REFUND' ? 'refund ' : ''}recorded.{' '}
+                  {summaryError
+                    ? `Don't ${recordedPayment.kind === 'REFUND' ? 'pay it out' : 'take it'} again: only the totals failed to refresh.`
+                    : 'It counts now.'}
+                </p>
+              )}
+              <form
+                className="flex flex-col gap-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSubmitPayment();
+                }}
+              >
+                <Field label="Amount">
+                  <input
+                    ref={paymentAmount}
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    className={INPUT_CLASSES}
+                    value={paymentForm.amount}
+                    onChange={(e) => changePaymentForm({ amount: e.target.value })}
+                  />
+                </Field>
+                <Field label="Method">
+                  <select
+                    className={INPUT_CLASSES}
+                    value={paymentForm.method}
+                    onChange={(e) => changePaymentForm({ method: e.target.value as PaymentMethodKey })}
+                  >
+                    {PAYMENT_METHOD_KEYS.map((key) => (
+                      <option key={key} value={key}>
+                        {PAYMENT_METHOD_LABELS[key]}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <PaymentKindPicker value={paymentForm.kind} onChange={(kind) => changePaymentForm({ kind })} />
+                <Field label="Reference No. (optional)">
+                  <input
+                    className={INPUT_CLASSES}
+                    value={paymentForm.referenceNo}
+                    onChange={(e) => changePaymentForm({ referenceNo: e.target.value })}
+                  />
+                </Field>
+                {refundWarning ? (
+                  <div role="alert" className="flex flex-col gap-3 rounded-lg border-2 border-warning-600 bg-warning-50 p-3 text-sm text-ink">
+                    <p>{refundWarning}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="button" onClick={() => void handleSubmitPayment(true)} disabled={postingPayment}>
+                        Refund anyway
+                      </Button>
+                      <Button type="button" variant="secondary" onClick={() => setRefundWarning(null)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <Button type="submit" variant={paymentForm.kind === 'REFUND' ? 'danger' : 'primary'} disabled={postingPayment}>
+                    {postingPayment ? 'Recording…' : paymentForm.kind === 'REFUND' ? 'Record refund' : 'Record payment'}
+                  </Button>
+                )}
+              </form>
+            </Section>
           </div>
 
           {/* Spec.md §13 decision 25: region 3 — the working area.

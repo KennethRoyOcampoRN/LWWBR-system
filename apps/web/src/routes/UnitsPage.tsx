@@ -767,7 +767,10 @@ function UnitDetailDrawer({
                           Could not load the rooms for this booking.
                         </p>
                       )}
-                      {Array.isArray(checkOutChecklist) && (
+                      {Array.isArray(checkOutChecklist) && checkOutChecklist.length === 0 && (
+                        <p>Booking {booking.referenceNo} has no room to check out. Another booking has this room now.</p>
+                      )}
+                      {Array.isArray(checkOutChecklist) && checkOutChecklist.length > 0 && (
                         <>
                           <p className="font-medium">
                             {checkOutChecklist.length > 1

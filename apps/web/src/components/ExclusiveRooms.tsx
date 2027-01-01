@@ -66,9 +66,11 @@ export function ExclusiveRooms({
   refuse,
   incomplete,
   resultAt,
+  isAwaitingArrival,
   onChanged,
 }: {
   bookingId: string;
+  isAwaitingArrival: boolean;
   view: ExclusiveView;
   rooms: Room[];
   readyUnits: { id: string; code: string; name: string }[];
@@ -134,7 +136,7 @@ export function ExclusiveRooms({
       async () => {
         await api.post(`${url}/rooms`, { unitIds: pickedReady });
         setPicked([]);
-        return { done: `${codes} assigned.` };
+        return { done: `${codes} assigned.${isAwaitingArrival ? ' The guest is checked in.' : ''}` };
       },
       'Could not assign these rooms.',
     );
@@ -338,6 +340,7 @@ export function ExclusiveRooms({
                 </li>
               ))}
             </ul>
+            {isAwaitingArrival && <p className="text-xs text-ink-secondary">Assigning rooms also checks the guest in.</p>}
             <Button variant="secondary" disabled={busy || pickedReady.length === 0} onClick={assignRooms}>
               Assign rooms
             </Button>

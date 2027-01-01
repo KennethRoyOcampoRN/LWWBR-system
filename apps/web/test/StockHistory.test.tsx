@@ -57,6 +57,17 @@ async function openList(statuses: Record<string, string>, more: Record<string, u
   return within((await screen.findAllByRole('button', { name: Object.keys(statuses)[0] }))[0]!.closest('table')!);
 }
 
+describe('The Stock page', () => {
+  it('links to the Stock log, and says what to do when nothing has been added', async () => {
+    serve({ '/stock-items': { stockItems: [] } });
+    window.history.pushState({}, '', '/stock');
+    render(<App />);
+    expect(await screen.findByText(/No stock items have been added yet\. Adding them needs the Stock Manager role/)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Stock log' })).toHaveAttribute('href', '/stock/log');
+  });
+});
+
 describe('The stock list says whether anything is off', () => {
   it('names the items whose records disagree, above the list and on the row', async () => {
     const table = await openList({ Soap: 'AGREES', Towels: 'DISAGREES', Bulbs: 'NO_OPENING' });

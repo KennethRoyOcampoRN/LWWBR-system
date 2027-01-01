@@ -289,7 +289,7 @@ export function StockPage() {
         title="Stock"
         description="Stock monitoring and purchasing, in and out only."
         actions={
-          <Link to="/stock/log" className="text-sm font-medium text-brand-700 underline">
+          <Link to="/stock/log" className="inline-flex items-center rounded-xl border border-brand-200 bg-white px-4 py-2 text-sm font-medium text-brand-700 hover:bg-brand-50">
             Stock log
           </Link>
         }
@@ -301,13 +301,13 @@ export function StockPage() {
         </p>
       )}
 
-      <Section title="Catalog" description="Choose an item's name to see its history.">
+      <Section title="Catalog" description={Array.isArray(items) && items.length === 0 ? undefined : "Choose an item's name to see its history."}>
         {Array.isArray(items) && <RecordsSummary items={items} onOpen={setHistoryItemId} />}
         <DataTable
           columns={columns}
           rows={items}
           rowKey={(item) => item.id}
-          emptyMessage="No stock items yet."
+          emptyMessage={`No stock items have been added yet. ${canManage ? 'Add the first one below, under "Add an item".' : 'Adding them needs the Stock Manager role, which can be given to you on the Users page.'}`}
           errorMessage="Could not load the stock catalog."
           loadingRows={4}
           renderMobileActions={hasActionsColumn ? renderActions : undefined}

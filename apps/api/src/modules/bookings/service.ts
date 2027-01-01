@@ -11,6 +11,7 @@ import { getRealtimeAdapter } from '../../adapters/realtime/index.js';
 import { ApiError } from '../../lib/apiError.js';
 import { formatNight, manilaDateKey, resolveManilaDate, startOfManilaDay } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
+import { currentRooms } from './currentRooms.js';
 // First real cross-module import in this codebase — see
 // applyAutomaticUnitStatusChange's own doc comment in units/service.ts
 // for why: Unit/UnitStatusEvent lifecycle is owned there, check-in/
@@ -218,7 +219,9 @@ export async function findOccupiedUnitsForReferenceNo(referenceNo: string) {
     },
     orderBy: { unit: { code: 'asc' } },
   });
-  return bookingUnits.map((bu) => ({
+  // A room someone else has now is not this booking's to check out.
+  const current = await currentRooms(bookingUnits.map((bu) => bu.unit.id));
+  return bookingUnits.filter((bu) => current.get(bu.unit.id)?.id === bu.id).map((bu) => ({
     unitId: bu.unit.id,
     code: bu.unit.code,
     name: bu.unit.name,
@@ -714,13 +717,19 @@ export async function checkOutUnits(unitIds: string[], input: CheckOutBookingInp
   // unit of this booking clear" check below must only look at units the
   // booking *currently* holds, not one it moved away from (which could
   // easily still read OCCUPIED, just under someone else's booking now).
-  const requested = await prisma.bookingUnit.findMany({
+  const live = await prisma.bookingUnit.findMany({
     where: { unitId: { in: unitIds }, deletedAt: null, releasedAt: null, booking: { deletedAt: null } },
     include: {
       unit: true,
       booking: { include: { units: { where: { releasedAt: null }, include: { unit: true } } } },
     },
   });
+
+  // The same booking the unit card shows. Without this an older one that never
+  // let go of the room was checked too, and refused the guest who is in it.
+  const current = await currentRooms([...new Set(live.flatMap((bu) => [bu.unitId, ...bu.booking.units.map((u) => u.unitId)]))]);
+  const isCurrent = (row: { id: string; unitId: string }) => current.get(row.unitId)?.id === row.id;
+  const requested = live.filter(isCurrent).map((bu) => ({ ...bu, booking: { ...bu.booking, units: bu.booking.units.filter(isCurrent) } }));
 
   const foundUnitIds = new Set(requested.map((bu) => bu.unitId));
   const missing = unitIds.filter((id) => !foundUnitIds.has(id));
@@ -742,7 +751,7 @@ export async function checkOutUnits(unitIds: string[], input: CheckOutBookingInp
       throw new ApiError(422, 'INVALID_TRANSITION', `${bu.unit.code} is not currently Occupied.`);
     }
     if (bu.booking.status !== 'CHECKED_IN') {
-      throw new ApiError(422, 'INVALID_TRANSITION', `${bu.unit.code}'s booking has not checked in.`);
+      throw new ApiError(422, 'INVALID_TRANSITION', `Booking ${bu.booking.referenceNo} in ${bu.unit.code} is not checked in yet. Open it in Billing and press "Check in guest", then check out.`);
     }
   }
 
@@ -1103,7 +1112,8 @@ async function finishRoomMove(
   now: Date,
   actor: BookingActor,
 ) {
-  await applyAutomaticUnitStatusChange(fromUnit.id, 'VACANT_DIRTY', actor);
+  // Someone else may be in the room this booking never let go of.
+  if (!(await currentRooms([fromUnit.id])).has(fromUnit.id)) await applyAutomaticUnitStatusChange(fromUnit.id, 'VACANT_DIRTY', actor);
   await applyAutomaticUnitStatusChange(toUnit.id, 'OCCUPIED', actor);
 
   try {
@@ -1193,7 +1203,8 @@ export async function addUnitToBooking(bookingId: string, input: AddUnitToBookin
 }
 
 // Rooms for an exclusive booking (spec.md §13 decision 79). They
-// record who is where and change nothing on the bill (decision 84).
+// record who is where and change nothing on the bill (decision 84). Giving
+// them out is the check-in: rooms wait until the guest is here (decision 104).
 export async function assignExclusiveRooms(bookingId: string, input: AssignExclusiveRoomsInput, actor: BookingActor) {
   const folio = await requireExclusiveFolio(bookingId);
   if (BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY.includes(folio.status as BookingStatusKey)) {
@@ -1207,14 +1218,15 @@ export async function assignExclusiveRooms(bookingId: string, input: AssignExclu
   const dates = { occupiedFrom: resolveManilaDate(stay.from), occupiedTo: resolveManilaDate(stay.to) };
   await inRoomTransaction(async (tx) => {
     for (const u of units) await tx.bookingUnit.create({ data: { bookingId, unitId: u.id, ...dates, pax: null } });
+    await tx.booking.updateMany({ where: { id: bookingId, status: 'CONFIRMED' }, data: { status: 'CHECKED_IN' } });
   });
   for (const u of units) await applyAutomaticUnitStatusChange(u.id, 'OCCUPIED', actor);
 
   const booking = await getBooking(bookingId);
   try {
     await getRealtimeAdapter().emit('property', 'booking.status.changed', {
-      entityId: bookingId, actorId: actor.id, at: new Date().toISOString(), summary: `${booking.referenceNo} assigned ${units.map((u) => u.code).join(', ')}`,
-      fromStatus: folio.status, toStatus: folio.status,
+      entityId: bookingId, actorId: actor.id, at: new Date().toISOString(), summary: `${booking.referenceNo} ${folio.status === 'CONFIRMED' ? 'checked in, ' : ''}assigned ${units.map((u) => u.code).join(', ')}`,
+      fromStatus: folio.status, toStatus: booking.status,
     });
   } catch (error) {
     console.error('Realtime broadcast for booking.status.changed (assign rooms) failed:', error);

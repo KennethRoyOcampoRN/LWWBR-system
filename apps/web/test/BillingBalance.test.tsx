@@ -89,7 +89,7 @@ async function record(ui: ReturnType<typeof userEvent.setup>, amount: string, me
 async function addDiscount(ui: ReturnType<typeof userEvent.setup>) {
   await ui.click(screen.getByRole('button', { name: 'Add discount' }));
   await ui.type(screen.getByLabelText('What the receipt will say'), 'Promo');
-  await ui.type(screen.getAllByLabelText('Amount').at(-1)!, '300');
+  await ui.type(screen.getAllByLabelText('Amount')[0]!, '300');
   await ui.click(screen.getAllByRole('button', { name: 'Add discount' }).at(-1)!);
 }
 

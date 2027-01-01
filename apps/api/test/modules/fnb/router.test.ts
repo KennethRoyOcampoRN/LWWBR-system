@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mockPrisma = {
   user: { findFirst: vi.fn() },
   unit: { findFirst: vi.fn() },
-  bookingUnit: { findFirst: vi.fn() },
+  bookingUnit: { findMany: vi.fn() },
   menuItem: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
   fnbOrder: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   setting: { findUnique: vi.fn() },
@@ -311,7 +311,7 @@ describe('POST /api/v1/fnb-orders', () => {
     mockPrisma.unit.findFirst.mockResolvedValue({ id: 'unit_1', status: 'OCCUPIED' });
     // Cashier-tab plan (spec.md §13.4): a CHARGE_TO_ROOM order resolves
     // bookingId server-side from the unit's current active assignment.
-    mockPrisma.bookingUnit.findFirst.mockResolvedValue({ bookingId: 'booking_1' });
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([{ id: 'bu_1', unitId: 'unit_1', booking: { id: 'booking_1' } }]);
     mockPrisma.menuItem.findMany.mockResolvedValue([
       fakeMenuItem({ id: 'menu_1', price: 250 }),
       fakeMenuItem({ id: 'menu_2', name: 'Halo-Halo', price: 120 }),
@@ -371,7 +371,7 @@ describe('POST /api/v1/fnb-orders', () => {
   it('resolves the active BookingUnit by releasedAt: null with a deterministic ordering, not just unitId', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('RESTAURANT_MANAGER'));
     mockPrisma.unit.findFirst.mockResolvedValue({ id: 'unit_1', status: 'OCCUPIED' });
-    mockPrisma.bookingUnit.findFirst.mockResolvedValue({ bookingId: 'booking_1' });
+    mockPrisma.bookingUnit.findMany.mockResolvedValue([{ id: 'bu_1', unitId: 'unit_1', booking: { id: 'booking_1' } }]);
     mockPrisma.menuItem.findMany.mockResolvedValue([fakeMenuItem({ id: 'menu_1', price: 250 })]);
     mockPrisma.fnbOrder.create.mockResolvedValue(fakeFnbOrder());
 
@@ -380,8 +380,8 @@ describe('POST /api/v1/fnb-orders', () => {
       .set('Cookie', authCookie())
       .send({ type: 'ROOM_SERVICE', settlement: 'CHARGE_TO_ROOM', unitId: 'unit_1', lines: [{ menuItemId: 'menu_1', qty: 1 }] });
 
-    const call = mockPrisma.bookingUnit.findFirst.mock.calls[0]?.[0];
-    expect(call.where).toEqual(expect.objectContaining({ unitId: 'unit_1', releasedAt: null }));
+    const call = mockPrisma.bookingUnit.findMany.mock.calls[0]?.[0];
+    expect(call.where).toEqual(expect.objectContaining({ unitId: { in: ['unit_1'] }, releasedAt: null }));
     expect(call.orderBy).toEqual({ createdAt: 'desc' });
   });
 });

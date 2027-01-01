@@ -170,7 +170,6 @@ describe.skipIf(!url)('Money paths, on Postgres', () => {
     expect((await call('patch', `${url}/exclusive/guests`, { guests: 30 })).status).toBe(409);
     expect((await call('patch', `${url}/exclusive/guests`, { guests: 30, confirm: true })).status).toBe(200);
     expect(await lines()).toEqual([nightly, ['Extra guests, 11 and above', 3, 27000], ['Extra guests, 1–10', 3, 15000]]);
-    expect((await call('post', `${url}/resolve`, { toStatus: 'CHECKED_IN' })).status).toBe(200);
 
     expect((await as(managerId)('post', '/bookings/checkout', { unitIds: [b.id] })).status).toBe(200);
     const receipt = await call('post', `${url}/receipts`, { preparedByName: 'T', deductions: [] });

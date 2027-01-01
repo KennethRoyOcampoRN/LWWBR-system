@@ -100,7 +100,7 @@ const ACTIONS: [name: string, run: (ui: Ui) => Promise<void>, success: string, s
   ['exclusive: charge the rest', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Charge remaining nights'); }, 'The stay is charged.', /^Manage rooms/, true, true],
   ['exclusive: revert', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Remove charge'); }, 'The exclusive charges are removed.', /^Manage rooms/, true, true],
   ['exclusive: change the guests', async (ui) => { await click(ui, 'Manage rooms'); fill('Guests in total, children included', '30'); await click(ui, 'Save guests'); }, '30 guests saved.', /^Manage rooms/, true, true],
-  ['exclusive: assign rooms', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Select all 1 Ready rooms'); await click(ui, 'Assign rooms'); }, 'R02 assigned.', /^Manage rooms/, true, true],
+  ['exclusive: assign rooms', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Select all 1 Ready rooms'); await click(ui, 'Assign rooms'); }, 'R02 assigned. The guest is checked in.', /^Manage rooms/, true, true],
   ['exclusive: move a guest', async (ui) => { await click(ui, 'Manage rooms'); await click(ui, 'Move'); await ui.selectOptions(await screen.findByLabelText('Move to (Ready only)'), 'r2'); await click(ui, 'Move guest'); }, 'Moved from R01 to R02.', /^Manage rooms/, true, true],
   ['void a receipt', async (ui) => { await click(ui, 'Void'); await ui.click(screen.getByRole('radio', { name: 'Wrong price or charge' })); await click(ui, 'Confirm void'); }, 'Voided. Its charges are back under Next receipt, and its payments can be used again.', /^X-00/],
   ['check the guest in', (ui) => click(ui, 'Check in guest'), 'The guest is checked in.', /^(Ana|Has this)/],
@@ -149,7 +149,8 @@ describe('every action on the Billing page says what happened', () => {
     const ui = await open();
     await click(ui, 'Add discount');
     fill('What the receipt will say', 'Promo');
-    fill('Amount', '50');
+    // The panel's own, above Take Payment's.
+    fireEvent.change(screen.getAllByLabelText('Amount')[0]!, { target: { value: '50' } });
     await submitDiscount(ui);
     expect(await screen.findByText('Promo: ₱50.00 off this receipt. It is saved when the receipt is issued.')).toBeInTheDocument();
     await click(ui, 'Edit');
@@ -205,7 +206,7 @@ describe('a booking with the whole resort', () => {
     await click(ui, 'Manage rooms');
     await click(ui, 'Select all 1 Ready rooms');
     await click(ui, 'Assign rooms');
-    expect(await screen.findByText('R02 assigned.')).toHaveAttribute('role', 'status');
+    expect(await screen.findByText('R02 assigned. The guest is checked in.')).toHaveAttribute('role', 'status');
     expect(sent.at(-1)).toMatchObject({ url: '/bookings/b1/exclusive/rooms', body: { unitIds: ['r2'] } });
   });
 
@@ -273,6 +274,22 @@ describe('a booking with the whole resort', () => {
 });
 
 describe('panels, the strip and reissuing (decisions 87 to 90)', () => {
+  it('has the panel buttons right under the strip, above the bill, and scrolls only when they are low or out of sight', async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    const ui = await open();
+    const strip = screen.getByRole('navigation', { name: 'Where this booking stands' });
+    const button = screen.getByRole('button', { name: 'Payment history' });
+    expect(strip.nextElementSibling).toContainElement(button);
+    expect(button.compareDocumentPosition(screen.getByRole('button', { name: 'Record payment' }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    for (const [top, times] of [[300, 0], [700, 1], [-50, 2]] as const) {
+      vi.spyOn(strip.nextElementSibling!, 'getBoundingClientRect').mockReturnValue({ top } as DOMRect);
+      await ui.click(button);
+      expect(scroll).toHaveBeenCalledTimes(times);
+      await ui.click(screen.getByRole('button', { name: 'Close' }));
+    }
+  });
+
   it('marks the open panel button, ties it to its panel, and scrolls to it', async () => {
     // Chrome's returns a promise.
     const scroll = vi.fn(() => Promise.resolve());
@@ -284,7 +301,8 @@ describe('panels, the strip and reissuing (decisions 87 to 90)', () => {
     await ui.click(button);
     expect(button).toHaveAttribute('aria-expanded', 'true');
     expect(document.getElementById(button.getAttribute('aria-controls')!)).toContainElement(screen.getByRole('heading', { name: 'Payment history' }));
-    expect(scroll).toHaveBeenCalledTimes(1);
+    // Near the top already, so nothing moves (decision 105).
+    expect(scroll).not.toHaveBeenCalled();
     await ui.click(screen.getByRole('button', { name: 'Close' }));
     expect(button).toHaveAttribute('aria-expanded', 'false');
     await click(ui, 'Manage rooms');

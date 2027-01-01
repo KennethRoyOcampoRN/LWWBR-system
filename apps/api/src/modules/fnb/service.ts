@@ -1,5 +1,4 @@
 import {
-  BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY,
   DEFAULT_FNB_ADVANCE_ORDER_LEAD_MINUTES,
   getFnbOrderTransition,
   type PermissionKey,
@@ -9,6 +8,7 @@ import { getStorageAdapter } from '../../adapters/storage/index.js';
 import { getRealtimeAdapter } from '../../adapters/realtime/index.js';
 import { ApiError } from '../../lib/apiError.js';
 import { prisma } from '../../lib/prisma.js';
+import { currentRooms } from '../bookings/currentRooms.js';
 import { generateReferenceNo } from '../../lib/referenceNo.js';
 import type {
   ChangeFnbOrderStatusInput,
@@ -219,16 +219,7 @@ export async function createFnbOrder(input: CreateFnbOrderInput, actor: FnbOrder
     if (!unit || unit.status !== 'OCCUPIED') {
       throw new ApiError(422, 'UNIT_NOT_OCCUPIED', 'Charge-to-room requires a currently occupied unit.');
     }
-    const activeBookingUnit = await prisma.bookingUnit.findFirst({
-      where: {
-        unitId: input.unitId,
-        deletedAt: null,
-        releasedAt: null,
-        booking: { deletedAt: null, status: { notIn: [...BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY] } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-    chargeToRoomBookingId = activeBookingUnit?.bookingId ?? null;
+    chargeToRoomBookingId = (await currentRooms([input.unitId])).get(input.unitId)?.booking.id ?? null;
   }
 
   const menuItemIds = [...new Set(input.lines.map((line) => line.menuItemId))];
