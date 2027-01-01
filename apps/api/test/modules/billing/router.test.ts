@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { runInTransaction, type Transaction } from '../../../src/lib/transaction.js';
 
 const mockPrisma = {
   user: { findFirst: vi.fn(), findUniqueOrThrow: vi.fn(() => Promise.resolve({ fullName: 'Cashier' })) },
@@ -82,7 +83,7 @@ const resortIdentitySetting = {
 beforeEach(() => {
   vi.clearAllMocks();
   mockGetSignedUrl.mockResolvedValue('https://storage.example/signed/logo.png');
-  mockPrisma.$transaction.mockImplementation(async (fn: (tx: typeof mockPrisma) => unknown) => fn(mockPrisma));
+  mockPrisma.$transaction.mockImplementation(async (fn: (tx: typeof mockPrisma) => unknown) => runInTransaction(mockPrisma as unknown as Transaction, async () => fn(mockPrisma)));
   mockPrisma.receiptBooking.create.mockResolvedValue({ id: 'receipt_booking_1' });
   // gatherBookingIdsForBilling's own sibling-booking query — no siblings
   // by default (the entry booking alone is always included regardless).

@@ -16,6 +16,7 @@ import { getRealtimeAdapter } from '../../adapters/realtime/index.js';
 import { ApiError } from '../../lib/apiError.js';
 import { logAudit } from '../../lib/auditLog.js';
 import { prisma } from '../../lib/prisma.js';
+import { requireTransaction } from '../../lib/transaction.js';
 import { currentRooms } from '../bookings/currentRooms.js';
 import { endStay } from '../bookings/endStay.js';
 import { LOGGED, lockBooking, type LogClient } from '../billing/deletionLog.js';
@@ -126,6 +127,7 @@ export async function writeAutomaticUnitStatus(
   toStatus: AutomaticStatus,
   actor: { id: string },
 ): Promise<UnitStatusChange> {
+  requireTransaction('Changing a room status with a booking');
   const unit = await client.unit.findFirst({ where: { id: unitId, deletedAt: null } });
   if (!unit) {
     throw new ApiError(404, 'NOT_FOUND', 'Unit not found');

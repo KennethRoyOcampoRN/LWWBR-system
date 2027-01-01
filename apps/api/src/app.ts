@@ -6,6 +6,7 @@ import helmet from 'helmet';
 import { MulterError } from 'multer';
 import { ZodError } from 'zod';
 import { ApiError } from './lib/apiError.js';
+import { explainSaveFailure } from './lib/saveFailure.js';
 import { forceHttps } from './lib/forceHttps.js';
 import { attachRequestContext } from './lib/requestContextMiddleware.js';
 import { amenitiesRouter } from './modules/amenities/router.js';
@@ -172,6 +173,14 @@ export function createApp(options: CreateAppOptions = {}) {
           message: err.message,
         },
       });
+      return;
+    }
+
+    // Logged in production too: whoever is told about it has to find it.
+    const failure = explainSaveFailure(err);
+    if (failure) {
+      console.error(`${failure.code}:`, err);
+      res.status(failure.status).json({ error: { code: failure.code, message: failure.message } });
       return;
     }
 

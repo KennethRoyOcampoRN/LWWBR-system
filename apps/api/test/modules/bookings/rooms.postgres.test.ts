@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Call } from '../../helpers/voidedReceiptScenario.js';
 
 // Giving out and moving rooms saves everything or nothing (decision 108).
@@ -57,9 +57,9 @@ describe.skipIf(!url)('Giving out rooms, on Postgres', () => {
     return body.booking;
   }
   const assign = (id: string, unitIds: string[]) => call('post', `/bookings/${id}/exclusive/rooms`, { unitIds });
-  async function failing<T>(table: string, when: string, run: () => Promise<T>): Promise<T> {
+  async function failing<T>(table: string, when: string, run: () => Promise<T>, errorCode = 'P0001'): Promise<T> {
     const name = `fail_${randomUUID().slice(0, 8)}`;
-    await prisma.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'made to fail'; END $$ LANGUAGE plpgsql`);
+    await prisma.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'made to fail' USING ERRCODE = '${errorCode}'; END $$ LANGUAGE plpgsql`);
     await prisma.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE INSERT OR UPDATE ON "${table}" FOR EACH ROW WHEN (current_setting('test.file', true) = 'rooms' AND ${when}) EXECUTE FUNCTION ${name}()`);
     try {
       return await run();
@@ -145,6 +145,36 @@ describe.skipIf(!url)('Giving out rooms, on Postgres', () => {
       const before = await everything([a, b]);
       expect((await failing('Unit', `NEW.id = '${b}'`, change)).status).toBe(500);
       expect(await everything([a, b])).toEqual(before);
+    });
+  });
+
+  // The guest is at the desk, so the cashier has to be told what to do.
+  describe('when a save fails for a reason someone can act on', () => {
+    afterEach(() => vi.unstubAllEnvs());
+    const FULL = '53100';
+
+    it.each(['AuditLog', 'Booking', 'UnitStatusEvent'])('says the disk is full, in production too, when it stops %s', async (table) => {
+      const [room, number] = [await newRoom(), ref()];
+      vi.stubEnv('NODE_ENV', 'production');
+      vi.stubEnv('LAN_MODE', 'true');
+      const { status, body } = await failing(table, 'true', () => walkIn(number, [room]), FULL);
+      expect([status, body.error.code]).toEqual([507, 'DISK_FULL']);
+      expect(body.error.message).toBe("This was not saved. The resort's main computer has run out of disk space. Trying again won't help until someone frees up space on it. Tell the system admin now.");
+      expect(await prisma.booking.count({ where: { referenceNo: number } })).toBe(0);
+    });
+
+    it('says the log failed when only that did', async () => {
+      const room = await newRoom();
+      const { body } = await failing('AuditLog', 'true', () => walkIn(ref(), [room]));
+      expect(body.error).toMatchObject({ code: 'AUDIT_LOG_FAILED', message: expect.stringMatching(/^This was not saved\. The system could not record who did it/) });
+    });
+
+    // A single write has no transaction to undo it with.
+    it('does not claim nothing was saved when the change was', async () => {
+      const { id } = await book([await newRoom()], false);
+      const { body } = await failing('AuditLog', 'true', () => call('post', `/bookings/${id}/resolve`, { toStatus: 'CHECKED_IN' }), FULL);
+      expect(body.error.message).toMatch(/^This may already be saved, so reload the page and check/);
+      expect((await prisma.booking.findUniqueOrThrow({ where: { id } })).status).toBe('CHECKED_IN');
     });
   });
 

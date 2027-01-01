@@ -10043,3 +10043,9 @@ If the second query under decision 107 lists a booking, end it like this after u
 3. Exclusive: change the checkout date back, and the added nights come off. Ordinary: delete
    the charge for the added room, if there is one. Check that the total is what it was.
 4. In Units, check that room out. It goes to Dirty, with a cleaning job.
+
+**When a save fails because the disk is full, the screen says so (decision 109, 2027-01-01).**
+No database change. If staff report "run out of disk space", free up space on the mini PC's
+drive. Saving works again at once, with no restart. Then redo what was refused. If the message
+began "This may already be saved", reload the page and check first. The server's log has the
+details, under `DISK_FULL` or `AUDIT_LOG_FAILED`.

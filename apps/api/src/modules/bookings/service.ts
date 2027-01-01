@@ -11,6 +11,7 @@ import { getRealtimeAdapter } from '../../adapters/realtime/index.js';
 import { ApiError } from '../../lib/apiError.js';
 import { formatNight, manilaDateKey, resolveManilaDate, startOfManilaDay } from '../../lib/manilaDate.js';
 import { prisma } from '../../lib/prisma.js';
+import { requireTransaction } from '../../lib/transaction.js';
 import { currentRooms } from './currentRooms.js';
 import { endStay } from './endStay.js';
 // First real cross-module import in this codebase — see
@@ -87,7 +88,8 @@ async function changeRooms<T>(
 }
 
 // Two people giving out the same room: the second waits, then finds it taken.
-async function lockRooms(unitIds: string[]) {
+export async function lockRooms(unitIds: string[]) {
+  requireTransaction('Locking rooms');
   await prisma.$queryRaw`SELECT "id" FROM "Unit" WHERE "id" = ANY(${unitIds}) ORDER BY "id" FOR NO KEY UPDATE`;
 }
 

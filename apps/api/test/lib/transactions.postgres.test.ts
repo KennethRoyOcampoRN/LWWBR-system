@@ -74,4 +74,38 @@ describe.skipIf(!url)('Transactions, on one connection', () => {
     await expect(prisma.$transaction([change(a.id), change('nobody')])).rejects.toThrow();
     expect(await saved(a.id)).toEqual([1, 2]);
   });
+
+  // Taken on `prisma`, these hold only because it joins the transaction. Lose
+  // that and the lock is gone at once, with nothing else to show for it.
+  describe('locks', () => {
+    async function locks() {
+      const { lockRooms } = await import('../../src/modules/bookings/service.js');
+      const { lockBooking, requireBookingsNotDeleted } = await import('../../src/modules/billing/deletionLog.js');
+      const { writeAutomaticUnitStatus } = await import('../../src/modules/units/service.js');
+      return { lockRooms, lockBooking, requireBookingsNotDeleted, writeAutomaticUnitStatus };
+    }
+
+    it('refuse to be taken outside a transaction', async () => {
+      const { lockRooms, lockBooking, requireBookingsNotDeleted, writeAutomaticUnitStatus } = await locks();
+      await expect(lockRooms(['x'])).rejects.toThrow('outside a transaction');
+      await expect(lockBooking(prisma, 'x')).rejects.toThrow('outside a transaction');
+      await expect(requireBookingsNotDeleted(prisma, ['x'])).rejects.toThrow('outside a transaction');
+      await expect(writeAutomaticUnitStatus(prisma, 'x', 'OCCUPIED', { id: 'x' })).rejects.toThrow('outside a transaction');
+    });
+
+    it('hold against another connection until the transaction ends', async () => {
+      const { lockRooms } = await locks();
+      const type = await addType(prisma, randomUUID());
+      const { id } = await prisma.unit.create({ data: { code: randomUUID().slice(0, 6), name: 'Room', type: 'ROOM', status: 'READY', capacity: 2, unitTypeId: type.id } });
+      const { PrismaClient } = await import('@prisma/client');
+      const other = new PrismaClient({ datasourceUrl: url });
+      const take = () => other.$queryRaw`SELECT id FROM "Unit" WHERE id = ${id} FOR NO KEY UPDATE NOWAIT`;
+      await prisma.$transaction(async () => {
+        await lockRooms([id]);
+        await expect(take()).rejects.toThrow('could not obtain lock');
+      });
+      expect(await take()).toHaveLength(1);
+      await other.$disconnect();
+    });
+  });
 });

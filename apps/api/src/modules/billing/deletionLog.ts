@@ -4,6 +4,7 @@ import type { DeletionKindKey, VoidReasonKey } from '@lwwbr/shared';
 import { ApiError } from '../../lib/apiError.js';
 import { sumMoney } from '../../lib/money.js';
 import { prisma } from '../../lib/prisma.js';
+import { requireTransaction } from '../../lib/transaction.js';
 import { listUnsettledChargeToRoomOrders } from '../fnb/service.js';
 import { peso } from './roomPricing.js';
 
@@ -26,6 +27,7 @@ const goneError = () => new ApiError(404, 'NOT_FOUND', 'This booking was deleted
 // Holds the booking so nothing can be added to it between reading what it
 // holds and deleting it.
 export async function lockBooking(client: Pick<LogClient, '$queryRaw'>, id: string) {
+  requireTransaction('Locking a booking');
   const rows = await client.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Booking" WHERE "id" = ${id} AND "deletedAt" IS NULL FOR UPDATE`;
   if (rows.length === 0) throw goneError();
 }
@@ -34,6 +36,7 @@ export async function lockBooking(client: Pick<LogClient, '$queryRaw'>, id: stri
 // waits for a deletion in progress, then finds the booking gone. Without it a
 // payment could land on a deleted booking, in no list and in no log.
 export async function requireBookingsNotDeleted(client: Pick<LogClient, '$queryRaw'>, ids: string[]) {
+  requireTransaction('Locking a booking');
   for (const id of [...new Set(ids)].sort()) {
     const rows = await client.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Booking" WHERE "id" = ${id} AND "deletedAt" IS NULL FOR KEY SHARE`;
     if (rows.length === 0) throw goneError();

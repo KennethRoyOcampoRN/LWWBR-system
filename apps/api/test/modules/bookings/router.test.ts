@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { runInTransaction, type Transaction } from '../../../src/lib/transaction.js';
 
 const mockPrisma = {
   user: { findFirst: vi.fn(), findUniqueOrThrow: vi.fn(() => Promise.resolve({ fullName: 'Admin Staff One (Demo)' })) },
@@ -174,7 +175,7 @@ beforeEach(() => {
   mockPrisma.receiptLine.findMany.mockResolvedValue([]);
   mockPrisma.folioCharge.findUniqueOrThrow.mockResolvedValue({ id: 'charge_1' });
   mockPrisma.folioCharge.create.mockResolvedValue({ id: 'charge_1' });
-  mockPrisma.$transaction.mockImplementation(async (fn: (tx: typeof mockPrisma) => unknown) => fn(mockPrisma));
+  mockPrisma.$transaction.mockImplementation(async (fn: (tx: typeof mockPrisma) => unknown) => runInTransaction(mockPrisma as unknown as Transaction, async () => fn(mockPrisma)));
 });
 
 describe('POST /api/v1/bookings/checkin — redesign 2026-08-24 (client decision): the only guest-arrival entry point', () => {

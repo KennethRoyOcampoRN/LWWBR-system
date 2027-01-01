@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- rows of every table share one shape here */
+import { runInTransaction } from '../../src/lib/transaction.js';
 import { Prisma } from '@prisma/client';
 
 // A small in-memory stand-in for the tables room billing touches, for
@@ -180,7 +181,7 @@ export function createFakeBillingDb() {
     $transaction: async (work: (tx: unknown) => Promise<unknown>) => {
       const before = structuredClone(Object.fromEntries(Object.entries(tables)));
       try {
-        return await work(client);
+        return await runInTransaction(client, () => work(client));
       } catch (error) {
         tables = before;
         throw error;

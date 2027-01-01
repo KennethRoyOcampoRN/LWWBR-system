@@ -1,13 +1,14 @@
 import { TZDate } from '@date-fns/tz';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { runInTransaction, type Transaction } from '../../../src/lib/transaction.js';
 
 const mockPrisma = {
   user: { findFirst: vi.fn() },
   unitType: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   unit: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), delete: vi.fn(), count: vi.fn() },
   ratePlanRate: { deleteMany: vi.fn() },
-  $transaction: vi.fn(async (ops: Promise<unknown>[] | ((tx: unknown) => unknown)): Promise<unknown> => (typeof ops === 'function' ? ops(mockPrisma) : Promise.all(ops))),
+  $transaction: vi.fn(async (ops: Promise<unknown>[] | ((tx: unknown) => unknown)): Promise<unknown> => (typeof ops === 'function' ? runInTransaction(mockPrisma as unknown as Transaction, async () => ops(mockPrisma)) : Promise.all(ops))),
   unitStatusEvent: { findMany: vi.fn(), create: vi.fn(), count: vi.fn() },
   bookingUnit: { count: vi.fn(), findMany: vi.fn() },
   workOrder: { findMany: vi.fn(), count: vi.fn() },

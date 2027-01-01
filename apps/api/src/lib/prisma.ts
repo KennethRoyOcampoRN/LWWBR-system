@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { PrismaClient, type Prisma } from '@prisma/client';
 import {
   isAudited,
@@ -8,6 +7,8 @@ import {
   resolveEntityId,
 } from './auditExtension.js';
 import { getRequestContext } from './requestContext.js';
+import { AuditLogError } from './saveFailure.js';
+import { currentTransaction, runInTransaction, type Transaction } from './transaction.js';
 
 // Spec §4.4: every create/update/delete on a domain entity writes an
 // AuditLog row — "implement it as Prisma middleware or a shared service
@@ -20,9 +21,7 @@ import { getRequestContext } from './requestContext.js';
 // 108). Written on a connection of its own, it outlived a change that was
 // undone, and with `connection_limit=1` it waited for the connection the
 // transaction was holding until both failed. Prisma doesn't hand an extension
-// the transaction it runs in, so `transactionInProgress` carries it.
-type Transaction = Parameters<Parameters<PrismaClient['$transaction']>[0]>[0];
-const transactionInProgress = new AsyncLocalStorage<Transaction>();
+// the transaction it runs in, so lib/transaction.ts carries it.
 
 function createAuditedPrismaClient() {
   const base = new PrismaClient();
@@ -36,7 +35,8 @@ function createAuditedPrismaClient() {
             return query(args);
           }
 
-          const db = transactionInProgress.getStore() ?? base;
+          const transaction = currentTransaction();
+          const db = transaction ?? base;
           let before: unknown;
           if (needsBeforeRead(operation) && args && typeof args === 'object' && 'where' in args) {
             // A read isn't audited, so this can't trigger the extension again.
@@ -56,22 +56,26 @@ function createAuditedPrismaClient() {
             // would drop a background write. The extra latency on every
             // mutation is the accepted cost of spec §4.4 being a hard
             // requirement, not optional.
-            await db.auditLog.create({
-              data: {
-                actorId: context.actorId,
-                action: operation.toUpperCase(),
-                entity: model,
-                entityId,
-                ...(before !== undefined
-                  ? { before: redactSensitiveFields(before) as Prisma.InputJsonValue }
-                  : {}),
-                ...(after !== undefined && after !== null
-                  ? { after: redactSensitiveFields(after) as Prisma.InputJsonValue }
-                  : {}),
-                ip: context.ip,
-                userAgent: context.userAgent,
-              },
-            });
+            await db.auditLog
+              .create({
+                data: {
+                  actorId: context.actorId,
+                  action: operation.toUpperCase(),
+                  entity: model,
+                  entityId,
+                  ...(before !== undefined
+                    ? { before: redactSensitiveFields(before) as Prisma.InputJsonValue }
+                    : {}),
+                  ...(after !== undefined && after !== null
+                    ? { after: redactSensitiveFields(after) as Prisma.InputJsonValue }
+                    : {}),
+                  ip: context.ip,
+                  userAgent: context.userAgent,
+                },
+              })
+              .catch((error: unknown) => {
+                throw new AuditLogError(!transaction, error);
+              });
           }
 
           return after;
@@ -95,18 +99,17 @@ type AuditedClient = ReturnType<typeof createAuditedPrismaClient>;
 function joinTransactions(client: AuditedClient): AuditedClient {
   const start = client.$transaction.bind(client) as (work: unknown, options?: unknown) => Promise<unknown>;
   const $transaction = (work: unknown, options?: unknown) => {
-    const current = transactionInProgress.getStore();
+    const current = currentTransaction();
     if (typeof work !== 'function') {
       if (current) throw new Error('Inside a transaction, use $transaction(async (tx) => ...) and not a list.');
       return start(work, options);
     }
-    // A query starts only when it is awaited, so `work` is awaited in here.
-    return current ? work(current) : start((tx: Transaction) => transactionInProgress.run(tx, async () => await work(tx)), options);
+    return current ? work(current) : start((tx: Transaction) => runInTransaction(tx, () => work(tx)), options);
   };
   return new Proxy(client, {
     get(target, name) {
       if (name === '$transaction') return $transaction;
-      const current = transactionInProgress.getStore();
+      const current = currentTransaction();
       const source = current && name in current ? current : target;
       return Reflect.get(source, name, source);
     },
