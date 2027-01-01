@@ -169,9 +169,10 @@ all. Times are Philippine time.
   stopped:" says why, also when it never got as far as starting.
 - **Sending it to the developer**: copy the whole `logs` folder. It can hold
   guests' names and details, so send it privately.
-- **After PostgreSQL restarts**, the first try or two can be refused with an
-  error number ("Server has closed the connection" in the file). Then it
-  works again; the app doesn't need a restart.
+- **After PostgreSQL restarts on its own, restart the `LWWBR-API` service
+  too.** Until then pages can fail with an error number ("Server has closed
+  the connection" in the file), and signing in can keep failing however often
+  it is tried. In PowerShell as administrator: `Restart-Service LWWBR-API`.
 - If the disk is full, this file may miss entries too. Free up space first.
 
 ## 7. Scheduled jobs — Windows Task Scheduler
