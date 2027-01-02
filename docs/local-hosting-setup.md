@@ -151,6 +151,50 @@ boring and bulletproof, which is exactly the property "must survive a
    `http://localhost:3001` — you should see the app's login screen.
    From another device on the same LAN, `http://<mini-pc-LAN-IP>:3001`.
 
+### Coming back after a power cut, with nobody to help
+
+A brownout or a Windows Update restart must end with the cashier signing in
+again, without anyone opening PowerShell. Do all of this, also on a mini PC
+that is already set up.
+
+1. **The PC turns itself on.** In its BIOS/UEFI settings, set "Restore on AC
+   power loss" (the name varies, for example "After power failure") to
+   **Power on**. Many PCs stay off by default, and then nothing below matters.
+2. **The services start in the right order and restart if they fail.** In
+   PowerShell as administrator. The first line must print exactly one name,
+   such as `postgresql-x64-16`. If it prints none or several, stop and ask.
+   ```powershell
+   $pg = (Get-Service postgresql*).Name; $pg
+   C:\NSSM\nssm.exe set LWWBR-API DependOnService $pg
+   C:\NSSM\nssm.exe set LWWBR-API AppExit Default Restart
+   foreach ($name in $pg, 'LWWBR-API') {
+     sc.exe config $name start= auto
+     sc.exe failure $name reset= 86400 actions= restart/5000/restart/30000/restart/60000
+     sc.exe failureflag $name 1
+   }
+   ```
+   NSSM restarts Node when it stops. The `sc.exe` lines cover PostgreSQL, and
+   NSSM itself.
+3. **A second chance after every start.** If PostgreSQL is slow to repair
+   itself after a power cut, Windows can count it as failed. Because of the
+   order set above it then doesn't start the app either, and doesn't try
+   again. This task tries both every minute for the first half hour:
+   ```powershell
+   $try = "1..30 | ForEach-Object { Start-Service '$pg','LWWBR-API' -ErrorAction SilentlyContinue; Start-Sleep 60 }"
+   Register-ScheduledTask -TaskName 'LWWBR start services' -User SYSTEM -RunLevel Highest `
+     -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+     -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -Command `"$try`"") `
+     -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
+   ```
+   Don't update the app in the half hour after the PC starts: this task would
+   start the service again in the middle of it.
+4. **Check it.** `sc.exe qc LWWBR-API` must show the PostgreSQL name under
+   DEPENDENCIES and `AUTO_START`. `sc.exe qfailure` with each name must show
+   three RESTART lines. Then do the power cut test in the checklist below.
+
+From now on, stopping PostgreSQL also stops the app. After stopping it by
+hand, start `LWWBR-API` again too.
+
 To update after a code change: stop the service, `git pull`,
 `npm install` (if dependencies changed), `npm run build`, start the
 service again.
@@ -169,10 +213,10 @@ all. Times are Philippine time.
   stopped:" says why, also when it never got as far as starting.
 - **Sending it to the developer**: copy the whole `logs` folder. It can hold
   guests' names and details, so send it privately.
-- **After PostgreSQL restarts on its own, restart the `LWWBR-API` service
-  too.** Until then pages can fail with an error number ("Server has closed
-  the connection" in the file), and signing in can keep failing however often
-  it is tried. In PowerShell as administrator: `Restart-Service LWWBR-API`.
+- **"The database closed its connections"** in the file means PostgreSQL
+  restarted and the app connected again by itself. Nothing to do.
+- **Nobody can sign in, and it lasts more than a few minutes**: restart the
+  PC. It starts everything in the right order.
 - If the disk is full, this file may miss entries too. Free up space first.
 
 ## 7. Scheduled jobs — Windows Task Scheduler
@@ -302,6 +346,12 @@ Before considering the mini PC live:
 - [ ] Open `C:\LWWBR\app\apps\api\logs\server.log` and find "api
       listening" with the time of that reboot. No file means nothing that
       goes wrong later will leave a trace, so don't go live without it.
+- [ ] **Power cut.** Run the nightly backup first. Check in a test booking,
+      start a second one, and pull the plug just after pressing "Create
+      booking". Plug it back in and touch nothing on the PC. From a tablet,
+      within about five minutes: the cashier can sign in, the first booking
+      is there and checked in, and the second is either complete or not there
+      at all. Then delete the test bookings. Don't go live until this passes.
 - [ ] Log in from a second device on the same LAN (confirms the
       service is actually reachable over the network, not just
       `localhost`).

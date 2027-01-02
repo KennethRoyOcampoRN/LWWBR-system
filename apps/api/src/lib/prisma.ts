@@ -6,6 +6,7 @@ import {
   redactSensitiveFields,
   resolveEntityId,
 } from './auditExtension.js';
+import { createReconnect } from './reconnect.js';
 import { getRequestContext } from './requestContext.js';
 import { AuditLogError } from './saveFailure.js';
 import { currentTransaction, runInTransaction, type Transaction } from './transaction.js';
@@ -23,10 +24,20 @@ import { currentTransaction, runInTransaction, type Transaction } from './transa
 // transaction was holding until both failed. Prisma doesn't hand an extension
 // the transaction it runs in, so lib/transaction.ts carries it.
 
-function createAuditedPrismaClient() {
-  const base = new PrismaClient();
+// Every raw query outside a transaction only reads.
+const isRead = (operation: string) => /^(find|count|aggregate|groupBy|\$queryRaw)/.test(operation);
 
-  return base.$extends({
+function createAuditedPrismaClient() {
+  const plain = new PrismaClient();
+  const reconnect = createReconnect(plain);
+  const base = plain.$extends({
+    name: 'reconnect',
+    query: {
+      $allOperations: ({ operation, args, query }) => reconnect(() => query(args), () => isRead(operation) && !currentTransaction()),
+    },
+  }) as unknown as PrismaClient; // The same methods; its own type is too deep for TypeScript.
+
+  const client = base.$extends({
     name: 'auditLog',
     query: {
       $allModels: {
@@ -83,20 +94,21 @@ function createAuditedPrismaClient() {
       },
     },
   });
+  return { client, reconnect };
 }
 
 // Module singleton guarded against hot-reload creating duplicate clients
 // during local `tsx watch` dev — see spec §3.1 ("assume every request is a
 // cold start; keep the Prisma client a module singleton guarded for
 // hot-reload"). In a real serverless cold start this simply runs once.
-type AuditedClient = ReturnType<typeof createAuditedPrismaClient>;
+type AuditedClient = ReturnType<typeof createAuditedPrismaClient>['client'];
 
 // While `$transaction(async (tx) => ...)` runs, everything it calls is part of
 // it, including code that uses `prisma` and code that starts a transaction
 // itself. So a service can be called from inside another's transaction: its
 // writes are undone with the rest, it sees what the transaction has written,
 // and nothing waits for a second connection (decision 108).
-function joinTransactions(client: AuditedClient): AuditedClient {
+function joinTransactions({ client, reconnect }: ReturnType<typeof createAuditedPrismaClient>): AuditedClient {
   const start = client.$transaction.bind(client) as (work: unknown, options?: unknown) => Promise<unknown>;
   const $transaction = (work: unknown, options?: unknown) => {
     const current = currentTransaction();
@@ -104,7 +116,13 @@ function joinTransactions(client: AuditedClient): AuditedClient {
       if (current) throw new Error('Inside a transaction, use $transaction(async (tx) => ...) and not a list.');
       return start(work, options);
     }
-    return current ? work(current) : start((tx: Transaction) => runInTransaction(tx, () => work(tx)), options);
+    if (current) return work(current);
+    let hasBegun = false;
+    const begin = (tx: Transaction) => {
+      hasBegun = true;
+      return runInTransaction(tx, () => work(tx));
+    };
+    return reconnect(() => start(begin, options), () => !hasBegun);
   };
   return new Proxy(client, {
     get(target, name) {

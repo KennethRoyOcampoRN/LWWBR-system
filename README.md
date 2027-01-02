@@ -10057,3 +10057,9 @@ database change. Update as usual, including the restart. Then check that
 `apps\api\logs\server.log` exists and its last line says "api listening". If staff report an
 error number, search for it there. On a mini PC already set up, also run the five `nssm set`
 lines in `docs/local-hosting-setup.md` section 6, then restart the service.
+
+**The app comes back by itself after a power cut (decision 111, 2027-01-02).** No database
+change. Update as usual, including the restart. Then, on the mini PC, do all four steps of
+"Coming back after a power cut" in `docs/local-hosting-setup.md` section 6, and the power cut
+test in its checklist. The update alone covers PostgreSQL restarting; the four steps cover the
+whole PC going down.
