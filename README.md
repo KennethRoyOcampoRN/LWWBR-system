@@ -10121,3 +10121,6 @@ npx tsx scripts/removePaymentVerification.ts --forget-missing
 **The Command Center no longer looks up quotations (115).** It did so on every load for five
 roles, and no screen showed the result. Quotations itself is unchanged: still hidden, still kept.
 No database change for this one.
+
+**The buttons above a guest's bill look like folder tabs (116).** The open one joins its panel.
+No database change. Reload open pages.

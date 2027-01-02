@@ -32,7 +32,7 @@ import { Field, INPUT_CLASSES } from '../components/Field.js';
 import { ChangeCheckoutDate, checkOutText, formatPeso, roomChargeStatus, RoomNights, type RoomNightsView } from '../components/RoomNights.js';
 import { GuestContactLines, useGuestContact } from '../components/GuestContact.js';
 import { PageHeader } from '../components/PageHeader.js';
-import { OpenedForm, PanelButton } from '../components/PanelButton.js';
+import { OpenedForm, PanelButton, PanelTabs } from '../components/PanelButton.js';
 import { PaymentKindPicker, PaymentKindTag } from '../components/PaymentKind.js';
 import { describeVoidCost, OutOfDateNotice, ReissueConfirm, VoidCostNotice, type ReceiptOutOfDate, type ReissueProposal, type VoidCost } from '../components/ReissueReceipt.js';
 import { DeleteBooking } from '../components/DeleteBooking.js';
@@ -1722,14 +1722,7 @@ export function BillingPage() {
               the bill down (decision 105). The buttons hug their labels in
               one row (decision 26). */}
           <div ref={panelBar} className="flex scroll-mt-4 flex-col">
-          <div className="flex flex-wrap items-end gap-x-3">
-            {PANELS.map(([key, label]) => (
-              <PanelButton key={key} isTab isOpen={rightPanel === key} controls="billing-panel" onClick={() => setRightPanel(rightPanel === key ? null : key)}>
-                {label}
-              </PanelButton>
-            ))}
-          </div>
-          <div id="billing-panel" className="[&>section>div]:border-2 [&>section>div]:border-brand-600">
+          <PanelTabs tabs={PANELS} openKey={rightPanel} onChange={setRightPanel} panelId="billing-panel">
             {/* Spec.md §13 decision 22: the charge-posting form and the
                 F&B pull-in — occasional actions, not steps in the main
                 flow. */}
@@ -2392,8 +2385,7 @@ export function BillingPage() {
                 )}
               </Section>
             )}
-
-          </div>
+          </PanelTabs>
           </div>
           </div>
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
