@@ -10084,8 +10084,8 @@ npx tsx scripts/removePaymentVerification.ts
 ```
 
    The first only lists what would go: how many requests there are, and their proof photos. If
-   you recognise a request or photo you still need, stop there. If it says `STOP`, don't go on
-   to step 4.
+   you recognise a request or photo you still need, stop there. If the script says `STOP` or
+   ends with an error, don't go on to step 4. See "If the script stops" below.
 
 4. `npx prisma db push`. If the page was ever used, it warns: "You are about to drop the
    `RemittanceRequest` table, which is not empty". That is expected, so answer `y`. If it was
@@ -10094,3 +10094,30 @@ npx tsx scripts/removePaymentVerification.ts
 
 Photos uploaded on that page but never submitted can't be told apart from any other unused
 upload, so the script leaves them.
+
+**If the script stops**
+
+- **It ends with an error partway through** (the database dropped, the power went, a file was
+  open in another program): run the same command again. It picks up where it left off. If a
+  photo's file was deleted but its record wasn't, it knows that was its own doing, and clears
+  the record.
+- **It says `STOP` and lists photos as `NOT FOUND`**: it has changed nothing for those photos.
+  It prints the folder it looked in.
+  - **Not the folder the photos are kept in?** Correct `UPLOADS_DIR` in `apps/api/.env`, and run
+    it again.
+  - **The right folder, and the photos aren't in it?** They were already gone before this
+    update. Run it once more, telling it to clear their records:
+
+```
+npx tsx scripts/removePaymentVerification.ts --forget-missing
+```
+
+  Don't use `--forget-missing` until you've checked the folder. With the wrong folder, it clears
+  the records and leaves the real photos on the disk, with nothing to say what they are.
+- **Anything else, or the same error twice**: don't run `db push`. Send the whole message, then
+  start the service and carry on working. The new version runs without step 4; until this is
+  finished, the Roles page may refuse to save some roles.
+
+**The Command Center no longer looks up quotations (115).** It did so on every load for five
+roles, and no screen showed the result. Quotations itself is unchanged: still hidden, still kept.
+No database change for this one.

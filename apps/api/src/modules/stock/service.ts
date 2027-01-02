@@ -364,12 +364,10 @@ export interface LowStockItem {
 // unscoped by any stock:* permission — called unconditionally from
 // getUnitsDashboard, same as listSlaBreachedWorkOrders/
 // listOverdueAmenityRequests, both gated on unit:read alone (see that
-// module's own doc comment for why that's not a leak). Unlike
-// quotation:* last slice, there is no restricted-visibility
-// question here at all — this is the client's own explicit instruction,
-// not an inference, so kpi.lowStockItems/the queue array are ALWAYS
-// present on the dashboard response, never optional/omitted, the
-// opposite contract from pendingQuotations.
+// module's own doc comment for why that's not a leak). This is the
+// client's own explicit instruction, not an inference, so
+// kpi.lowStockItems/the queue array are ALWAYS present on the dashboard
+// response, never optional/omitted.
 //
 // "Drops below" (spec's own wording) is strict `<`, not `<=` — an item
 // exactly at its reorder level is not yet flagged. Inactive items are

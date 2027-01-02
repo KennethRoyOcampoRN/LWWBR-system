@@ -1225,13 +1225,7 @@ describe('GET /api/v1/units/dashboard', () => {
       checkinsToday: 0,
       checkoutsToday: 0,
       openFnbOrders: 0,
-      // RESORT_MANAGER holds quotation:read in the real seed, so the key
-      // is present here (see the dedicated
-      // permission-scoping tests below for the omitted-vs-present cases).
-      pendingQuotations: 0,
-      // Always present, regardless of role/permissions — see
-      // getUnitsDashboard's own doc comment for why lowStockItems is the
-      // deliberate opposite of pendingQuotations.
+      // Always present, regardless of role/permissions.
       lowStockItems: 0,
     });
     expect(res.body.dirtyRooms).toHaveLength(1);
@@ -1414,77 +1408,25 @@ describe('GET /api/v1/units/dashboard', () => {
     expect(res.body.overdueAmenityRequests).toEqual([]);
   });
 
-  // Client-directed feature, 2026-08-31: the first Command Center data
-  // that isn't universally visible to every unit:read holder (see
-  // getUnitsDashboard's own doc comment). POC_HOUSEKEEPING holds
-  // unit:read but not quotation:read — this
-  // pins that the field (and its queue array) are OMITTED from
-  // the JSON entirely, not present as 0/[], since a 0 would be
-  // indistinguishable on the wire from "the real count is zero."
-  it('omits pendingQuotations and its queue array for a viewer without quotation:read', async () => {
-    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('POC_HOUSEKEEPING'));
-    mockPrisma.unit.findMany.mockResolvedValue([]);
-    mockPrisma.quotationRequest.findMany.mockResolvedValue([{ id: 'quote_1', referenceNo: 'QT-1', name: 'y', createdAt: new Date() }]);
-
-    const res = await request(createApp()).get('/api/v1/units/dashboard').set('Cookie', authCookie());
-    expect(res.status).toBe(200);
-    expect(res.body.kpi.pendingQuotations).toBeUndefined();
-    expect(res.body.quotationRequests).toBeUndefined();
-    expect('pendingQuotations' in res.body.kpi).toBe(false);
-    expect('quotationRequests' in res.body).toBe(false);
-    // Confirms the omission is a genuine permission gate, not just an
-    // empty result — the mocked data above is real and non-empty; a
-    // caller without the permission must never see it, in any shape.
-    expect(mockPrisma.quotationRequest.findMany).not.toHaveBeenCalled();
-  });
-
-  // ADMIN_STAFF holds quotation:read in the real seed
-  // (rolePermissions.ts) — confirms the fields are actually wired end to
-  // end for a caller who does hold it.
-  it('includes pendingQuotations and its queue array for a viewer with quotation:read', async () => {
+  // Quotations is dormant and no screen shows it, so loading the Command
+  // Center must not query it (spec.md §13 decision 115). ADMIN_STAFF holds
+  // quotation:read, which is what used to set the query off.
+  it('never queries quotations, even for a viewer with quotation:read', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('ADMIN_STAFF'));
     mockPrisma.unit.findMany.mockResolvedValue([]);
-    const now = new Date();
-    mockPrisma.quotationRequest.findMany.mockResolvedValue([
-      { id: 'quote_1', referenceNo: 'QT-260831-0001', name: 'Maria Santos', createdAt: now },
-    ]);
 
     const res = await request(createApp()).get('/api/v1/units/dashboard').set('Cookie', authCookie());
     expect(res.status).toBe(200);
-    expect(res.body.kpi.pendingQuotations).toBe(1);
-    expect(res.body.quotationRequests).toHaveLength(1);
-    expect(res.body.quotationRequests[0]).toMatchObject({ id: 'quote_1', referenceNo: 'QT-260831-0001' });
-  });
-
-  // Only unresolved items count — same standard as dirty-room/SLA-breach/
-  // overdue-amenity logic above.
-  // listPendingQuotations' own where-clause (status PENDING only) is pinned
-  // directly in its own service tests; this confirms that filtering actually reaches the Command Center response.
-  it('counts only PENDING quotations, not DONE ones', async () => {
-    mockPrisma.user.findFirst.mockResolvedValue(userWithRole('SYSTEM_ADMIN'));
-    mockPrisma.unit.findMany.mockResolvedValue([]);
-    // The service's own where-clause already excludes DONE rows
-    // at the query level, so the mock reflects that — this test's job is
-    // to confirm the dashboard doesn't add a second, looser filter on
-    // top that would let a resolved item back in.
-    mockPrisma.quotationRequest.findMany.mockResolvedValue([]);
-
-    const res = await request(createApp()).get('/api/v1/units/dashboard').set('Cookie', authCookie());
-    expect(res.status).toBe(200);
-    expect(res.body.kpi.pendingQuotations).toBe(0);
-    expect(res.body.quotationRequests).toEqual([]);
-    expect(mockPrisma.quotationRequest.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { deletedAt: null, status: 'PENDING' } }),
-    );
+    expect(mockPrisma.quotationRequest.findMany).not.toHaveBeenCalled();
+    expect('pendingQuotations' in res.body.kpi).toBe(false);
+    expect('quotationRequests' in res.body).toBe(false);
   });
 
   // Client-directed feature, 2026-08-31, same slice: low-stock items.
-  // Deliberately the INVERSE of the quotation permission-
-  // scoping tests above — the client's own explicit instruction was to
-  // NOT restrict visibility here, unlike that feature. A caller holding
+  // The client's own explicit instruction was to NOT restrict
+  // visibility here. A caller holding
   // unit:read only, with none of stock:read/stock:manage/
-  // stock:log_movement, must still see the real count and rows — proof
-  // this feature is not accidentally gated the same way the last one was.
+  // stock:log_movement, must still see the real count and rows.
   it('includes lowStockItems for a viewer holding none of stock:read/stock:manage/stock:log_movement', async () => {
     mockPrisma.user.findFirst.mockResolvedValue(userWithRole('POC_HOUSEKEEPING'));
     mockPrisma.unit.findMany.mockResolvedValue([]);
@@ -1510,36 +1452,6 @@ describe('GET /api/v1/units/dashboard', () => {
     expect(res.status).toBe(200);
     expect(res.body.kpi.lowStockItems).toBe(0);
     expect(res.body.lowStockItems).toEqual([]);
-  });
-});
-
-// Calls
-// getUnitsDashboard directly with a hand-built permissions object, the
-// same EffectivePermissions shape the router passes through from
-// req.authUser.permissions — a true unit test of the gating logic itself,
-// decoupled from what any current role happens to grant.
-describe('getUnitsDashboard permission gating (direct)', () => {
-  it('includes only the quotation fields when permissions hold quotation:read', async () => {
-    mockPrisma.unit.findMany.mockResolvedValue([]);
-    mockPrisma.quotationRequest.findMany.mockResolvedValue([
-      { id: 'quote_1', referenceNo: 'QT-1', name: 'y', createdAt: new Date() },
-    ]);
-
-    const { getUnitsDashboard } = await import('../../../src/modules/units/service.js');
-    const dashboard = await getUnitsDashboard({ 'quotation:read': 'ALL' });
-
-    expect(dashboard.kpi.pendingQuotations).toBe(1);
-    expect(dashboard.quotationRequests).toHaveLength(1);
-  });
-
-  it('omits the quotation fields when permissions do not hold the key', async () => {
-    mockPrisma.unit.findMany.mockResolvedValue([]);
-
-    const { getUnitsDashboard } = await import('../../../src/modules/units/service.js');
-    const dashboard = await getUnitsDashboard({});
-
-    expect(dashboard.kpi.pendingQuotations).toBeUndefined();
-    expect(dashboard.quotationRequests).toBeUndefined();
   });
 });
 

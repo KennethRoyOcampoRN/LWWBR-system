@@ -181,9 +181,8 @@ describe('POST /api/v1/quotation-requests/:id/status', () => {
 });
 
 // Command Center attention-queue/KPI source (2026-08-31) — this function
-// has no HTTP route of its own (called internally from units/service.ts's
-// getUnitsDashboard; see that module's router test for the end-to-end,
-// permission-gated response shape), so this pins the Prisma where-clause
+// has no HTTP route of its own, and nothing calls it while Quotations is
+// dormant (spec.md §13 decision 115), so this pins the Prisma where-clause
 // and mapping directly, same convention as amenities/service.test.ts's
 // listOverdueAmenityRequests.
 describe('listPendingQuotations', () => {

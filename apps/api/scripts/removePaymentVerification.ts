@@ -5,18 +5,24 @@
 //   - the old permission rows, which would stop the Roles page from saving
 //   - the page's own reference-number counters
 // It reads that table with raw SQL because the schema no longer has it. Safe to
-// run again: a photo's row goes only after its file has.
+// run again if it stops halfway: each photo's row is marked as deleted just
+// before its file goes, so a second run knows a missing file was its own doing
+// and finishes the job. Nothing else in the app sets that mark.
 //
 // Look first:  npx tsx scripts/removePaymentVerification.ts --dry-run
 // Then:        npx tsx scripts/removePaymentVerification.ts
+// Only if it stops over photos that are truly gone, add --forget-missing.
 import 'dotenv/config';
+import { resolve } from 'node:path';
 import { Prisma } from '@prisma/client';
 import { getStorageAdapter } from '../src/adapters/storage/index.js';
+import { getEnv } from '../src/lib/env.js';
 import { prisma } from '../src/lib/prisma.js';
 
 interface Proof {
   id: string;
   storageKey: string;
+  deletedAt: Date | null;
 }
 
 // Every column that can point at a file, read from the database so that none
@@ -36,6 +42,7 @@ async function isUsedElsewhere(fileId: string): Promise<boolean> {
 
 async function main() {
   const isDryRun = process.argv.includes('--dry-run');
+  const isForgettingMissing = process.argv.includes('--forget-missing');
   const [found] = await prisma.$queryRaw<{ exists: boolean }[]>`SELECT to_regclass('"RemittanceRequest"') IS NOT NULL AS exists`;
   if (!found?.exists) {
     console.warn('The Payment Verification table is already gone. Any proof photos it had can no longer be found from here.');
@@ -44,9 +51,10 @@ async function main() {
     console.warn(`${count?.n ?? 0} payment verification request(s). db push deletes these with their table.`);
 
     const proofs = await prisma.$queryRaw<Proof[]>`
-      SELECT DISTINCT f.id, f."storageKey" FROM "RemittanceRequest" r JOIN "FileObject" f ON f.id = r."proofFileId"`;
+      SELECT DISTINCT f.id, f."storageKey", f."deletedAt" FROM "RemittanceRequest" r JOIN "FileObject" f ON f.id = r."proofFileId"`;
     const storage = getStorageAdapter();
     let removed = 0;
+    let missing = 0;
     for (const proof of proofs) {
       if (await isUsedElsewhere(proof.id)) {
         console.warn(`  Kept, because something else uses it: ${proof.storageKey}`);
@@ -58,21 +66,31 @@ async function main() {
         () => true,
         () => false,
       );
-      if (!isThere) {
+      const isOurDoing = !isThere && proof.deletedAt !== null;
+      if (!isThere && !isOurDoing && !isForgettingMissing) {
         console.error(`  NOT FOUND, so left alone: ${proof.storageKey}`);
-        process.exitCode = 1;
+        missing += 1;
         continue;
       }
       if (!isDryRun) {
-        await storage.delete(proof.storageKey);
+        if (isThere) {
+          await prisma.fileObject.update({ where: { id: proof.id }, data: { deletedAt: new Date() } });
+          await storage.delete(proof.storageKey);
+        }
         await prisma.fileObject.delete({ where: { id: proof.id } });
       }
       removed += 1;
-      console.warn(`  ${isDryRun ? 'Would delete' : 'Deleted'}: ${proof.storageKey}`);
+      const note = isThere ? '' : isOurDoing ? ' (an earlier run had already deleted the file)' : ' (record only: there was no file)';
+      console.warn(`  ${isDryRun ? 'Would delete' : 'Deleted'}: ${proof.storageKey}${note}`);
     }
     console.warn(`${isDryRun ? 'Would delete' : 'Deleted'} ${removed} of ${proofs.length} proof photo(s).`);
-    if (process.exitCode) {
-      console.error('STOP: do not run db push yet. Check UPLOADS_DIR in apps/api/.env, and run this from apps/api.');
+    if (missing > 0) {
+      process.exitCode = 1;
+      console.error(`STOP: do not run db push yet. ${missing} photo(s) were not found.`);
+      const env = getEnv();
+      if (env.STORAGE_ADAPTER === 'local') console.error(`This looked in: ${resolve(env.UPLOADS_DIR)}`);
+      console.error('If that is not where the photos are kept, correct UPLOADS_DIR in apps/api/.env and run this again.');
+      console.error('If it is, and the photos are not there, they are already gone. Run this again with --forget-missing.');
       return;
     }
   }

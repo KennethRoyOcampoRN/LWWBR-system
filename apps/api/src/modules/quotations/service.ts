@@ -52,8 +52,9 @@ export interface PendingQuotation {
 
 // Command Center attention-queue row, 2026-08-31 — same "how long has
 // this been sitting" framing as listOverdueAmenityRequests. A light
-// summary, not a reuse of listQuotationRequests' full row, because it runs
-// on every Command Center load.
+// summary, not a reuse of listQuotationRequests' full row, because it ran
+// on every Command Center load. Nothing calls it while Quotations is dormant
+// (spec.md §13 decision 115).
 export async function listPendingQuotations(): Promise<PendingQuotation[]> {
   const now = Date.now();
   const requests = await prisma.quotationRequest.findMany({

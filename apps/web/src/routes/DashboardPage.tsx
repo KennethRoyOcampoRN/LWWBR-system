@@ -43,10 +43,9 @@ interface DashboardData {
     // Client decision, 2026-11-03 (spec.md §13, same dormant-not-deleted
     // shape as decision 9): Quotations removed from the Command Center
     // UI — not needed for the initial rollout. pendingQuotations used to
-    // live here; the backend (getUnitsDashboard) still computes it, or
-    // omits it when unauthorized, for when this is revisited.
+    // live here; the backend no longer sends it either (decision 115).
     // Client-directed feature, 2026-08-31, same slice: low-stock items.
-    // Deliberately NOT optional, unlike that key — the
+    // Deliberately NOT optional — the
     // client's own explicit instruction was to NOT restrict visibility
     // here (unit:read alone is enough, same as every original KPI card).
     // Always a real number, never omitted.
@@ -426,9 +425,7 @@ export function CommandCenter() {
                 {/* Client decision, 2026-11-03: the Pending
                     quotations KPI card removed —
                     a count linking to a page that no longer exists (see
-                    App.tsx's own route removal) is worse than no count.
-                    Backend computation untouched, see DashboardData's own
-                    comment above. */}
+                    App.tsx's own route removal) is worse than no count. */}
                 {/* Client-directed feature, 2026-08-31, same slice: always
                     rendered, no permission check — deliberately the
                     opposite of the card above. See kpi.lowStockItems's

@@ -476,8 +476,7 @@ describe('view-only roles cannot write (stock:manage/stock:log_movement stay STO
 
 // Command Center attention-queue/KPI source (2026-08-31) — this function
 // has no HTTP route of its own (called internally from units/service.ts's
-// getUnitsDashboard, unconditionally, unlike
-// listPendingQuotations; see that module's own doc comment for why).
+// getUnitsDashboard, unconditionally).
 // This pins the boundary the client specifically asked to be tested: an
 // item exactly at, just above, and just below its reorder level, in one
 // test asserting exact list membership so an off-by-one regression fails

@@ -71,8 +71,8 @@ const NAV_ITEMS: {
   { to: '/shifts', label: 'Shifts & DTR', permission: 'shift:read' },
   // Client decision, 2026-11-03 (spec.md §13, same dormant-not-deleted
   // shape as decision 9): the Quotations nav entry removed —
-  // not needed for the initial rollout. quotation:* stays fully intact
-  // server-side.
+  // not needed for the initial rollout. The quotations module and quotation:*
+  // stay fully intact server-side, but nothing calls them (decision 115).
   { to: '/users', label: 'Users', permission: 'user:read' },
   { to: '/roles', label: 'Roles', permission: 'role:manage' },
   // Build plan stage 2 (spec.md §13 decision 13, 2026-11-04): the

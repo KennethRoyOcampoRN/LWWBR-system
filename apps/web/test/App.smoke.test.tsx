@@ -758,11 +758,9 @@ describe('App', () => {
   // shape as decision 9): Quotations removed
   // from the Command Center UI outright — no longer a permission gate,
   // unconditionally absent regardless of what the backend payload
-  // includes. getUnitsDashboard (apps/api) still computes and
-  // permission-omits pendingQuotations/quotationRequests, for when this is
-  // revisited; this test proves the frontend never renders them even if
-  // a (hypothetical, since the real backend wouldn't for this fixture
-  // either) response were to include the fields.
+  // includes. getUnitsDashboard (apps/api) no longer sends
+  // pendingQuotations/quotationRequests (decision 115); this test proves the
+  // frontend wouldn't render them even if a response did include them.
   it('never shows the Pending quotations KPI card or queue rows, even if the payload includes the data', async () => {
     const housekeepingUser = {
       ...currentUser,
@@ -783,10 +781,8 @@ describe('App', () => {
             checkinsToday: 0,
             checkoutsToday: 0,
             openFnbOrders: 0,
-            // A real backend response would never include this key
-            // for this permission set — present here anyway, to prove
-            // the frontend's own gate (not just the backend's omission)
-            // is what keeps them off screen.
+            // The real backend never sends this key. Present here
+            // anyway, to prove the frontend has nothing to show it with.
             pendingQuotations: 2,
             // Unlike the key above, a real backend response WOULD
             // include this for this same permission set — low-stock

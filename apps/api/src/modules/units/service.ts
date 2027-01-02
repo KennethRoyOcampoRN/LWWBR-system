@@ -5,7 +5,6 @@ import {
   canOverrideAutomaticTransition,
   getTransition,
   type BookingStatusKey,
-  type EffectivePermissions,
   type PermissionKey,
   type PermissionScope,
   type RoleKey,
@@ -37,7 +36,6 @@ import { getFolioOutstandingBalance } from '../billing/service.js';
 // parallel copy of "what counts as open/overdue" in this file.
 import { listOverdueAmenityRequests, type OverdueAmenityRequest } from '../amenities/service.js';
 import { countOpenFnbOrders } from '../fnb/service.js';
-import { listPendingQuotations, type PendingQuotation } from '../quotations/service.js';
 import { listLowStockItems, type LowStockItem } from '../stock/service.js';
 import {
   countUrgentOpenWorkOrders,
@@ -545,27 +543,15 @@ export interface DirtyRoom {
 // verifications was removed outright (not a placeholder): payment
 // tracking is out of scope for this app entirely (client decision,
 // 2026-08-24), not a later milestone.
-// Client-directed feature, 2026-08-31: one more attention-queue/KPI
-// source, quotation:* (see the quotations module). Unlike every field
-// above — which only needs unit:read to justify seeing, since unit:read
-// is the floor every role holds — this is the first Command Center data
-// that genuinely isn't universally visible: a Housekeeping-only role
-// holds unit:read but not quotation:read, and has no other route to it.
-// So `pendingQuotations`/`quotationRequests` are optional keys, OMITTED from the
-// JSON (not 0/[]) when the caller lacks the matching permission — see
-// getUnitsDashboard below. A `0` would be indistinguishable on the wire
-// from "the real count is zero," which could let a frontend bug render a
-// truthful-looking card to someone with no business seeing the number at
-// all; omission makes "no data for you" structurally different from
-// "the true count is zero."
+// Every field here is shown to anyone who holds unit:read, including
+// low-stock items: the client asked for those NOT to be restricted
+// (2026-08-31; see stock/service.ts's listLowStockItems).
 //
-// Client-directed feature, 2026-08-31 (same slice): low-stock items —
-// see stock/service.ts's listLowStockItems for the full reasoning. The
-// deliberate contrast with the paragraph above: `lowStockItems` (KPI
-// count and queue array both) is the client's own explicit instruction
-// to NOT restrict visibility — always present, never optional, unlike
-// pendingQuotations right above it. Keep it that way;
-// don't "fix" it to match the omit-when-unauthorized pattern.
+// Pending quotations used to be here too, for quotation:read holders only.
+// Quotations is dormant and no screen showed them, so the query was taken
+// out (spec.md §13 decision 115). To bring them back, call the quotations
+// module's listPendingQuotations, and leave the fields out of the response
+// for anyone without quotation:read. Don't send 0, which reads as a real count.
 export interface UnitsDashboard {
   kpi: {
     occupied: number;
@@ -576,17 +562,15 @@ export interface UnitsDashboard {
     checkinsToday: number;
     checkoutsToday: number;
     openFnbOrders: number;
-    pendingQuotations?: number;
     lowStockItems: number;
   };
   dirtyRooms: DirtyRoom[];
   slaBreachedWorkOrders: SlaBreachedWorkOrder[];
   overdueAmenityRequests: OverdueAmenityRequest[];
-  quotationRequests?: PendingQuotation[];
   lowStockItems: LowStockItem[];
 }
 
-export async function getUnitsDashboard(permissions: EffectivePermissions): Promise<UnitsDashboard> {
+export async function getUnitsDashboard(): Promise<UnitsDashboard> {
   const units = await prisma.unit.findMany({
     where: { deletedAt: null },
     select: { id: true, code: true, name: true, status: true, createdAt: true },
@@ -663,27 +647,17 @@ export async function getUnitsDashboard(permissions: EffectivePermissions): Prom
   kpi.openFnbOrders = await countOpenFnbOrders();
   const overdueAmenityRequests = await listOverdueAmenityRequests();
 
-  // Always computed, no permission check — see this interface's own doc
-  // comment for why this is the deliberate opposite of
-  // pendingQuotations just below.
+  // Always computed, no permission check — see UnitsDashboard's own comment.
   const lowStockItems = await listLowStockItems();
   kpi.lowStockItems = lowStockItems.length;
 
-  const dashboard: UnitsDashboard = {
+  return {
     kpi,
     dirtyRooms,
     slaBreachedWorkOrders,
     overdueAmenityRequests,
     lowStockItems,
   };
-
-  if (permissions['quotation:read']) {
-    const quotationRequests = await listPendingQuotations();
-    dashboard.kpi.pendingQuotations = quotationRequests.length;
-    dashboard.quotationRequests = quotationRequests;
-  }
-
-  return dashboard;
 }
 
 export interface UnitActivityEvent {
