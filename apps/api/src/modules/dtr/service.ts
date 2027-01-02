@@ -70,8 +70,7 @@ const TIME_LOG_INCLUDE = {
 
 type RawPhoto = { id: string; filename: string; mimeType: string; storageKey: string } | null;
 
-// Same signed-URL-not-raw-storageKey reasoning as remittances/
-// service.ts's remittanceRequestToJson — there is no generic
+// A signed URL, never the raw storageKey: there is no generic
 // GET /files/:id route, so a real signed URL generated here is the only
 // way a caller can ever view the photo.
 async function photoToJson(photo: RawPhoto) {

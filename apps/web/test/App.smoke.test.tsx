@@ -727,7 +727,6 @@ describe('App', () => {
     expect(screen.getByText('Check-outs today').parentElement).toHaveTextContent('4');
     expect(screen.getByText('Open F&B tickets').parentElement).toHaveTextContent('6');
     expect(screen.queryByText('Arrivals / departures today')).not.toBeInTheDocument();
-    expect(screen.queryByText('Pending payment verifications')).not.toBeInTheDocument();
 
     // Attention queue: three real items (a room dirty past 3h, a work
     // order past its SLA due date, an overdue amenity request). Unverified
@@ -756,16 +755,15 @@ describe('App', () => {
   });
 
   // Client decision, 2026-11-03 (spec.md §13, same dormant-not-deleted
-  // shape as decision 9): Payment Verification and Quotations removed
+  // shape as decision 9): Quotations removed
   // from the Command Center UI outright — no longer a permission gate,
   // unconditionally absent regardless of what the backend payload
   // includes. getUnitsDashboard (apps/api) still computes and
-  // permission-omits pendingRemittances/pendingQuotations/
-  // remittanceRequests/quotationRequests, untouched, for when this is
+  // permission-omits pendingQuotations/quotationRequests, for when this is
   // revisited; this test proves the frontend never renders them even if
   // a (hypothetical, since the real backend wouldn't for this fixture
   // either) response were to include the fields.
-  it('never shows the Pending payment verifications / Pending quotations KPI cards or queue rows, even if the payload includes the data', async () => {
+  it('never shows the Pending quotations KPI card or queue rows, even if the payload includes the data', async () => {
     const housekeepingUser = {
       ...currentUser,
       roles: ['POC_HOUSEKEEPING'],
@@ -785,13 +783,12 @@ describe('App', () => {
             checkinsToday: 0,
             checkoutsToday: 0,
             openFnbOrders: 0,
-            // A real backend response would never include these two keys
+            // A real backend response would never include this key
             // for this permission set — present here anyway, to prove
             // the frontend's own gate (not just the backend's omission)
             // is what keeps them off screen.
-            pendingRemittances: 3,
             pendingQuotations: 2,
-            // Unlike the two keys above, a real backend response WOULD
+            // Unlike the key above, a real backend response WOULD
             // include this for this same permission set — low-stock
             // visibility is deliberately unrestricted (see
             // getUnitsDashboard's own doc comment). Included here for
@@ -802,7 +799,6 @@ describe('App', () => {
           dirtyRooms: [],
           slaBreachedWorkOrders: [],
           overdueAmenityRequests: [],
-          remittanceRequests: [{ id: 'remit_1', referenceNo: 'RM-260831-0001', name: 'Juan Dela Cruz', waitingMinutes: 30 }],
           quotationRequests: [{ id: 'quote_1', referenceNo: 'QT-260831-0001', name: 'Maria Santos', waitingMinutes: 20 }],
           lowStockItems: [{ id: 'stock_1', name: 'Dish Soap', unitOfMeasure: 'bottle', currentQty: 2, reorderLevel: 5 }],
         });
@@ -817,29 +813,18 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Command Center' })).toBeInTheDocument());
     await waitFor(() => expect(screen.getByText('Occupied')).toBeInTheDocument());
 
-    expect(screen.queryByText('Pending payment verifications')).not.toBeInTheDocument();
     expect(screen.queryByText('Pending quotations')).not.toBeInTheDocument();
-    expect(screen.queryByText(/RM-260831-0001/)).not.toBeInTheDocument();
     expect(screen.queryByText(/QT-260831-0001/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /payment verification/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /quotation/i })).not.toBeInTheDocument();
 
     // The contrast: same fixture, no stock:* permission at all, and the
     // low-stock card/row are still fully visible with the real data —
-    // proof this feature is not accidentally gated the same way the two
-    // above are. Not a link (no stock:read to open /stock), but present.
+    // proof this feature is not accidentally gated the same way the one
+    // above is. Not a link (no stock:read to open /stock), but present.
     expect(screen.getByText('Low stock items').parentElement).toHaveTextContent('1');
     expect(screen.getByText(/Dish Soap low \(2 bottle, reorder at 5\)/i)).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /low stock/i })).not.toBeInTheDocument();
   });
-
-  // Client decision, 2026-11-03 (spec.md §13): the test that used to live
-  // here ("a viewer with remittance:read and quotation:read sees both KPI
-  // cards and queue rows, each navigating to its own page") asserted
-  // exactly the UI surface removed by this decision — both cards'
-  // presence, their /payment-verification and /quotations hrefs, and
-  // navigation to the (now route-less) Quotations page. Removed rather
-  // than adapted, since there is no remaining behavior for it to assert.
 
   // Real feature, this slice: clicking either hero KPI card navigates.
   // Open F&B tickets only links when the viewer holds fnb:read — this

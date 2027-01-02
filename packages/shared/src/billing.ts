@@ -1,6 +1,6 @@
 // Build plan stage 3 (spec.md §13 decision 13, 2026-11-04): key arrays
 // and labels for the FolioCharge/Payment/Receipt enums, same
-// REMITTANCE_STATUS_KEYS-style pattern as remittance.ts — mirrors the
+// pattern as QUOTATION_STATUS_KEYS in quotation.ts — mirrors the
 // Prisma enums in schema.prisma exactly; keep both in sync by hand,
 // same as every other enum pair in this codebase.
 

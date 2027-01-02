@@ -41,13 +41,12 @@ interface DashboardData {
     checkoutsToday: number;
     openFnbOrders: number;
     // Client decision, 2026-11-03 (spec.md §13, same dormant-not-deleted
-    // shape as decision 9): Payment Verification and Quotations removed
-    // from the Command Center UI — not needed for the initial rollout.
-    // pendingRemittances/pendingQuotations used to live here; the
-    // backend (getUnitsDashboard) still computes and omits-when-
-    // unauthorized both, untouched, for when this is revisited.
+    // shape as decision 9): Quotations removed from the Command Center
+    // UI — not needed for the initial rollout. pendingQuotations used to
+    // live here; the backend (getUnitsDashboard) still computes it, or
+    // omits it when unauthorized, for when this is revisited.
     // Client-directed feature, 2026-08-31, same slice: low-stock items.
-    // Deliberately NOT optional, unlike the two keys above — the
+    // Deliberately NOT optional, unlike that key — the
     // client's own explicit instruction was to NOT restrict visibility
     // here (unit:read alone is enough, same as every original KPI card).
     // Always a real number, never omitted.
@@ -424,8 +423,8 @@ export function CommandCenter() {
                   icon={IconUtensils}
                   to={canViewFnb ? '/restaurant' : undefined}
                 />
-                {/* Client decision, 2026-11-03: Pending payment
-                    verifications / Pending quotations KPI cards removed —
+                {/* Client decision, 2026-11-03: the Pending
+                    quotations KPI card removed —
                     a count linking to a page that no longer exists (see
                     App.tsx's own route removal) is worse than no count.
                     Backend computation untouched, see DashboardData's own
@@ -551,8 +550,8 @@ export function CommandCenter() {
                     <EmptyState message="No amenity requests past their due-back time." />
                   </li>
                 )}
-                {/* Client decision, 2026-11-03: pending remittances/
-                    quotations attention-queue rows removed along with
+                {/* Client decision, 2026-11-03: pending quotations
+                    attention-queue rows removed along with
                     the KPI cards above — same reasoning, see this
                     file's own note there. */}
                 {/* Client-directed feature, 2026-08-31, same slice:

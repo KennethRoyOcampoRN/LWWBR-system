@@ -23,7 +23,6 @@ import { jobsRouter } from './modules/jobs/router.js';
 import { notificationsRouter } from './modules/notifications/router.js';
 import { quotationsRouter } from './modules/quotations/router.js';
 import { ratePlansRouter } from './modules/rateplans/router.js';
-import { remittancesRouter } from './modules/remittances/router.js';
 import { reportsRouter } from './modules/reports/router.js';
 import { restDayRouter } from './modules/restday/router.js';
 import { rolesRouter } from './modules/roles/router.js';
@@ -116,7 +115,6 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use('/api/v1', fnbRouter);
   app.use('/api/v1', reportsRouter);
   app.use('/api/v1', incidentsRouter);
-  app.use('/api/v1', remittancesRouter);
   app.use('/api/v1', quotationsRouter);
   app.use('/api/v1', stockRouter);
   app.use('/api/v1', shiftsRouter);

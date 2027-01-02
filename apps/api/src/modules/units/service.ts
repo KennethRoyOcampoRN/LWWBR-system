@@ -38,7 +38,6 @@ import { getFolioOutstandingBalance } from '../billing/service.js';
 import { listOverdueAmenityRequests, type OverdueAmenityRequest } from '../amenities/service.js';
 import { countOpenFnbOrders } from '../fnb/service.js';
 import { listPendingQuotations, type PendingQuotation } from '../quotations/service.js';
-import { listPendingRemittances, type PendingRemittance } from '../remittances/service.js';
 import { listLowStockItems, type LowStockItem } from '../stock/service.js';
 import {
   countUrgentOpenWorkOrders,
@@ -546,15 +545,13 @@ export interface DirtyRoom {
 // verifications was removed outright (not a placeholder): payment
 // tracking is out of scope for this app entirely (client decision,
 // 2026-08-24), not a later milestone.
-// Client-directed feature, 2026-08-31: two more attention-queue/KPI
-// sources, remittance:*/quotation:* (see remittances/quotations
-// modules). Unlike every field above — which only needs unit:read to
-// justify seeing, since unit:read is the floor every role holds — these
-// two are the first Command Center data that genuinely isn't universally
-// visible: a Housekeeping-only role holds unit:read but not
-// remittance:read/quotation:read, and has no other route to that data.
-// So `pendingRemittances`/`pendingQuotations`/`remittanceRequests`/
-// `quotationRequests` are all optional keys, entirely OMITTED from the
+// Client-directed feature, 2026-08-31: one more attention-queue/KPI
+// source, quotation:* (see the quotations module). Unlike every field
+// above — which only needs unit:read to justify seeing, since unit:read
+// is the floor every role holds — this is the first Command Center data
+// that genuinely isn't universally visible: a Housekeeping-only role
+// holds unit:read but not quotation:read, and has no other route to it.
+// So `pendingQuotations`/`quotationRequests` are optional keys, OMITTED from the
 // JSON (not 0/[]) when the caller lacks the matching permission — see
 // getUnitsDashboard below. A `0` would be indistinguishable on the wire
 // from "the real count is zero," which could let a frontend bug render a
@@ -567,7 +564,7 @@ export interface DirtyRoom {
 // deliberate contrast with the paragraph above: `lowStockItems` (KPI
 // count and queue array both) is the client's own explicit instruction
 // to NOT restrict visibility — always present, never optional, unlike
-// pendingRemittances/pendingQuotations right above it. Keep it that way;
+// pendingQuotations right above it. Keep it that way;
 // don't "fix" it to match the omit-when-unauthorized pattern.
 export interface UnitsDashboard {
   kpi: {
@@ -579,14 +576,12 @@ export interface UnitsDashboard {
     checkinsToday: number;
     checkoutsToday: number;
     openFnbOrders: number;
-    pendingRemittances?: number;
     pendingQuotations?: number;
     lowStockItems: number;
   };
   dirtyRooms: DirtyRoom[];
   slaBreachedWorkOrders: SlaBreachedWorkOrder[];
   overdueAmenityRequests: OverdueAmenityRequest[];
-  remittanceRequests?: PendingRemittance[];
   quotationRequests?: PendingQuotation[];
   lowStockItems: LowStockItem[];
 }
@@ -670,7 +665,7 @@ export async function getUnitsDashboard(permissions: EffectivePermissions): Prom
 
   // Always computed, no permission check — see this interface's own doc
   // comment for why this is the deliberate opposite of
-  // pendingRemittances/pendingQuotations just below.
+  // pendingQuotations just below.
   const lowStockItems = await listLowStockItems();
   kpi.lowStockItems = lowStockItems.length;
 
@@ -682,15 +677,6 @@ export async function getUnitsDashboard(permissions: EffectivePermissions): Prom
     lowStockItems,
   };
 
-  // Independent gates, deliberately not bundled behind a single check:
-  // Admin Staff holds remittance:read but not quotation:read (see
-  // rolePermissions.ts), so each field is computed and attached only
-  // when its own permission is actually held.
-  if (permissions['remittance:read']) {
-    const remittanceRequests = await listPendingRemittances();
-    dashboard.kpi.pendingRemittances = remittanceRequests.length;
-    dashboard.remittanceRequests = remittanceRequests;
-  }
   if (permissions['quotation:read']) {
     const quotationRequests = await listPendingQuotations();
     dashboard.kpi.pendingQuotations = quotationRequests.length;

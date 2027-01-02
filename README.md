@@ -10069,3 +10069,28 @@ Update as usual, and reload open tablets once.
 
 **A button that fails says so where it was pressed (decision 113, 2027-01-02).** No database
 change. Update as usual, and reload open tablets once, the kitchen's included.
+
+**The Payment Verification page is deleted (114).** **Database change that deletes data:** the
+first since (99). It removes one table, `RemittanceRequest`. No payment, booking or receipt is
+touched. In this order:
+
+1. Run the nightly backup by hand, then stop the `LWWBR-API` service.
+2. `git pull`, `npm install`, `npm run build`.
+3. Clear what the page leaves behind, **before** `db push`. In `apps/api`:
+
+```
+npx tsx scripts/removePaymentVerification.ts --dry-run
+npx tsx scripts/removePaymentVerification.ts
+```
+
+   The first only lists what would go: how many requests there are, and their proof photos. If
+   you recognise a request or photo you still need, stop there. If it says `STOP`, don't go on
+   to step 4.
+
+4. `npx prisma db push`. If the page was ever used, it warns: "You are about to drop the
+   `RemittanceRequest` table, which is not empty". That is expected, so answer `y`. If it was
+   never used, there is no warning. **If the warning names anything else, answer `n` and stop.**
+5. Start the service, and reload every open page.
+
+Photos uploaded on that page but never submitted can't be told apart from any other unused
+upload, so the script leaves them.

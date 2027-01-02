@@ -131,7 +131,7 @@ unitsRouter.get(
 // not a permission leak in practice, and for what's still deliberately NOT
 // here (payments is permanently out of scope, not deferred) and why.
 //
-// remittance:*/quotation:* fields (2026-08-31) are the first exception to
+// quotation:* fields (2026-08-31) are the first exception to
 // "unit:read alone justifies every field" — requirePermission already
 // loads the caller's full permission set fresh via getMe() and attaches
 // it to req.authUser, so passing it through costs no extra query;

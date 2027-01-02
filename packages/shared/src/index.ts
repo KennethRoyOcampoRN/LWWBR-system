@@ -14,7 +14,6 @@ export * from './amenityRequest.js';
 export * from './fnbOrder.js';
 export * from './report.js';
 export * from './incident.js';
-export * from './remittance.js';
 export * from './quotation.js';
 export * from './stock.js';
 export * from './geo.js';

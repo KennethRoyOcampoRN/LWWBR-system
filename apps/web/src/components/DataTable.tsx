@@ -3,19 +3,19 @@ import { EmptyState } from './EmptyState.js';
 import { SkeletonTableRows } from './Skeleton.js';
 
 // Visual redesign, step 1 (client-directed, 2026-11-xx): the keystone.
-// Nine pages (Amenities, F&B, Quotations, Remittance, Reports, Sessions,
+// Eight pages (Amenities, F&B, Quotations, Reports, Sessions,
 // Shifts, Stock, Users) each hand-roll their own `<table>`, and
 // responsive breakpoint usage across the app is near-zero (WorkOrders 1,
 // Users 1, Roles 2, Stock 3, FnbPage 3, Units 4) — meaning every one of
 // those tables is unusable on a phone: a wide multi-column table either
 // overflows (if wrapped in `overflow-x-auto`, which most are) forcing
 // horizontal scroll to read a single row, or breaks layout outright.
-// One component, used by all nine, fixes both problems at once: a real
+// One component, used by all eight, fixes both problems at once: a real
 // `<table>` on a wide-enough screen, the same rows re-rendered as
 // stacked cards below `md` (640px-ish phones; `md` matches the
 // breakpoint AppShell's own nav already switches the sidebar on).
 //
-// Its API was designed against the actual column shapes those nine
+// Its API was designed against the actual column shapes those eight
 // pages need — surveyed before writing this, not invented then
 // retrofitted onto one page and hoped to generalize:
 //   - every page has a Status column (StockPage: Active/Inactive,

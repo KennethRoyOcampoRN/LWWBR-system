@@ -166,11 +166,9 @@ export function App() {
                   />
                   {/* Client decision, 2026-11-03 (spec.md §13, same
                       dormant-not-deleted shape as decision 9): the old
-                      /payment-verification route (RemittancePage.tsx,
-                      remittance:*) and /quotations were removed
-                      outright, not left reachable by direct URL — not
-                      needed for the initial rollout. Both stay
-                      untouched, dormant. */}
+                      /quotations route was removed outright, not left
+                      reachable by direct URL — not needed for the initial
+                      rollout. QuotationsPage.tsx stays, dormant. */}
                   <Route path="/sessions" element={<SessionsPage />} />
                 </Route>
               </Route>

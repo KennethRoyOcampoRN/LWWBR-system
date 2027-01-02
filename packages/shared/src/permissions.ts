@@ -68,23 +68,8 @@ export const PERMISSION_KEYS = [
   'report:export',
   'audit:read',
   'system:configure',
-  // Client-directed feature, 2026-08-31: two standalone administrative
-  // request-and-status modules, unrelated to the descoped Payment/Folio/
-  // CashCount system (spec §13 decision 7). Deliberately NOT
-  // `payment:*` — that namespace (payment:read/submit above) is
-  // reserved for decision 7's unbuilt system; reusing it here for an
-  // unrelated feature would make both permanently ambiguous to anyone
-  // reading this list. "Remittance" (money transferred/sent in — a
-  // manually-booked guest's payment via bank transfer/GCash/etc.,
-  // submitted for OWNER to verify) is the client's own naming choice,
-  // made specifically to read correctly as *incoming* while staying
-  // clear of `payment:*` at a glance.
-  'remittance:create',
-  'remittance:read',
-  'remittance:verify',
-  // Second standalone module, same slice: a simple quotation
-  // request/status record, no relation to bookings or the reserved
-  // payment:* namespace.
+  // Client-directed feature, 2026-08-31: a simple quotation
+  // request/status record, no relation to bookings.
   'quotation:create',
   'quotation:read',
   'quotation:update_status',
@@ -95,8 +80,7 @@ export const PERMISSION_KEYS = [
   // StockRequest approval flow (spec §11: "inventory request"/"inventory
   // adjust" columns map to StockRequest.status transitions), already
   // granted to ~8 roles for that unbuilt feature. Reusing that namespace
-  // here for a different, simpler workflow would create the same
-  // ambiguity `remittance:*` was named to avoid for `payment:*`.
+  // here for a different, simpler workflow would make them ambiguous.
   // Deliberately NOT baked into any existing role's default grants,
   // including SYSTEM_ADMIN — see STOCK_MANAGER's own comment in
   // rolePermissions.ts for why.

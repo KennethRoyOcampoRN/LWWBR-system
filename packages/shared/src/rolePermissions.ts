@@ -98,11 +98,8 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'inventory:request': 'ALL',
     'payment:read': 'ALL',
     'payment:submit': 'ALL',
-    // Client-directed feature, 2026-08-31: remittance:*/quotation:* —
-    // see permissions.ts for why these aren't payment:*/booking:*.
-    // remittance:create is one of SYSTEM_ADMIN's four named creator
-    // roles (Admin Head/Resort Manager/System Admin/Admin Staff);
-    // quotation:create deliberately is NOT — System Admin is the one
+    // Client-directed feature, 2026-08-31: quotation:*.
+    // quotation:create is deliberately NOT here — System Admin is the one
     // role that can mark a quotation Done/Pending, so it can see and
     // resolve every quotation without also being able to create one.
     'quotation:read': 'ALL',
@@ -111,8 +108,6 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     // see permissions.ts's receipt:*/resort:configure comment.
     'receipt:issue': 'ALL',
     'receipt:read': 'ALL',
-    'remittance:create': 'ALL',
-    'remittance:read': 'ALL',
     'report:export': 'ALL',
     'report:view': 'ALL',
     'resort:configure': 'ALL',
@@ -173,21 +168,16 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'incident:create': 'ALL', // resolved ambiguity — see header comment
     'incident:read': 'ALL',
     'payment:read': 'ALL',
-    // Client-directed feature, 2026-08-31: OWNER verifies (and can
-    // revert) a remittance, so it needs read + verify but never create
-    // — OWNER never submits its own remittance for its own verification.
     // Quotation is read-only for OWNER; System Admin owns marking Done/
     // Pending.
     'quotation:read': 'ALL',
-    'remittance:read': 'ALL',
-    'remittance:verify': 'ALL',
     'report:export': 'ALL',
     'report:view': 'ALL',
     'shift:read': 'ALL',
     // Client-directed follow-up, 2026-09-11 — see SYSTEM_ADMIN's own
     // comment above: view-only, matches OWNER's existing read-only
-    // pattern for every other module (fnb:read, remittance:read,
-    // quotation:read above). stock:manage/stock:log_movement stay
+    // pattern for every other module (fnb:read, quotation:read
+    // above). stock:manage/stock:log_movement stay
     // STOCK_MANAGER-only.
     'stock:read': 'ALL',
     'unit:read': 'ALL',
@@ -225,15 +215,13 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'payment:read': 'ALL',
     'payment:submit': 'ALL',
     // Client-directed feature, 2026-08-31 — see permissions.ts's
-    // remittance:*/quotation:* comment.
+    // quotation:* comment.
     'quotation:create': 'ALL',
     'quotation:read': 'ALL',
     // Client-directed feature, 2026-11-04 (spec.md §13 decision 13) —
     // see permissions.ts's receipt:*/resort:configure comment.
     'receipt:issue': 'ALL',
     'receipt:read': 'ALL',
-    'remittance:create': 'ALL',
-    'remittance:read': 'ALL',
     'report:export': 'ALL',
     'report:view': 'ALL',
     'resort:configure': 'ALL',
@@ -319,15 +307,13 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'payment:read': 'ALL',
     'payment:submit': 'ALL',
     // Client-directed feature, 2026-08-31 — see permissions.ts's
-    // remittance:*/quotation:* comment.
+    // quotation:* comment.
     'quotation:create': 'ALL',
     'quotation:read': 'ALL',
     // Client-directed feature, 2026-11-04 (spec.md §13 decision 13) —
     // see permissions.ts's receipt:*/resort:configure comment.
     'receipt:issue': 'ALL',
     'receipt:read': 'ALL',
-    'remittance:create': 'ALL',
-    'remittance:read': 'ALL',
     'report:export': 'ALL',
     'report:view': 'ALL',
     'restday:request': 'ALL',
@@ -356,15 +342,13 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'payment:read': 'ALL',
     'payment:submit': 'ALL',
     // Client-directed feature, 2026-08-31 — see permissions.ts's
-    // remittance:*/quotation:* comment.
+    // quotation:* comment.
     'quotation:create': 'ALL',
     'quotation:read': 'ALL',
     // Client-directed feature, 2026-11-04 (spec.md §13 decision 13) —
     // see permissions.ts's receipt:*/resort:configure comment.
     'receipt:issue': 'ALL',
     'receipt:read': 'ALL',
-    'remittance:create': 'ALL',
-    'remittance:read': 'ALL',
     'restday:request': 'ALL',
     'shift:read': 'ALL',
     'unit:read': 'ALL',
@@ -557,8 +541,8 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
   // itself "an existing role's default grants," so baking any stock:*
   // key in there would have contradicted the instruction not to bake it
   // into any role's defaults, and there was already precedent for
-  // SYSTEM_ADMIN having real, deliberate gaps (remittance:verify is
-  // OWNER-only, quotation:create is withheld from SYSTEM_ADMIN too). The
+  // SYSTEM_ADMIN having real, deliberate gaps (quotation:create
+  // is withheld from SYSTEM_ADMIN too). The
   // 2026-09-11 follow-up narrowed that: read access for these three
   // roles is now an explicit client instruction, not an inference — the
   // write permissions stay exactly as withheld as before. If a specific

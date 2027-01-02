@@ -12,7 +12,7 @@ import { guestContactSchema } from '../bookings/guestContact.js';
 // Build plan stage 3 (spec.md §13 decision 13, 2026-11-04): folio
 // line-item CRUD, payment submission, and receipt
 // issuance — same zod style as every other module's schema.ts
-// (geofenceInputSchema, createRemittanceRequestSchema).
+// (geofenceInputSchema, createQuotationRequestSchema).
 
 // Cashier-tab plan, spec.md §13 decision 16 (2026-11-05): "the cost of
 // the room/unit must be automatic based on what the system admin has

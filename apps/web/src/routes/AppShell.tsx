@@ -22,7 +22,6 @@ const NAV_ITEMS: {
     | 'amenity:read'
     | 'fnb:read'
     | 'report:view'
-    | 'remittance:read'
     | 'quotation:read'
     | 'stock:read'
     | 'shift:read'
@@ -71,10 +70,9 @@ const NAV_ITEMS: {
   // is effectively always visible, same as Work Orders above.
   { to: '/shifts', label: 'Shifts & DTR', permission: 'shift:read' },
   // Client decision, 2026-11-03 (spec.md §13, same dormant-not-deleted
-  // shape as decision 9): Payment Verification and Quotations nav
-  // entries removed — not needed for the initial rollout. Were
-  // remittance:*/quotation:* (see the modules' own README entry for why
-  // not payment:*/booking:*), which stay fully intact server-side.
+  // shape as decision 9): the Quotations nav entry removed —
+  // not needed for the initial rollout. quotation:* stays fully intact
+  // server-side.
   { to: '/users', label: 'Users', permission: 'user:read' },
   { to: '/roles', label: 'Roles', permission: 'role:manage' },
   // Build plan stage 2 (spec.md §13 decision 13, 2026-11-04): the
