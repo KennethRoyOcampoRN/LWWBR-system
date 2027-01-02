@@ -213,6 +213,9 @@ all. Times are Philippine time.
   stopped:" says why, also when it never got as far as starting.
 - **Sending it to the developer**: copy the whole `logs` folder. It can hold
   guests' names and details, so send it privately.
+- **A page says "The system is not working right now"**: the app runs but
+  PostgreSQL doesn't, or the PC can't be reached. It opens by itself once
+  that is over. If it lasts, restart the PC.
 - **"The database closed its connections"** in the file means PostgreSQL
   restarted and the app connected again by itself. Nothing to do.
 - **Nobody can sign in, and it lasts more than a few minutes**: restart the
@@ -346,7 +349,10 @@ Before considering the mini PC live:
 - [ ] Open `C:\LWWBR\app\apps\api\logs\server.log` and find "api
       listening" with the time of that reboot. No file means nothing that
       goes wrong later will leave a trace, so don't go live without it.
-- [ ] **Power cut.** Run the nightly backup first. Check in a test booking,
+- [ ] **Power cut.** This is the first real test of the Windows settings in
+      §6: they were written without a Windows PC to try them on, and only the
+      app's own part was tested, on Linux. So don't skip it. Run the nightly
+      backup first. Check in a test booking,
       start a second one, and pull the plug just after pressing "Create
       booking". Plug it back in and touch nothing on the PC. From a tablet,
       within about five minutes: the cashier can sign in, the first booking

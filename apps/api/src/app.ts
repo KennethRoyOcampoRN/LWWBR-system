@@ -189,7 +189,10 @@ export function createApp(options: CreateAppOptions = {}) {
 
     const failure = explainSaveFailure(err);
     if (failure) {
-      logError(failure.code, req, err);
+      // While the database is down every screen keeps asking. One line each, or
+      // the log would fill with them and lose what came before.
+      const isShort = failure.code === 'DATABASE_DOWN' && err instanceof Error;
+      logError(failure.code, req, isShort ? err.message.trim().split('\n').pop() : err);
       res.status(failure.status).json({ error: { code: failure.code, message: failure.message } });
       return;
     }

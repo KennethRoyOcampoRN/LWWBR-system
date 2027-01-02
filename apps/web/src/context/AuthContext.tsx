@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { PermissionKey, PermissionScope, RoleKey } from '@lwwbr/shared';
-import { api, ApiRequestError } from '../lib/api.js';
+import { api, isServerDown } from '../lib/api.js';
 
 export interface CurrentUser {
   id: string;
@@ -19,6 +19,9 @@ interface AuthContextValue {
   // the app show a loading state instead of flashing the login screen for
   // an already-authenticated user on refresh.
   loading: boolean;
+  // Set when we can't tell who is signed in, because the server or its
+  // database is down. What to show; null once it answers.
+  problem: string | null;
   login: typeof loginImpl;
   logout: () => Promise<void>;
   // Re-fetches /auth/me — used after an action that changes the current
@@ -40,17 +43,19 @@ async function loginImpl(employeeCode: string, password: string, totpCode?: stri
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const [problem, setProblem] = useState<string | null>(null);
 
   const fetchUser = useCallback(async () => {
     try {
       const res = await api.get<{ user: CurrentUser }>('/auth/me');
       setUser(res.user);
+      setProblem(null);
     } catch (err) {
-      // 401 just means "not logged in" — every other error still leaves
-      // the login screen as the fallback, so it's not re-thrown here.
-      if (!(err instanceof ApiRequestError && err.status === 401)) {
-        console.error(err);
-      }
+      // The sign-in page would mislead here: people type their password again
+      // and again while it is the database that is down (decision 112). Finding
+      // that nobody is signed in may not have needed the database, so ask.
+      const failure = isServerDown(err) ? err : await api.get('/health/database').then(() => null, (e: unknown) => e);
+      setProblem(isServerDown(failure) ? failure.message : null);
     }
   }, []);
 
@@ -58,10 +63,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void fetchUser().finally(() => setLoading(false));
   }, [fetchUser]);
 
+  useEffect(() => {
+    if (!problem) return;
+    const again = setInterval(() => void fetchUser(), 5000);
+    return () => clearInterval(again);
+  }, [problem, fetchUser]);
+
   const login = useCallback(async (employeeCode: string, password: string, totpCode?: string) => {
     const result = await loginImpl(employeeCode, password, totpCode);
     if ('user' in result) {
       setUser(result.user);
+      setProblem(null);
     }
     return result;
   }, []);
@@ -72,7 +84,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refreshUser: fetchUser }}>
+    <AuthContext.Provider value={{ user, loading, problem, login, logout, refreshUser: fetchUser }}>
       {children}
     </AuthContext.Provider>
   );

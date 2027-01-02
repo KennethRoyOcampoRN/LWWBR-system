@@ -10063,3 +10063,6 @@ change. Update as usual, including the restart. Then, on the mini PC, do all fou
 "Coming back after a power cut" in `docs/local-hosting-setup.md` section 6, and the power cut
 test in its checklist. The update alone covers PostgreSQL restarting; the four steps cover the
 whole PC going down.
+
+**With the database down, the system says so (decision 112, 2027-01-02).** No database change.
+Update as usual, and reload open tablets once.

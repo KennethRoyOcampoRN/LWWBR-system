@@ -26,6 +26,15 @@ const reach = (path: string, init?: RequestInit) =>
     throw new ApiRequestError(0, 'UNREACHABLE', "The resort's main computer could not be reached. Check this device's wifi, and that the computer is on. If you were saving something, check whether it went through before trying again.");
   });
 
+export const isServerDown = (error: unknown): error is ApiRequestError => error instanceof ApiRequestError && (error.status === 0 || error.status >= 500);
+
+// Refreshing failed because the server or its database is down, which says
+// nothing about whether this person is signed in. Anything else is left to the
+// request itself to find out.
+const onlyIfDown = (error: unknown) => {
+  if (isServerDown(error)) throw error;
+};
+
 // Access tokens are short-lived (15 min, see apps/api's tokens.ts) by
 // design — spec's session model expects the refresh token to renew them
 // transparently. Until this existed, nothing on the frontend ever called
@@ -58,7 +67,7 @@ async function request<T>(path: string, init?: RequestInit, skipRefresh = false)
       // exactly once with skipRefresh so it either succeeds against the
       // newly-set cookie, or fails again and falls into the normal
       // ApiRequestError path below — never a second refresh attempt.
-      await request('/auth/refresh', { method: 'POST' }, true).catch(() => undefined);
+      await request('/auth/refresh', { method: 'POST' }, true).catch(onlyIfDown);
       return request<T>(path, init, true);
     }
 
@@ -83,7 +92,7 @@ async function downloadCsv(path: string, skipRefresh = false): Promise<Blob> {
   const res = await reach(path);
   if (!res.ok) {
     if (res.status === 401 && !skipRefresh) {
-      await request('/auth/refresh', { method: 'POST' }, true).catch(() => undefined);
+      await request('/auth/refresh', { method: 'POST' }, true).catch(onlyIfDown);
       return downloadCsv(path, true);
     }
     const body = await res.json().catch(() => null);

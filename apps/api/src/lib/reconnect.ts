@@ -7,16 +7,23 @@ import type { PrismaClient } from '@prisma/client';
 // good until someone restarted this service (decision 111).
 const isClosed = (error: unknown) => (error as { code?: unknown } | null)?.code === 'P1017';
 
+// The most connections Prisma may have open: the URL's own connection_limit, or
+// else its default of two for each processor core and one more. Read from the
+// same setting Prisma reads, so that raising the limit can't leave dead
+// connections behind (decision 112).
+export function mostConnections(url = process.env.DATABASE_URL ?? '') {
+  const limit = Number(/[?&]connection_limit=(\d+)/.exec(url)?.[1]);
+  return limit || cpus().length * 2 + 1;
+}
+
 // Starting a transaction does throw a dead connection away. Enough are started
-// at once, and held for a moment, to go through every connection Prisma may
-// have open (by default two for each processor core, and one more).
-const AT_ONCE = cpus().length * 2 + 1;
+// at once, and held for a moment, to go through every connection.
 const HELD_MS = 50;
 
 async function dropDeadConnections(client: PrismaClient) {
   for (let round = 0; round < 5; round++) {
     const results = await Promise.allSettled(
-      Array.from({ length: AT_ONCE }, () => client.$transaction(() => new Promise((done) => setTimeout(done, HELD_MS)))),
+      Array.from({ length: mostConnections() }, () => client.$transaction(() => new Promise((done) => setTimeout(done, HELD_MS)))),
     );
     if (!results.some((r) => r.status === 'rejected' && isClosed(r.reason))) return;
   }

@@ -1,6 +1,7 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary.js';
-import { AuthProvider } from './context/AuthContext.js';
+import { ServerProblem } from './components/ServerProblem.js';
+import { AuthProvider, useAuth } from './context/AuthContext.js';
 import { AmenitiesPage } from './routes/AmenitiesPage.js';
 import { AppShell } from './routes/AppShell.js';
 import { BillingPage } from './routes/BillingPage.js';
@@ -23,6 +24,11 @@ import { UnitsPage } from './routes/UnitsPage.js';
 import { UsersPage } from './routes/UsersPage.js';
 import { WorkOrdersPage } from './routes/WorkOrdersPage.js';
 
+function SignIn() {
+  const { user, problem } = useAuth();
+  return !user && problem ? <ServerProblem message={problem} /> : <LoginPage />;
+}
+
 export function App() {
   return (
     <BrowserRouter>
@@ -37,7 +43,7 @@ export function App() {
       <ErrorBoundary>
         <AuthProvider>
           <Routes>
-            <Route path="/login" element={<LoginPage />} />
+            <Route path="/login" element={<SignIn />} />
             <Route element={<RequireAuth />}>
               <Route path="/change-password" element={<ChangePasswordPage />} />
               <Route element={<RequirePasswordChange />}>

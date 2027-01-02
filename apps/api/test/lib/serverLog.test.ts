@@ -62,4 +62,15 @@ describe('an unexpected error, in production', () => {
     expect(logged).toHaveBeenCalledOnce();
     expect(logged.mock.calls[0]!.join(' ')).not.toContain('hunter2');
   });
+
+  it.each(['P1001', 'P1017'])('says the database is down, and logs one line (%s)', async (code) => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('LAN_MODE', 'true');
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failing: RequestHandler = (_req, _res, next) => next(Object.assign(new Error('\nInvalid call\n\nServer has closed the connection.'), { code }));
+    const { status, body } = await request(createApp({ extraRouters: [failing] })).get('/boom');
+    expect(status).toBe(503);
+    expect(body.error.message).toContain('reload the page and check whether it went through');
+    expect(logged.mock.calls[0]).toEqual([expect.stringContaining('DATABASE_DOWN: GET /boom'), 'Server has closed the connection.']);
+  });
 });
