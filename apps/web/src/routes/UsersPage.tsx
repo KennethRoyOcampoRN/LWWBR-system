@@ -1,5 +1,6 @@
 import { DEPARTMENT_KEYS, ROLE_KEYS, ROLE_LABELS, type DepartmentKey, type RoleKey } from '@lwwbr/shared';
 import { useEffect, useState, type FormEvent } from 'react';
+import { ErrorText, Form } from '../components/Form.js';
 import { Button } from '../components/Button.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
 import { PageHeader } from '../components/PageHeader.js';
@@ -80,7 +81,21 @@ function NewUserForm({ onCreated }: { onCreated: (user: UserRow, tempPassword: s
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-3 rounded-xl border border-gray-200 p-4">
+    <Form
+      onSubmit={handleSubmit}
+      className="flex flex-col gap-3 rounded-xl border border-gray-200 p-4"
+      error={error}
+      actions={
+        <div className="flex gap-2">
+          <Button type="submit" disabled={submitting || roleKeys.length === 0}>
+            Create
+          </Button>
+          <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+        </div>
+      }
+    >
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Field label="Employee code">
           <input className={INPUT_CLASSES} value={employeeCode} onChange={(e) => setEmployeeCode(e.target.value)} required />
@@ -101,20 +116,7 @@ function NewUserForm({ onCreated }: { onCreated: (user: UserRow, tempPassword: s
       <Field label="Roles">
         <RoleCheckboxes selected={roleKeys} onChange={setRoleKeys} />
       </Field>
-      {error && (
-        <p role="alert" className="text-sm font-medium text-danger-600">
-          {error}
-        </p>
-      )}
-      <div className="flex gap-2">
-        <Button type="submit" disabled={submitting || roleKeys.length === 0}>
-          Create
-        </Button>
-        <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
-          Cancel
-        </Button>
-      </div>
-    </form>
+    </Form>
   );
 }
 
@@ -147,6 +149,12 @@ function UserRowEditor({ user, onSaved }: { user: UserRow; onSaved: (user: UserR
     }
   }
 
+  const passwordNote = tempPassword && (
+    <p role="status" className="text-sm text-success-600">
+      New temporary password: <span className="font-mono">{tempPassword}</span> (shown once — relay it to the user now)
+    </p>
+  );
+
   if (!editing) {
     return (
       <tr className="border-b border-gray-100">
@@ -157,13 +165,15 @@ function UserRowEditor({ user, onSaved }: { user: UserRow; onSaved: (user: UserR
         <td className="py-2 pr-4">
           <StatusBadge variant={user.isActive ? 'success' : 'neutral'}>{user.isActive ? 'Active' : 'Disabled'}</StatusBadge>
         </td>
-        <td className="flex gap-3 py-2">
+        <td className="flex flex-wrap gap-3 py-2">
           <button onClick={() => setEditing(true)} className="text-sm font-medium text-brand-700 hover:underline">
             Edit
           </button>
           <button onClick={() => void resetPassword()} className="text-sm font-medium text-brand-700 hover:underline">
             Reset password
           </button>
+          {passwordNote}
+          {error && <ErrorText>{error}</ErrorText>}
         </td>
       </tr>
     );
@@ -180,20 +190,10 @@ function UserRowEditor({ user, onSaved }: { user: UserRow; onSaved: (user: UserR
             Active
           </label>
           <RoleCheckboxes selected={roleKeys} onChange={setRoleKeys} />
-          {tempPassword && (
-            <p className="text-sm text-success-600">
-              New temporary password: <span className="font-mono">{tempPassword}</span> (shown once — relay it to
-              the user now)
-            </p>
-          )}
-          {error && (
-            <p role="alert" className="text-sm font-medium text-danger-600">
-              {error}
-            </p>
-          )}
+          {passwordNote}
         </div>
       </td>
-      <td className="flex gap-3 py-2">
+      <td className="flex flex-wrap gap-3 py-2">
         <button
           onClick={() => void save()}
           disabled={roleKeys.length === 0}
@@ -204,6 +204,7 @@ function UserRowEditor({ user, onSaved }: { user: UserRow; onSaved: (user: UserR
         <button onClick={() => setEditing(false)} className="text-sm font-medium text-ink-secondary hover:underline">
           Cancel
         </button>
+        {error && <ErrorText>{error}</ErrorText>}
       </td>
     </tr>
   );

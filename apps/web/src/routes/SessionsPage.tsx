@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
+import { useActionResult } from '../components/ActionResult.js';
 import { Button } from '../components/Button.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { Section } from '../components/Card.js';
 import { SkeletonList } from '../components/Skeleton.js';
-import { api, ApiRequestError } from '../lib/api.js';
+import { api } from '../lib/api.js';
 
 interface SessionRow {
   id: string;
@@ -28,7 +29,7 @@ interface SessionRow {
 export function SessionsPage() {
   const [sessions, setSessions] = useState<SessionRow[] | 'loading' | 'error'>('loading');
   const [revokingId, setRevokingId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { run, resultAt } = useActionResult();
 
   function load() {
     setSessions('loading');
@@ -41,16 +42,12 @@ export function SessionsPage() {
   useEffect(load, []);
 
   async function revoke(id: string) {
-    setError(null);
     setRevokingId(id);
-    try {
+    await run(id, 'Could not revoke session.', async () => {
       await api.post(`/auth/sessions/${id}/revoke`);
       setSessions((prev) => (Array.isArray(prev) ? prev.filter((s) => s.id !== id) : prev));
-    } catch (err) {
-      setError(err instanceof ApiRequestError ? err.message : 'Could not revoke session.');
-    } finally {
-      setRevokingId(null);
-    }
+    });
+    setRevokingId(null);
   }
 
   const columns: DataTableColumn<SessionRow>[] = [
@@ -70,9 +67,12 @@ export function SessionsPage() {
       key: 'actions',
       header: '',
       render: (s) => (
-        <Button type="button" variant="danger" onClick={() => void revoke(s.id)} disabled={revokingId === s.id}>
-          {revokingId === s.id ? 'Revoking…' : 'Revoke'}
-        </Button>
+        <div className="flex flex-col gap-2">
+          <Button type="button" variant="danger" onClick={() => void revoke(s.id)} disabled={revokingId === s.id} className="w-fit">
+            {revokingId === s.id ? 'Revoking…' : 'Revoke'}
+          </Button>
+          {resultAt(s.id)}
+        </div>
       ),
     },
   ];
@@ -87,11 +87,6 @@ export function SessionsPage() {
       <Section
         description="The API has no way to tell which row is the one you're using right now, so double-check the IP/device details before revoking."
       >
-        {error && (
-          <p role="alert" className="text-sm font-medium text-danger-600">
-            {error}
-          </p>
-        )}
         {sessions === 'loading' && <SkeletonList items={2} />}
         {sessions === 'error' && <p role="alert">Could not load sessions.</p>}
         {Array.isArray(sessions) && (

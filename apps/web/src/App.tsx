@@ -1,5 +1,6 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary.js';
+import { UnhandledFailure } from './components/UnhandledFailure.js';
 import { ServerProblem } from './components/ServerProblem.js';
 import { AuthProvider, useAuth } from './context/AuthContext.js';
 import { AmenitiesPage } from './routes/AmenitiesPage.js';
@@ -40,6 +41,7 @@ export function App() {
           not the primary line of defense, so it has no resetKey — a
           crash this high up is rare enough that a manual reload is an
           acceptable ask. */}
+      <UnhandledFailure />
       <ErrorBoundary>
         <AuthProvider>
           <Routes>

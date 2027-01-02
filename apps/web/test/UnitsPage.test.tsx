@@ -691,7 +691,7 @@ describe('UnitsPage — Setup Rooms', () => {
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Delete' }).length).toBeGreaterThan(0));
     await user.click(screen.getAllByRole('button', { name: 'Delete' })[0]!);
 
-    await screen.findByText('3 rooms still use this room type — reassign them before deleting it.');
+    expect((await screen.findAllByText('3 rooms still use this room type — reassign them before deleting it.')).length).toBeGreaterThan(0);
   });
 });
 

@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from '../components/ErrorBoundary.js';
+import { ErrorText } from '../components/Form.js';
 import { InstallButton } from '../components/InstallButton.js';
 import { useAuth } from '../context/AuthContext.js';
+import { ApiRequestError } from '../lib/api.js';
 import { NotificationBell } from './NotificationBell.js';
 
 // Spec §8.1: "Left/bottom nav is generated from the user's effective
@@ -89,6 +91,17 @@ const NAV_ITEMS: {
 
 export function AppShell() {
   const { user, logout } = useAuth();
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+
+  // On a shared PC, someone who walks away must know they are still signed in.
+  async function signOut() {
+    setSignOutError(null);
+    try {
+      await logout();
+    } catch (err) {
+      setSignOutError(`You are still signed in. ${err instanceof ApiRequestError ? err.message : 'Try again.'}`);
+    }
+  }
   const location = useLocation();
   // Mobile-only: the nav below md renders as a collapsed top bar with
   // this toggling a slide-down menu, rather than the wrapping horizontal
@@ -179,14 +192,12 @@ export function AppShell() {
           <div className="mt-2 flex flex-col gap-1 border-t border-brand-100 pt-2 text-sm md:mt-auto md:border-t-0 md:pt-4">
             <p className="px-2 text-ink-secondary">{user?.fullName}</p>
             <button
-              onClick={() => {
-                closeMobileNav();
-                void logout();
-              }}
+              onClick={() => void signOut()}
               className="rounded-xl px-2 py-1 text-left text-ink-muted hover:bg-brand-50 hover:text-brand-700"
             >
               Sign out
             </button>
+            {signOutError && <ErrorText>{signOutError}</ErrorText>}
           </div>
         </div>
       </nav>

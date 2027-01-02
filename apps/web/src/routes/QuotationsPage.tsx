@@ -1,5 +1,7 @@
 import { QUOTATION_STATUS_LABELS } from '@lwwbr/shared';
 import { useEffect, useState, type FormEvent } from 'react';
+import { useActionResult } from '../components/ActionResult.js';
+import { Form } from '../components/Form.js';
 import { EmptyState } from '../components/EmptyState.js';
 import { SkeletonTableRows } from '../components/Skeleton.js';
 import { useAuth } from '../context/AuthContext.js';
@@ -44,7 +46,7 @@ export function QuotationsPage() {
   const [form, setForm] = useState(initialFormState);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { run, resultAt } = useActionResult();
 
   function fetchRequests() {
     setRequests('loading');
@@ -82,13 +84,10 @@ export function QuotationsPage() {
   }
 
   async function changeStatus(id: string, toStatus: 'DONE' | 'PENDING') {
-    setActionError(null);
-    try {
+    await run(id, 'Could not update the request.', async () => {
       await api.post(`/quotation-requests/${id}/status`, { toStatus });
       await fetchRequests();
-    } catch (err) {
-      setActionError(err instanceof ApiRequestError ? err.message : 'Could not update the request.');
-    }
+    });
   }
 
   return (
@@ -97,12 +96,6 @@ export function QuotationsPage() {
         <h1 className="text-lg font-semibold">Quotations</h1>
         <p className="text-sm text-gray-500">Standalone quotation requests — no relation to bookings or units.</p>
       </div>
-
-      {actionError && (
-        <p role="alert" className="text-sm text-red-700">
-          {actionError}
-        </p>
-      )}
 
       {requests === 'loading' && (
         <table className="w-full text-sm">
@@ -166,6 +159,7 @@ export function QuotationsPage() {
                           Revert to pending
                         </button>
                       )}
+                      {resultAt(req.id)}
                     </td>
                   )}
                 </tr>
@@ -176,16 +170,21 @@ export function QuotationsPage() {
       )}
 
       {canCreate && (
-        <form
+        <Form
           onSubmit={(e) => void handleCreate(e)}
           className="flex flex-col gap-3 rounded border border-gray-200 p-4"
+          error={formError}
+          actions={
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+            >
+              {submitting ? 'Submitting…' : 'Submit request'}
+            </button>
+          }
         >
           <h2 className="text-sm font-semibold">Submit a quotation request</h2>
-          {formError && (
-            <p role="alert" className="text-sm text-red-700">
-              {formError}
-            </p>
-          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-sm">
               Name
@@ -258,14 +257,7 @@ export function QuotationsPage() {
             </label>
           </div>
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-          >
-            {submitting ? 'Submitting…' : 'Submit request'}
-          </button>
-        </form>
+        </Form>
       )}
     </div>
   );

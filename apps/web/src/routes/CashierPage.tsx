@@ -11,6 +11,7 @@ import {
 } from '@lwwbr/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Form } from '../components/Form.js';
 import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { EmptyState } from '../components/EmptyState.js';
@@ -149,26 +150,32 @@ export function CashierPage() {
       {showNewForm && <NewPreArrivalBookingForm bookingNumber={numberAgain} onCreated={() => setShowNewForm(false)} />}
 
       <Section title="Find a booking">
-        <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-end gap-3">
+        <Form
+          onSubmit={handleSearchSubmit}
+          className="flex flex-wrap items-end gap-3"
+          error={null}
+          actions={
+            q && (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  setQ('');
+                  fetchBookings();
+                }}
+              >
+                Clear
+              </Button>
+            )
+          }
+        >
           <Field label="Guest name, booking ID, or billing number">
             <input className={INPUT_CLASSES} value={q} onChange={(e) => setQ(e.target.value)} />
           </Field>
           <Button type="submit" variant="secondary">
             Search
           </Button>
-          {q && (
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => {
-                setQ('');
-                fetchBookings();
-              }}
-            >
-              Clear
-            </Button>
-          )}
-        </form>
+        </Form>
 
         {!q && (
           <div className="flex gap-2">
@@ -359,7 +366,28 @@ function NewPreArrivalBookingForm({ bookingNumber, onCreated }: { bookingNumber?
 
   return (
     <Card>
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      <Form
+        onSubmit={handleSubmit}
+        className="flex flex-col gap-4"
+        error={error}
+        actions={
+          question ? (
+            <ExclusivePrompt
+              key={JSON.stringify(question)}
+              question={question}
+              busy={submitting}
+              confirmLabel="Create booking"
+              asksGuests={false}
+              onAnswer={(answer) => void submit(answer)}
+              onCancel={() => setQuestion(null)}
+            />
+          ) : (
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Creating…' : 'Create booking'}
+            </Button>
+          )
+        }
+      >
         <h2 className="text-base font-semibold text-ink">New pre-arrival booking</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Guest name">
@@ -513,27 +541,7 @@ function NewPreArrivalBookingForm({ bookingNumber, onCreated }: { bookingNumber?
           </Field>
         </div>
         {/* By the button: at the top of a form this long it was off screen. */}
-        {error && (
-          <p role="alert" className="text-sm font-medium text-danger-600">
-            {error}
-          </p>
-        )}
-        {question ? (
-          <ExclusivePrompt
-            key={JSON.stringify(question)}
-            question={question}
-            busy={submitting}
-            confirmLabel="Create booking"
-            asksGuests={false}
-            onAnswer={(answer) => void submit(answer)}
-            onCancel={() => setQuestion(null)}
-          />
-        ) : (
-          <Button type="submit" disabled={submitting}>
-            {submitting ? 'Creating…' : 'Create booking'}
-          </Button>
-        )}
-      </form>
+      </Form>
     </Card>
   );
 }

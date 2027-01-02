@@ -19,6 +19,7 @@ import {
 } from '@lwwbr/shared';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Form } from '../components/Form.js';
 import { ActionResultMessage, type ActionResult } from '../components/ActionResult.js';
 import { BookingProgress, type ProgressKey } from '../components/BookingProgress.js';
 import { Button } from '../components/Button.js';
@@ -2665,11 +2666,6 @@ export function BillingPage() {
                 it's the main job, always beside the amount it's read
                 against. */}
             <Section title="Take Payment">
-              {paymentError && (
-                <p role="alert" className="text-sm font-medium text-danger-600">
-                  {paymentError}
-                </p>
-              )}
               {recordedPayment && (
                 <p role="status" className="text-sm font-medium text-ink">
                   {formatPeso(recordedPayment.amount)} {PAYMENT_METHOD_LABELS[recordedPayment.method]} {recordedPayment.kind === 'REFUND' ? 'refund ' : ''}recorded.{' '}
@@ -2678,12 +2674,32 @@ export function BillingPage() {
                     : 'It counts now.'}
                 </p>
               )}
-              <form
+              <Form
                 className="flex flex-col gap-3"
                 onSubmit={(e) => {
                   e.preventDefault();
                   void handleSubmitPayment();
                 }}
+                error={paymentError}
+                actions={
+                  refundWarning ? (
+                    <div role="alert" className="flex flex-col gap-3 rounded-lg border-2 border-warning-600 bg-warning-50 p-3 text-sm text-ink">
+                      <p>{refundWarning}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button type="button" onClick={() => void handleSubmitPayment(true)} disabled={postingPayment}>
+                          Refund anyway
+                        </Button>
+                        <Button type="button" variant="secondary" onClick={() => setRefundWarning(null)}>
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <Button type="submit" variant={paymentForm.kind === 'REFUND' ? 'danger' : 'primary'} disabled={postingPayment}>
+                      {postingPayment ? 'Recording…' : paymentForm.kind === 'REFUND' ? 'Record refund' : 'Record payment'}
+                    </Button>
+                  )
+                }
               >
                 <Field label="Amount">
                   <input
@@ -2717,24 +2733,7 @@ export function BillingPage() {
                     onChange={(e) => changePaymentForm({ referenceNo: e.target.value })}
                   />
                 </Field>
-                {refundWarning ? (
-                  <div role="alert" className="flex flex-col gap-3 rounded-lg border-2 border-warning-600 bg-warning-50 p-3 text-sm text-ink">
-                    <p>{refundWarning}</p>
-                    <div className="flex flex-wrap gap-2">
-                      <Button type="button" onClick={() => void handleSubmitPayment(true)} disabled={postingPayment}>
-                        Refund anyway
-                      </Button>
-                      <Button type="button" variant="secondary" onClick={() => setRefundWarning(null)}>
-                        Cancel
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <Button type="submit" variant={paymentForm.kind === 'REFUND' ? 'danger' : 'primary'} disabled={postingPayment}>
-                    {postingPayment ? 'Recording…' : paymentForm.kind === 'REFUND' ? 'Record refund' : 'Record payment'}
-                  </Button>
-                )}
-              </form>
+              </Form>
             </Section>
           </div>
 
@@ -2894,17 +2893,18 @@ export function BillingPage() {
               <Button type="button" variant="secondary" onClick={() => void runPreview()} disabled={previewing}>
                 {previewing ? 'Refreshing…' : 'Refresh totals'}
               </Button>
-              {issueError && (
-                <p role="alert" className="text-sm font-medium text-danger-600">
-                  {issueError}
-                </p>
-              )}
-              <form
+              <Form
                 className="flex flex-col gap-4"
                 onSubmit={(e) => {
                   e.preventDefault();
                   void handleIssue(false);
                 }}
+                error={issueError}
+                actions={
+                  <Button type="submit" disabled={issuing || !preparedByName.trim() || Boolean(preview.issueBlocker) || Boolean(summaryError) || previewing}>
+                    {issuing ? 'Issuing…' : 'Issue receipt'}
+                  </Button>
+                }
               >
                 {/* Spec.md §13 decision 25: pre-filled from the signed-
                     in user rather than blank — still editable for the
@@ -2912,10 +2912,7 @@ export function BillingPage() {
                 <Field label="Prepared by">
                   <input className={INPUT_CLASSES} value={preparedByName} onChange={(e) => setPreparedByName(e.target.value)} />
                 </Field>
-                <Button type="submit" disabled={issuing || !preparedByName.trim() || Boolean(preview.issueBlocker) || Boolean(summaryError) || previewing}>
-                  {issuing ? 'Issuing…' : 'Issue receipt'}
-                </Button>
-              </form>
+              </Form>
             </Section>
             </div>
 

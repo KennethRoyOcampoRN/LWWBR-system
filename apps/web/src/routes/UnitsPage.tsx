@@ -23,6 +23,8 @@ import {
 } from '@lwwbr/shared';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
+import { useActionResult } from '../components/ActionResult.js';
+import { Form } from '../components/Form.js';
 import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
@@ -549,12 +551,20 @@ function UnitDetailDrawer({
           )}
 
           {editingUnit && (
-            <form onSubmit={(e) => void submitEditUnit(e)} className="flex flex-col gap-2">
-              {editError && (
-                <p role="alert" className="text-xs text-red-600">
-                  {editError}
-                </p>
-              )}
+            <Form
+              onSubmit={(e) => void submitEditUnit(e)}
+              className="flex flex-col gap-2"
+              error={editError}
+              actions={
+                <button
+                  type="submit"
+                  disabled={editSubmitting}
+                  className="w-fit rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
+                >
+                  {editSubmitting ? 'Saving…' : 'Save changes'}
+                </button>
+              }
+            >
               {/* Client testing feedback, 2026-11-26: "a unit's code must
                   be editable" — a mislabeled room found after the fact,
                   or a renumbering during a slow season, had no fix
@@ -664,14 +674,7 @@ function UnitDetailDrawer({
                   className="rounded border border-gray-300 px-2 py-1 text-sm text-gray-900"
                 />
               </label>
-              <button
-                type="submit"
-                disabled={editSubmitting}
-                className="w-fit rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
-              >
-                {editSubmitting ? 'Saving…' : 'Save changes'}
-              </button>
-            </form>
+            </Form>
           )}
         </div>
       )}
@@ -1118,7 +1121,22 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
     // unchanged.
     <div className="flex w-full flex-col gap-3 rounded border border-blue-300 bg-blue-50 p-4 md:w-1/3">
       <h2 className="text-sm font-semibold">Check-in</h2>
-      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3">
+      <Form
+        onSubmit={(e) => void handleSubmit(e)}
+        className="flex flex-col gap-3"
+        error={error}
+        actions={
+          !notReadyWarning && (
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-fit rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+            >
+              {submitting ? 'Checking in…' : 'Check in'}
+            </button>
+          )
+        }
+      >
         <label className="flex flex-col gap-1 text-sm">
           Booking ID
           <input
@@ -1248,11 +1266,6 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
           </div>
         )}
 
-        {error && (
-          <p role="alert" className="text-sm text-red-600">
-            {error}
-          </p>
-        )}
         {success && (
           <p role="status" className="text-sm font-medium text-green-800">
             {success}
@@ -1268,16 +1281,7 @@ function CheckInPanel({ units, onCheckedIn }: { units: UnitRow[]; onCheckedIn: (
           </ul>
         )}
 
-        {!notReadyWarning && (
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-fit rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-          >
-            {submitting ? 'Checking in…' : 'Check in'}
-          </button>
-        )}
-      </form>
+      </Form>
     </div>
   );
 }
@@ -1352,7 +1356,20 @@ function AddUnitForm({ unitTypes, onCreated }: { unitTypes: UnitTypeRow[]; onCre
   }
 
   return (
-    <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3 rounded-xl border border-gray-200 p-4">
+    <Form
+      onSubmit={(e) => void handleSubmit(e)}
+      className="flex flex-col gap-3 rounded-xl border border-gray-200 p-4"
+      error={error}
+      actions={
+        <button
+          type="submit"
+          disabled={submitting}
+          className="w-fit rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+        >
+          {submitting ? 'Adding…' : 'Add unit'}
+        </button>
+      }
+    >
       <div className="flex items-center justify-between">
         <h2 className={SECTION_TITLE}>Add a unit</h2>
         <button
@@ -1366,11 +1383,6 @@ function AddUnitForm({ unitTypes, onCreated }: { unitTypes: UnitTypeRow[]; onCre
           Close
         </button>
       </div>
-      {error && (
-        <p role="alert" className="text-sm text-red-700">
-          {error}
-        </p>
-      )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-xs font-medium text-gray-600">
           Type
@@ -1461,14 +1473,7 @@ function AddUnitForm({ unitTypes, onCreated }: { unitTypes: UnitTypeRow[]; onCre
         Notes (optional)
         <input value={notes} onChange={(e) => setNotes(e.target.value)} className="rounded border border-gray-300 px-2 py-1 text-sm" />
       </label>
-      <button
-        type="submit"
-        disabled={submitting}
-        className="w-fit rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-      >
-        {submitting ? 'Adding…' : 'Add unit'}
-      </button>
-    </form>
+    </Form>
   );
 }
 
@@ -1567,9 +1572,13 @@ function SetupRoomsSection({ unitTypes, onSaved }: { unitTypes: UnitTypeRow[]; o
     }
   }
 
+  const { run, resultAt } = useActionResult();
+
   async function toggleActive(type: UnitTypeRow) {
-    await api.patch(`/unit-types/${type.id}`, { isActive: !type.isActive });
-    onSaved();
+    await run(type.id, `Could not change ${type.name}.`, async () => {
+      await api.patch(`/unit-types/${type.id}`, { isActive: !type.isActive });
+      onSaved();
+    });
   }
 
   // Caught live, 2026-11-18: the client created a duplicate "Family
@@ -1578,16 +1587,12 @@ function SetupRoomsSection({ unitTypes, onSaved }: { unitTypes: UnitTypeRow[]; o
   // folio charge — correcting a mistake, not a financial action. The
   // server 409s with the room count if any still use this type; that
   // message is shown plainly rather than guessed at client-side.
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   async function handleDelete(type: UnitTypeRow) {
     if (!window.confirm(`Delete "${type.name}"? This cannot be undone.`)) return;
-    setDeleteError(null);
-    try {
+    await run(type.id, 'Could not delete this room type.', async () => {
       await api.delete(`/unit-types/${type.id}`);
       onSaved();
-    } catch (err) {
-      setDeleteError(err instanceof ApiRequestError ? err.message : 'Could not delete this room type.');
-    }
+    });
   }
 
   const columns: DataTableColumn<UnitTypeRow>[] = [
@@ -1602,7 +1607,7 @@ function SetupRoomsSection({ unitTypes, onSaved }: { unitTypes: UnitTypeRow[]; o
       key: 'actions',
       header: '',
       render: (t) => (
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
           <button type="button" onClick={() => (editingId === t.id ? cancelEdit() : startEdit(t))} className="text-xs font-medium text-brand-700 hover:underline">
             {editingId === t.id ? 'Close' : 'Edit'}
           </button>
@@ -1612,6 +1617,7 @@ function SetupRoomsSection({ unitTypes, onSaved }: { unitTypes: UnitTypeRow[]; o
           <button type="button" onClick={() => void handleDelete(t)} className="text-xs font-medium text-danger-600 hover:underline">
             Delete
           </button>
+          {resultAt(t.id)}
         </div>
       ),
     },
@@ -1620,11 +1626,6 @@ function SetupRoomsSection({ unitTypes, onSaved }: { unitTypes: UnitTypeRow[]; o
   return (
     <Section title="Setup: Rooms" description="Room types and rates — printed and charged from here.">
       <div className="flex flex-col gap-4">
-        {deleteError && (
-          <p role="alert" className="text-sm font-medium text-danger-600">
-            {deleteError}
-          </p>
-        )}
         <DataTable
           columns={columns}
           rows={unitTypes}
@@ -1635,30 +1636,40 @@ function SetupRoomsSection({ unitTypes, onSaved }: { unitTypes: UnitTypeRow[]; o
 
         {editingId && (
           <Card className="border border-gray-200">
-            <form onSubmit={(e) => void submitEdit(e, editingId)} className="flex flex-col gap-4">
-              {editError && <p role="alert" className="text-sm font-medium text-danger-600">{editError}</p>}
+            <Form
+              onSubmit={(e) => void submitEdit(e, editingId)}
+              className="flex flex-col gap-4"
+              error={editError}
+              actions={
+                <div className="flex gap-2">
+                  <Button type="submit" disabled={editSubmitting}>
+                    {editSubmitting ? 'Saving…' : 'Save changes'}
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={cancelEdit}>
+                    Cancel
+                  </Button>
+                </div>
+              }
+            >
               <UnitTypeFormFields form={editForm} setForm={setEditForm} />
-              <div className="flex gap-2">
-                <Button type="submit" disabled={editSubmitting}>
-                  {editSubmitting ? 'Saving…' : 'Save changes'}
-                </Button>
-                <Button type="button" variant="secondary" onClick={cancelEdit}>
-                  Cancel
-                </Button>
-              </div>
-            </form>
+            </Form>
           </Card>
         )}
 
         <Card className="border border-gray-200">
-          <form onSubmit={(e) => void handleAdd(e)} className="flex flex-col gap-4">
+          <Form
+            onSubmit={(e) => void handleAdd(e)}
+            className="flex flex-col gap-4"
+            error={addError}
+            actions={
+              <Button type="submit" disabled={adding} className="w-fit">
+                {adding ? 'Adding…' : 'Add room type'}
+              </Button>
+            }
+          >
             <h3 className="text-sm font-semibold text-ink">Add a room type</h3>
-            {addError && <p role="alert" className="text-sm font-medium text-danger-600">{addError}</p>}
             <UnitTypeFormFields form={addForm} setForm={setAddForm} />
-            <Button type="submit" disabled={adding} className="w-fit">
-              {adding ? 'Adding…' : 'Add room type'}
-            </Button>
-          </form>
+          </Form>
         </Card>
       </div>
     </Section>
@@ -1840,7 +1851,7 @@ function RatePlansSection({
   // editingId above — only one plan's rates are being edited at a time.
   const [editingId, setEditingId] = useState<string | null>(null);
   const [rateDrafts, setRateDrafts] = useState<Record<string, RateDraft>>({});
-  const [rateError, setRateError] = useState<string | null>(null);
+  const { run, say, clear, resultAt } = useActionResult();
   const [savingRateFor, setSavingRateFor] = useState<string | null>(null);
   const [nightsForm, setNightsForm] = useState<(PlanNights & { planId: string }) | null>(null);
   const [nightsError, setNightsError] = useState<string | null>(null);
@@ -1901,9 +1912,11 @@ function RatePlansSection({
         }
       }
     }
-    await api.patch(`/rate-plans/${plan.id}`, { isActive: activating });
-    void fetchRatePlans();
-    onSaved();
+    await run(plan.id, `Could not change ${plan.name}.`, async () => {
+      await api.patch(`/rate-plans/${plan.id}`, { isActive: activating });
+      void fetchRatePlans();
+      onSaved();
+    });
   }
 
   async function saveNights(e: FormEvent) {
@@ -1926,15 +1939,17 @@ function RatePlansSection({
 
   async function handleDelete(plan: RatePlanRow) {
     if (!window.confirm(`Delete "${plan.name}"? This cannot be undone.`)) return;
-    await api.delete(`/rate-plans/${plan.id}`);
-    if (editingId === plan.id) setEditingId(null);
-    void fetchRatePlans();
-    onSaved();
+    await run(plan.id, `Could not delete ${plan.name}.`, async () => {
+      await api.delete(`/rate-plans/${plan.id}`);
+      if (editingId === plan.id) setEditingId(null);
+      void fetchRatePlans();
+      onSaved();
+    });
   }
 
   function startEditingRates(plan: RatePlanRow) {
     setEditingId(plan.id);
-    setRateError(null);
+    clear();
     const drafts: Record<string, RateDraft> = {};
     for (const ut of unitTypes) {
       const existing = plan.rates.find((r) => r.unitTypeId === ut.id);
@@ -1957,30 +1972,26 @@ function RatePlansSection({
     const draft = rateDrafts[unitTypeId] ?? EMPTY_RATE_DRAFT;
     const rate = Number(draft.rate);
     if (!draft.rate || !(rate >= 0)) {
-      setRateError('Enter a non-negative nightly rate before saving.');
+      say(unitTypeId, 'Enter a non-negative nightly rate before saving.');
       return;
     }
     const dayTourRate = draft.dayTourRate.trim() === '' ? null : Number(draft.dayTourRate);
     if (dayTourRate !== null && !(dayTourRate >= 0)) {
-      setRateError('Day tour rate must be a non-negative number, or left blank.');
+      say(unitTypeId, 'Day tour rate must be a non-negative number, or left blank.');
       return;
     }
     const extraPersonRate = draft.extraPersonRate.trim() === '' ? null : Number(draft.extraPersonRate);
     if (extraPersonRate !== null && !(extraPersonRate >= 0)) {
-      setRateError('Extra person rate must be a non-negative number, or left blank.');
+      say(unitTypeId, 'Extra person rate must be a non-negative number, or left blank.');
       return;
     }
-    setRateError(null);
     setSavingRateFor(unitTypeId);
-    try {
+    await run(unitTypeId, 'Could not save this rate.', async () => {
       await api.put(`/rate-plans/${planId}/rates/${unitTypeId}`, { rate, dayTourRate, extraPersonRate });
       void fetchRatePlans();
       onSaved();
-    } catch (err) {
-      setRateError(err instanceof ApiRequestError ? err.message : 'Could not save this rate.');
-    } finally {
-      setSavingRateFor(null);
-    }
+    });
+    setSavingRateFor(null);
   }
 
   // Spec.md §13 decision 30: the client's own "fail loudly" requirement
@@ -1990,10 +2001,12 @@ function RatePlansSection({
   // now, its day-tour and extra-person rates, since the whole row goes.
   async function clearRate(planId: string, unitTypeId: string) {
     if (!window.confirm('Remove this rate? This room type can no longer be charged under this plan until a rate is set again.')) return;
-    await api.delete(`/rate-plans/${planId}/rates/${unitTypeId}`);
-    setRateDrafts((d) => ({ ...d, [unitTypeId]: { ...EMPTY_RATE_DRAFT } }));
-    void fetchRatePlans();
-    onSaved();
+    await run(unitTypeId, 'Could not remove this rate.', async () => {
+      await api.delete(`/rate-plans/${planId}/rates/${unitTypeId}`);
+      setRateDrafts((d) => ({ ...d, [unitTypeId]: { ...EMPTY_RATE_DRAFT } }));
+      void fetchRatePlans();
+      onSaved();
+    });
   }
 
   const columns: DataTableColumn<RatePlanRow>[] = [
@@ -2055,6 +2068,7 @@ function RatePlansSection({
           <button type="button" onClick={() => void handleDelete(p)} className="text-xs font-medium text-danger-600 hover:underline">
             Delete
           </button>
+          {resultAt(p.id)}
         </div>
       ),
     },
@@ -2073,23 +2087,24 @@ function RatePlansSection({
 
         {nightsForm && (
           <Card className="border border-gray-200">
-            <form onSubmit={(e) => void saveNights(e)} className="flex flex-col gap-4">
+            <Form
+              onSubmit={(e) => void saveNights(e)}
+              className="flex flex-col gap-4"
+              error={nightsError}
+              actions={
+                <div className="flex gap-2">
+                  <Button type="submit">Save nights</Button>
+                  <Button variant="secondary" onClick={() => setNightsForm(null)}>
+                    Cancel
+                  </Button>
+                </div>
+              }
+            >
               <h3 className="text-sm font-semibold text-ink">
                 Nights for "{Array.isArray(ratePlans) ? ratePlans.find((p) => p.id === nightsForm.planId)?.name : ''}"
               </h3>
-              {nightsError && (
-                <p role="alert" className="text-sm font-medium text-danger-600">
-                  {nightsError}
-                </p>
-              )}
               <PlanNightsFields value={nightsForm} onChange={(nights) => setNightsForm((f) => f && { ...f, ...nights })} />
-              <div className="flex gap-2">
-                <Button type="submit">Save nights</Button>
-                <Button variant="secondary" onClick={() => setNightsForm(null)}>
-                  Cancel
-                </Button>
-              </div>
-            </form>
+            </Form>
           </Card>
         )}
 
@@ -2103,11 +2118,6 @@ function RatePlansSection({
           <Card className="border border-gray-200">
             <div className="flex flex-col gap-3">
               <h3 className="text-sm font-semibold text-ink">Rates for "{editingPlan.name}"</h3>
-              {rateError && (
-                <p role="alert" className="text-sm font-medium text-danger-600">
-                  {rateError}
-                </p>
-              )}
               <div className="flex flex-col gap-2">
                 {unitTypes.map((ut) => {
                   // Caught live, 2026-11-18: a room type with no rate
@@ -2165,6 +2175,7 @@ function RatePlansSection({
                           Clear
                         </Button>
                       )}
+                      {resultAt(ut.id)}
                     </div>
                   );
                 })}
@@ -2177,13 +2188,17 @@ function RatePlansSection({
         )}
 
         <Card className="border border-gray-200">
-          <form onSubmit={(e) => void handleAdd(e)} className="flex flex-col gap-4">
+          <Form
+            onSubmit={(e) => void handleAdd(e)}
+            className="flex flex-col gap-4"
+            error={addError}
+            actions={
+              <Button type="submit" disabled={adding} className="w-fit">
+                {adding ? 'Adding…' : 'Add rate plan'}
+              </Button>
+            }
+          >
             <h3 className="text-sm font-semibold text-ink">Add a rate plan</h3>
-            {addError && (
-              <p role="alert" className="text-sm font-medium text-danger-600">
-                {addError}
-              </p>
-            )}
             <Field label="Name">
               <input required className={INPUT_CLASSES} value={addForm.name} onChange={(e) => setAddForm((f) => ({ ...f, name: e.target.value }))} />
             </Field>
@@ -2197,10 +2212,7 @@ function RatePlansSection({
               </select>
             </Field>
             <PlanNightsFields value={addForm} onChange={(nights) => setAddForm((f) => ({ ...f, ...nights }))} />
-            <Button type="submit" disabled={adding} className="w-fit">
-              {adding ? 'Adding…' : 'Add rate plan'}
-            </Button>
-          </form>
+          </Form>
         </Card>
       </div>
     </Section>

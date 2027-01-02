@@ -1,5 +1,6 @@
 import { DEPARTMENT_KEYS, REPORT_KEYS, REPORT_LABELS, type DepartmentKey, type ReportKey } from '@lwwbr/shared';
 import { useState, type FormEvent } from 'react';
+import { Form } from '../components/Form.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
 import { EmptyState } from '../components/EmptyState.js';
 import { SkeletonTableRows } from '../components/Skeleton.js';
@@ -365,7 +366,23 @@ export function ReportsPage() {
         <p className="text-sm text-ink-muted">Date-ranged reports, rendered on screen and exportable to CSV.</p>
       </div>
 
-      <form onSubmit={(e) => void runReport(e)} className="flex flex-wrap items-end gap-3 rounded border border-gray-200 p-4">
+      <Form
+        onSubmit={(e) => void runReport(e)}
+        className="flex flex-wrap items-end gap-3 rounded border border-gray-200 p-4"
+        error={null}
+        actions={
+          canExport && (
+            <button
+              type="button"
+              onClick={() => void exportCsv()}
+              disabled={exporting}
+              className="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-ink-secondary disabled:opacity-50"
+            >
+              {exporting ? 'Exporting…' : 'Export CSV'}
+            </button>
+          )
+        }
+      >
         <label className="flex flex-col gap-1 text-xs font-medium text-ink-secondary">
           Report
           <select
@@ -431,17 +448,7 @@ export function ReportsPage() {
         >
           {loading ? 'Running…' : 'Run report'}
         </button>
-        {canExport && (
-          <button
-            type="button"
-            onClick={() => void exportCsv()}
-            disabled={exporting}
-            className="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-ink-secondary disabled:opacity-50"
-          >
-            {exporting ? 'Exporting…' : 'Export CSV'}
-          </button>
-        )}
-      </form>
+      </Form>
 
       {wasCleared && <p role="status" className="text-sm font-medium text-ink">It&apos;s now {formatDay(today)}, so the dates moved to today. Run the report again.</p>}
       {loadError && <p role="alert" className="text-sm text-danger-600">{loadError}</p>}

@@ -1,5 +1,7 @@
 import { AMENITY_CATEGORY_KEYS, type AmenityCategoryKey, type AmenityRequestStatusKey } from '@lwwbr/shared';
 import { Fragment, useEffect, useState, type FormEvent } from 'react';
+import { useActionResult } from '../components/ActionResult.js';
+import { Form } from '../components/Form.js';
 import { EmptyState } from '../components/EmptyState.js';
 import { SkeletonList, SkeletonTableRows } from '../components/Skeleton.js';
 import { PAGE_TITLE, SECTION_TITLE } from '../components/typography.js';
@@ -230,7 +232,6 @@ export function AmenitiesPage() {
   const [dueBackAt, setDueBackAt] = useState('');
   const [depositCollected, setDepositCollected] = useState(false);
   const [conditionOnReturn, setConditionOnReturn] = useState('');
-  const [actionError, setActionError] = useState<string | null>(null);
 
   const fetchRequests = () => {
     setRequests('loading');
@@ -285,9 +286,13 @@ export function AmenitiesPage() {
     }
   };
 
+  const { run, say, clear, resultAt } = useActionResult();
+
   const toggleActive = async (item: AmenityItemRow) => {
-    await api.patch(`/amenity-items/${item.id}`, { isActive: !item.isActive });
-    await fetchItems();
+    await run(`item:${item.id}`, `Could not change ${item.name}.`, async () => {
+      await api.patch(`/amenity-items/${item.id}`, { isActive: !item.isActive });
+      await fetchItems();
+    });
   };
 
   // Client decision, 2026-08-25 (Option B): a real delete, now that
@@ -295,16 +300,12 @@ export function AmenitiesPage() {
   // still refuses (409) unless the item is already inactive and has no
   // requests still in progress — this confirm dialog is a second,
   // client-side guard on top of that.
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteItem = async (item: AmenityItemRow) => {
     if (!window.confirm(`Permanently delete "${item.name}"? This cannot be undone.`)) return;
-    setDeleteError(null);
-    try {
+    await run(`item:${item.id}`, 'Could not delete the amenity item.', async () => {
       await api.delete(`/amenity-items/${item.id}`);
       await fetchItems();
-    } catch (err) {
-      setDeleteError(err instanceof ApiRequestError ? err.message : 'Could not delete the amenity item.');
-    }
+    });
   };
 
   const handleCreateRequest = async (event: FormEvent) => {
@@ -332,30 +333,32 @@ export function AmenitiesPage() {
 
   const openActionPanel = (id: string, action: 'issue' | 'return') => {
     setActionPanel({ id, action });
-    setActionError(null);
+    clear();
     setDueBackAt('');
     setDepositCollected(false);
     setConditionOnReturn('');
   };
 
+  const closeActionPanel = () => {
+    setActionPanel(null);
+    clear();
+  };
+
   const changeStatus = async (id: string, body: Record<string, unknown>) => {
-    setActionError(null);
-    try {
+    await run(`request:${id}`, 'Could not update the request.', async () => {
       await api.post(`/amenity-requests/${id}/status`, body);
       setActionPanel(null);
       await fetchRequests();
-    } catch (err) {
-      setActionError(err instanceof ApiRequestError ? err.message : 'Could not update the request.');
-    }
+    });
   };
 
   const submitIssue = async (request: AmenityRequestRow) => {
     if (!dueBackAt) {
-      setActionError('Set a due-back date/time before issuing.');
+      say(`request:${request.id}`, 'Set a due-back date/time before issuing.');
       return;
     }
     if (request.amenityItem?.requiresDeposit && !depositCollected) {
-      setActionError('Confirm the deposit was collected before issuing this item.');
+      say(`request:${request.id}`, 'Confirm the deposit was collected before issuing this item.');
       return;
     }
     await changeStatus(request.id, {
@@ -379,7 +382,6 @@ export function AmenitiesPage() {
         </p>
       </div>
 
-      {deleteError && <p role="alert" className="text-sm text-danger-600">{deleteError}</p>}
       {items === 'loading' && (
         <div className="overflow-x-auto">
           <table className="min-w-full text-sm">
@@ -449,7 +451,7 @@ export function AmenitiesPage() {
                             a request that's certain to be refused (the
                             server's separate 409
                             ITEM_HAS_ACTIVE_REQUESTS guard still applies
-                            underneath and surfaces via deleteError).
+                            underneath and shows beside this button).
                           */}
                           {!item.isActive && (
                             <button
@@ -461,14 +463,36 @@ export function AmenitiesPage() {
                             </button>
                           )}
                         </div>
+                        {resultAt(`item:${item.id}`)}
                       </td>
                     )}
                   </tr>
                   {editingId === item.id && (
                     <tr>
                       <td colSpan={canManage ? 9 : 8} className="bg-gray-50 p-3">
-                        <form onSubmit={(e) => void submitEdit(e, item.id)} className="flex flex-col gap-3">
-                          {editError && <p role="alert" className="text-sm text-danger-600">{editError}</p>}
+                        <Form
+                          onSubmit={(e) => void submitEdit(e, item.id)}
+                          className="flex flex-col gap-3"
+                          error={editError}
+                          actions={
+                            <div className="flex gap-2">
+                              <button
+                                type="submit"
+                                disabled={editSubmitting || editPhotoUploading}
+                                className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+                              >
+                                {editSubmitting ? 'Saving…' : 'Save changes'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={cancelEdit}
+                                className="w-fit rounded border border-gray-300 px-4 py-2 text-sm font-medium text-ink-secondary"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          }
+                        >
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <label className="flex flex-col gap-1 text-xs font-medium text-ink-secondary">
                               Name
@@ -577,23 +601,7 @@ export function AmenitiesPage() {
                               </button>
                             )}
                           </div>
-                          <div className="flex gap-2">
-                            <button
-                              type="submit"
-                              disabled={editSubmitting || editPhotoUploading}
-                              className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-                            >
-                              {editSubmitting ? 'Saving…' : 'Save changes'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={cancelEdit}
-                              className="w-fit rounded border border-gray-300 px-4 py-2 text-sm font-medium text-ink-secondary"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        </form>
+                        </Form>
                       </td>
                     </tr>
                   )}
@@ -605,9 +613,21 @@ export function AmenitiesPage() {
       )}
 
       {canManage && (
-        <form onSubmit={(e) => void handleCreate(e)} className="flex flex-col gap-3 rounded border border-gray-200 p-4">
+        <Form
+          onSubmit={(e) => void handleCreate(e)}
+          className="flex flex-col gap-3 rounded border border-gray-200 p-4"
+          error={formError}
+          actions={
+            <button
+              type="submit"
+              disabled={submitting || photoUploading}
+              className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+            >
+              {submitting ? 'Adding…' : 'Add item'}
+            </button>
+          }
+        >
           <h2 className={SECTION_TITLE}>Add an item</h2>
-          {formError && <p role="alert" className="text-sm text-danger-600">{formError}</p>}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-xs font-medium text-ink-secondary">
               Name
@@ -714,14 +734,7 @@ export function AmenitiesPage() {
               </button>
             )}
           </div>
-          <button
-            type="submit"
-            disabled={submitting || photoUploading}
-            className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-          >
-            {submitting ? 'Adding…' : 'Add item'}
-          </button>
-        </form>
+        </Form>
       )}
 
       <div className="border-t border-gray-200 pt-6">
@@ -801,7 +814,6 @@ export function AmenitiesPage() {
 
                 {actionPanel?.id === req.id && actionPanel.action === 'issue' && (
                   <div className="mt-3 flex flex-col gap-2 rounded border border-gray-200 bg-gray-50 p-3">
-                    {actionError && <p role="alert" className="text-xs text-danger-600">{actionError}</p>}
                     <label className="flex flex-col gap-1 text-xs font-medium text-ink-secondary">
                       Due back
                       <input
@@ -831,7 +843,7 @@ export function AmenitiesPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setActionPanel(null)}
+                        onClick={closeActionPanel}
                         className="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-ink-secondary"
                       >
                         Cancel
@@ -842,7 +854,6 @@ export function AmenitiesPage() {
 
                 {actionPanel?.id === req.id && actionPanel.action === 'return' && (
                   <div className="mt-3 flex flex-col gap-2 rounded border border-gray-200 bg-gray-50 p-3">
-                    {actionError && <p role="alert" className="text-xs text-danger-600">{actionError}</p>}
                     <label className="flex flex-col gap-1 text-xs font-medium text-ink-secondary">
                       Condition on return (optional)
                       <input
@@ -868,7 +879,7 @@ export function AmenitiesPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setActionPanel(null)}
+                        onClick={closeActionPanel}
                         className="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-ink-secondary"
                       >
                         Cancel
@@ -876,18 +887,28 @@ export function AmenitiesPage() {
                     </div>
                   </div>
                 )}
+                {resultAt(`request:${req.id}`) /* under the buttons of the row or of its open panel */}
               </li>
             ))}
           </ul>
         )}
 
         {canRequest && (
-          <form
+          <Form
             onSubmit={(e) => void handleCreateRequest(e)}
             className="mt-4 flex flex-col gap-3 rounded border border-gray-200 p-4"
+            error={requestFormError}
+            actions={
+              <button
+                type="submit"
+                disabled={requestSubmitting}
+                className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {requestSubmitting ? 'Submitting…' : 'Submit request'}
+              </button>
+            }
           >
             <h3 className="text-sm font-semibold text-ink-secondary">Request an item</h3>
-            {requestFormError && <p role="alert" className="text-sm text-danger-600">{requestFormError}</p>}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1 text-xs font-medium text-ink-secondary">
                 Item
@@ -945,14 +966,7 @@ export function AmenitiesPage() {
                 />
               </label>
             </div>
-            <button
-              type="submit"
-              disabled={requestSubmitting}
-              className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-            >
-              {requestSubmitting ? 'Submitting…' : 'Submit request'}
-            </button>
-          </form>
+          </Form>
         )}
       </div>
     </div>

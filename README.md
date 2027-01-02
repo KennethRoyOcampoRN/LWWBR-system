@@ -10066,3 +10066,6 @@ whole PC going down.
 
 **With the database down, the system says so (decision 112, 2027-01-02).** No database change.
 Update as usual, and reload open tablets once.
+
+**A button that fails says so where it was pressed (decision 113, 2027-01-02).** No database
+change. Update as usual, and reload open tablets once, the kitchen's included.

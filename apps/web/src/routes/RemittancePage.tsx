@@ -1,5 +1,7 @@
 import { REMITTANCE_STATUS_LABELS } from '@lwwbr/shared';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useActionResult } from '../components/ActionResult.js';
+import { Form } from '../components/Form.js';
 import { EmptyState } from '../components/EmptyState.js';
 import { SkeletonTableRows } from '../components/Skeleton.js';
 import { useAuth } from '../context/AuthContext.js';
@@ -54,7 +56,7 @@ export function RemittancePage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { run, resultAt } = useActionResult();
 
   function fetchRequests() {
     setRequests('loading');
@@ -108,13 +110,10 @@ export function RemittancePage() {
   }
 
   async function changeStatus(id: string, toStatus: 'VERIFIED' | 'FOR_VERIFICATION') {
-    setActionError(null);
-    try {
+    await run(id, 'Could not update the request.', async () => {
       await api.post(`/remittance-requests/${id}/status`, { toStatus });
       await fetchRequests();
-    } catch (err) {
-      setActionError(err instanceof ApiRequestError ? err.message : 'Could not update the request.');
-    }
+    });
   }
 
   return (
@@ -126,12 +125,6 @@ export function RemittancePage() {
           verify.
         </p>
       </div>
-
-      {actionError && (
-        <p role="alert" className="text-sm text-red-700">
-          {actionError}
-        </p>
-      )}
 
       {requests === 'loading' && (
         <table className="w-full text-sm">
@@ -203,6 +196,7 @@ export function RemittancePage() {
                           Revert to for verification
                         </button>
                       )}
+                      {resultAt(req.id)}
                     </td>
                   )}
                 </tr>
@@ -213,16 +207,21 @@ export function RemittancePage() {
       )}
 
       {canCreate && (
-        <form
+        <Form
           onSubmit={(e) => void handleCreate(e)}
           className="flex flex-col gap-3 rounded border border-gray-200 p-4"
+          error={formError}
+          actions={
+            <button
+              type="submit"
+              disabled={submitting || uploading}
+              className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+            >
+              {submitting ? 'Submitting…' : 'Submit for verification'}
+            </button>
+          }
         >
           <h2 className="text-sm font-semibold">Submit a payment for verification</h2>
-          {formError && (
-            <p role="alert" className="text-sm text-red-700">
-              {formError}
-            </p>
-          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-sm">
               Name
@@ -300,14 +299,7 @@ export function RemittancePage() {
             )}
           </div>
 
-          <button
-            type="submit"
-            disabled={submitting || uploading}
-            className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-          >
-            {submitting ? 'Submitting…' : 'Submit for verification'}
-          </button>
-        </form>
+        </Form>
       )}
     </div>
   );

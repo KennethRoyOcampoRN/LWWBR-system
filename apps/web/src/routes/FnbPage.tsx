@@ -8,6 +8,8 @@ import {
   type FnbSettlementKey,
 } from '@lwwbr/shared';
 import { Fragment, useEffect, useState, type FormEvent } from 'react';
+import { useActionResult } from '../components/ActionResult.js';
+import { Form } from '../components/Form.js';
 import { EmptyState } from '../components/EmptyState.js';
 import { SkeletonList, SkeletonTableRows } from '../components/Skeleton.js';
 import { StatusBadge } from '../components/StatusBadge.js';
@@ -170,10 +172,14 @@ export function FnbPage() {
     }
   }
 
+  const { run, resultAt } = useActionResult();
+
   async function saveRowPhoto(item: MenuItemRow, nextPhoto: MenuItemPhoto | null) {
-    await api.patch(`/menu-items/${item.id}`, { photoFileId: nextPhoto?.id ?? null });
-    setEditingPhotoId(null);
-    await fetchItems();
+    await run(`photo:${item.id}`, 'Could not save the photo.', async () => {
+      await api.patch(`/menu-items/${item.id}`, { photoFileId: nextPhoto?.id ?? null });
+      setEditingPhotoId(null);
+      await fetchItems();
+    });
   }
 
   const fetchItems = () => {
@@ -297,24 +303,22 @@ export function FnbPage() {
   };
 
   const toggleAvailable = async (item: MenuItemRow) => {
-    await api.patch(`/menu-items/${item.id}`, { isAvailable: !item.isAvailable });
-    await fetchItems();
+    await run(`item:${item.id}`, `Could not change ${item.name}.`, async () => {
+      await api.patch(`/menu-items/${item.id}`, { isAvailable: !item.isAvailable });
+      await fetchItems();
+    });
   };
 
   // Client decision, 2026-08-25 (Option B): a real delete, now that
   // FnbOrderLine snapshots the item's name/price at order time. The
   // server still refuses (409) unless the item is already unavailable —
   // this confirm dialog is a second, client-side guard on top of that.
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteItem = async (item: MenuItemRow) => {
     if (!window.confirm(`Permanently delete "${item.name}"? This cannot be undone.`)) return;
-    setDeleteError(null);
-    try {
+    await run(`item:${item.id}`, 'Could not delete the menu item.', async () => {
       await api.delete(`/menu-items/${item.id}`);
       await fetchItems();
-    } catch (err) {
-      setDeleteError(err instanceof ApiRequestError ? err.message : 'Could not delete the menu item.');
-    }
+    });
   };
 
   const addLine = () => setLines((prev) => [...prev, { menuItemId: '', qty: '1' }]);
@@ -356,8 +360,10 @@ export function FnbPage() {
   };
 
   const changeOrderStatus = async (order: FnbOrderRow, toStatus: FnbOrderStatusKey) => {
-    await api.post(`/fnb-orders/${order.id}/status`, { toStatus });
-    await fetchOrders();
+    await run(`order:${order.id}`, `Could not change order ${order.referenceNo}.`, async () => {
+      await api.post(`/fnb-orders/${order.id}/status`, { toStatus });
+      await fetchOrders();
+    });
   };
 
   const startCancel = (order: FnbOrderRow) => {
@@ -507,6 +513,7 @@ export function FnbPage() {
                             )}
                           </div>
                         )}
+                        {resultAt(`order:${order.id}`)}
                         {cancellingOrderId === order.id && (
                           <div className="mt-2 flex flex-col gap-2 rounded border border-gray-300 bg-white p-2 text-gray-900">
                             {cancelError && <p role="alert" className="text-xs text-danger-600">{cancelError}</p>}
@@ -548,12 +555,21 @@ export function FnbPage() {
         )}
 
         {canCreateOrder && (
-          <form
+          <Form
             onSubmit={(e) => void handleCreateOrder(e)}
             className="mt-4 flex flex-col gap-3 rounded border border-gray-200 p-4"
+            error={orderFormError}
+            actions={
+              <button
+                type="submit"
+                disabled={orderSubmitting}
+                className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {orderSubmitting ? 'Placing…' : 'Place order'}
+              </button>
+            }
           >
             <h3 className="text-sm font-semibold text-ink-secondary">Place an order</h3>
-            {orderFormError && <p role="alert" className="text-sm text-danger-600">{orderFormError}</p>}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1 text-xs font-medium text-ink-secondary">
                 Type
@@ -680,14 +696,7 @@ export function FnbPage() {
 
             <p className="text-sm font-semibold">Subtotal (estimate): {formatPeso(subtotalPreview)}</p>
 
-            <button
-              type="submit"
-              disabled={orderSubmitting}
-              className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-            >
-              {orderSubmitting ? 'Placing…' : 'Place order'}
-            </button>
-          </form>
+          </Form>
         )}
       </div>
 
@@ -798,7 +807,6 @@ export function FnbPage() {
 
       <div className="border-t border-gray-200 pt-6">
         <h2 className={`mb-2 ${SECTION_TITLE}`}>Menu</h2>
-        {deleteError && <p role="alert" className="mb-2 text-sm text-danger-600">{deleteError}</p>}
 
         {items === 'loading' && (
           <div className="overflow-x-auto">
@@ -885,6 +893,7 @@ export function FnbPage() {
                                       Delete
                                     </button>
                                   )}
+                                  {resultAt(`item:${item.id}`)}
                                 </td>
                               </>
                             )}
@@ -920,6 +929,7 @@ export function FnbPage() {
                                       Remove photo
                                     </button>
                                   )}
+                                  {resultAt(`photo:${item.id}`)}
                                 </div>
                               </td>
                             </tr>
@@ -934,9 +944,21 @@ export function FnbPage() {
         )}
 
         {canManageMenu && (
-          <form onSubmit={(e) => void handleCreate(e)} className="mt-4 flex flex-col gap-3 rounded border border-gray-200 p-4">
+          <Form
+            onSubmit={(e) => void handleCreate(e)}
+            className="mt-4 flex flex-col gap-3 rounded border border-gray-200 p-4"
+            error={formError}
+            actions={
+              <button
+                type="submit"
+                disabled={submitting || photoUploading}
+                className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {submitting ? 'Adding…' : 'Add menu item'}
+              </button>
+            }
+          >
             <h3 className="text-sm font-semibold text-ink-secondary">Add a menu item</h3>
-            {formError && <p role="alert" className="text-sm text-danger-600">{formError}</p>}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1 text-xs font-medium text-ink-secondary">
                 Name
@@ -1004,14 +1026,7 @@ export function FnbPage() {
                 </button>
               )}
             </div>
-            <button
-              type="submit"
-              disabled={submitting || photoUploading}
-              className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-            >
-              {submitting ? 'Adding…' : 'Add menu item'}
-            </button>
-          </form>
+          </Form>
         )}
       </div>
     </div>

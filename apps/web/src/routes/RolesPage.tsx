@@ -1,5 +1,6 @@
 import { PERMISSION_SCOPES, type PermissionKey, type PermissionScope } from '@lwwbr/shared';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Form } from '../components/Form.js';
 import { Button } from '../components/Button.js';
 import { Card } from '../components/Card.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
@@ -54,7 +55,19 @@ function NewRoleForm({ onCreated }: { onCreated: (role: RoleRow) => void }) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-3 rounded-xl border border-gray-200 p-4">
+    <Form
+      onSubmit={handleSubmit}
+      className="flex flex-col gap-3 rounded-xl border border-gray-200 p-4"
+      error={error}
+      actions={
+        <div className="flex gap-2">
+          <Button type="submit">Create</Button>
+          <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+        </div>
+      }
+    >
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="Key (UPPER_SNAKE_CASE)">
           <input
@@ -68,18 +81,7 @@ function NewRoleForm({ onCreated }: { onCreated: (role: RoleRow) => void }) {
           <input className={INPUT_CLASSES} value={label} onChange={(e) => setLabel(e.target.value)} required />
         </Field>
       </div>
-      {error && (
-        <p role="alert" className="text-sm font-medium text-danger-600">
-          {error}
-        </p>
-      )}
-      <div className="flex gap-2">
-        <Button type="submit">Create</Button>
-        <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
-          Cancel
-        </Button>
-      </div>
-    </form>
+    </Form>
   );
 }
 

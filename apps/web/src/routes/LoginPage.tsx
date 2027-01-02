@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { Form } from '../components/Form.js';
 import { useAuth } from '../context/AuthContext.js';
 import { ApiRequestError } from '../lib/api.js';
 
@@ -123,7 +124,20 @@ export function LoginPage() {
         <p className="text-sm text-gray-600">Command Center sign in</p>
       </div>
 
-      <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
+      <Form
+        className="flex flex-col gap-4"
+        onSubmit={handleSubmit}
+        error={locked ? null : error}
+        actions={
+          <button
+            type="submit"
+            disabled={submitting || locked}
+            className="rounded bg-blue-600 px-3 py-2 font-medium text-white disabled:opacity-50"
+          >
+            {locked ? `Try again in ${formatCountdown(remainingMs)}` : submitting ? 'Signing in…' : needsTotp ? 'Verify code' : 'Sign in'}
+          </button>
+        }
+      >
         <label className="flex flex-col gap-1 text-sm font-medium">
           Employee code
           <input
@@ -185,20 +199,8 @@ export function LoginPage() {
               : `Too many attempts from this device or account — try again in ${formatCountdown(remainingMs)}.`}
           </p>
         )}
-        {!locked && error && (
-          <p role="alert" className="text-sm text-red-600">
-            {error}
-          </p>
-        )}
 
-        <button
-          type="submit"
-          disabled={submitting || locked}
-          className="rounded bg-blue-600 px-3 py-2 font-medium text-white disabled:opacity-50"
-        >
-          {locked ? `Try again in ${formatCountdown(remainingMs)}` : submitting ? 'Signing in…' : needsTotp ? 'Verify code' : 'Sign in'}
-        </button>
-      </form>
+      </Form>
     </main>
   );
 }

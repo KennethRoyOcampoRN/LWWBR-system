@@ -51,6 +51,18 @@ export default [
     },
   },
   {
+    // Decision 113: components/Form.tsx puts the error beside the button. A
+    // form written by hand forgets to, and its message ends up off the screen.
+    files: ['apps/web/src/**/*.tsx'],
+    ignores: ['apps/web/src/components/Form.tsx'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        { selector: "JSXOpeningElement[name.name='form']", message: 'Use <Form> from components/Form.tsx, which shows the error right above the buttons.' },
+      ],
+    },
+  },
+  {
     files: ['*.js', 'scripts/**/*.js'],
     languageOptions: {
       globals: { ...globals.node },

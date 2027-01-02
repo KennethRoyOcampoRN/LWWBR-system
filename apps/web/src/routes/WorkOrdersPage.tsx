@@ -12,6 +12,7 @@ import {
 } from '@lwwbr/shared';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { Form } from '../components/Form.js';
 import { EmptyState } from '../components/EmptyState.js';
 import { ErrorBoundary, WidgetError } from '../components/ErrorBoundary.js';
 import { Skeleton, SkeletonList } from '../components/Skeleton.js';
@@ -194,7 +195,20 @@ function NewWorkOrderForm({
   const needsIssuePhoto = requiresIssuePhoto(form.type);
 
   return (
-    <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3 rounded-xl border border-gray-200 p-4">
+    <Form
+      onSubmit={(e) => void handleSubmit(e)}
+      className="flex flex-col gap-3 rounded-xl border border-gray-200 p-4"
+      error={submitError?.message ?? null}
+      actions={
+        <button
+          type="submit"
+          disabled={submitting || uploading}
+          className="w-fit rounded bg-brand-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+        >
+          {submitting ? 'Creating…' : 'Create ticket'}
+        </button>
+      }
+    >
       <h2 className={SECTION_TITLE}>New ticket</h2>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -315,25 +329,13 @@ function NewWorkOrderForm({
         )}
       </div>
 
-      {submitError && (
-        <p role="alert" className="text-sm text-danger-600">
-          {submitError.message}
-        </p>
-      )}
       {successMessage && (
         <p role="status" className="text-sm text-success-600">
           {successMessage}
         </p>
       )}
 
-      <button
-        type="submit"
-        disabled={submitting || uploading}
-        className="w-fit rounded bg-brand-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-      >
-        {submitting ? 'Creating…' : 'Create ticket'}
-      </button>
-    </form>
+    </Form>
   );
 }
 

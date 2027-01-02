@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Form } from '../components/Form.js';
 import { Button } from '../components/Button.js';
 import { Section } from '../components/Card.js';
 import { Field, INPUT_CLASSES } from '../components/Field.js';
@@ -153,12 +154,16 @@ export function ResortSettingsPage() {
       <PageHeader title="Resort Settings" description="Printed on every acknowledgement receipt." />
 
       <Section title="Resort identity">
-        <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4">
-          {error && (
-            <p role="alert" className="text-sm font-medium text-danger-600">
-              {error}
-            </p>
-          )}
+        <Form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="flex flex-col gap-4"
+          error={error}
+          actions={
+            <Button type="submit" disabled={submitting || logoUploading}>
+              {submitting ? 'Saving…' : 'Save'}
+            </Button>
+          }
+        >
           {saved && !error && <p className="text-sm font-medium text-success-600">Saved.</p>}
 
           <div className="flex flex-col gap-2">
@@ -243,10 +248,7 @@ export function ResortSettingsPage() {
             </Field>
           </div>
 
-          <Button type="submit" disabled={submitting || logoUploading}>
-            {submitting ? 'Saving…' : 'Save'}
-          </Button>
-        </form>
+        </Form>
       </Section>
     </div>
   );

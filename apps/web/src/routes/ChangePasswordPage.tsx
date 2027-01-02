@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { Form } from '../components/Form.js';
 import { useAuth } from '../context/AuthContext.js';
 import { api, ApiRequestError } from '../lib/api.js';
 
@@ -50,7 +51,20 @@ export function ChangePasswordPage() {
         )}
       </div>
 
-      <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
+      <Form
+        className="flex flex-col gap-4"
+        onSubmit={handleSubmit}
+        error={error}
+        actions={
+          <button
+            type="submit"
+            disabled={submitting}
+            className="rounded bg-blue-600 px-3 py-2 font-medium text-white disabled:opacity-50"
+          >
+            {submitting ? 'Saving…' : 'Set new password'}
+          </button>
+        }
+      >
         <label className="flex flex-col gap-1 text-sm font-medium">
           Current password
           <input
@@ -89,20 +103,8 @@ export function ChangePasswordPage() {
           />
         </label>
 
-        {error && (
-          <p role="alert" className="text-sm text-red-600">
-            {error}
-          </p>
-        )}
 
-        <button
-          type="submit"
-          disabled={submitting}
-          className="rounded bg-blue-600 px-3 py-2 font-medium text-white disabled:opacity-50"
-        >
-          {submitting ? 'Saving…' : 'Set new password'}
-        </button>
-      </form>
+      </Form>
     </main>
   );
 }

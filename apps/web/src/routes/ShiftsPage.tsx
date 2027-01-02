@@ -1,5 +1,7 @@
 import { REST_DAY_STATUS_LABELS, type RestDayStatusKey } from '@lwwbr/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useActionResult } from '../components/ActionResult.js';
+import { Form } from '../components/Form.js';
 import { EmptyState } from '../components/EmptyState.js';
 import { SkeletonTableRows } from '../components/Skeleton.js';
 import { StatusBadge, type StatusBadgeVariant } from '../components/StatusBadge.js';
@@ -350,7 +352,7 @@ function RestDaySection({ canApprove }: { canApprove: boolean }) {
   const [form, setForm] = useState({ requestedDate: '', reason: '' });
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { run, resultAt } = useActionResult();
 
   function fetchRequests() {
     setRequests('loading');
@@ -383,24 +385,15 @@ function RestDaySection({ canApprove }: { canApprove: boolean }) {
   }
 
   async function decide(id: string, toStatus: 'APPROVED' | 'REJECTED') {
-    setActionError(null);
-    try {
+    await run(id, 'Could not update the request.', async () => {
       await api.post(`/restday-requests/${id}/status`, { toStatus });
       await fetchRequests();
-    } catch (err) {
-      setActionError(err instanceof ApiRequestError ? err.message : 'Could not update the request.');
-    }
+    });
   }
 
   return (
     <section className="flex flex-col gap-4">
       <h2 className={SECTION_TITLE}>Rest-day requests</h2>
-
-      {actionError && (
-        <p role="alert" className="text-sm text-danger-600">
-          {actionError}
-        </p>
-      )}
 
       {requests === 'loading' && (
         <table className="w-full text-sm">
@@ -454,6 +447,7 @@ function RestDaySection({ canApprove }: { canApprove: boolean }) {
                           </button>
                         </div>
                       )}
+                      {resultAt(req.id)}
                     </td>
                   )}
                 </tr>
@@ -463,13 +457,21 @@ function RestDaySection({ canApprove }: { canApprove: boolean }) {
         </div>
       )}
 
-      <form onSubmit={(e) => void handleCreate(e)} className="flex flex-col gap-3 rounded-xl border border-gray-200 p-4">
+      <Form
+        onSubmit={(e) => void handleCreate(e)}
+        className="flex flex-col gap-3 rounded-xl border border-gray-200 p-4"
+        error={formError}
+        actions={
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+          >
+            {submitting ? 'Submitting…' : 'Submit request'}
+          </button>
+        }
+      >
         <h3 className="text-sm font-semibold">Request a rest day</h3>
-        {formError && (
-          <p role="alert" className="text-sm text-danger-600">
-            {formError}
-          </p>
-        )}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1 text-sm">
             Date
@@ -490,14 +492,7 @@ function RestDaySection({ canApprove }: { canApprove: boolean }) {
             />
           </label>
         </div>
-        <button
-          type="submit"
-          disabled={submitting}
-          className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-        >
-          {submitting ? 'Submitting…' : 'Submit request'}
-        </button>
-      </form>
+      </Form>
     </section>
   );
 }
@@ -510,7 +505,7 @@ function RestDaySection({ canApprove }: { canApprove: boolean }) {
 function FlaggedEntriesSection({ refreshSignal }: { refreshSignal: number }) {
   const [entries, setEntries] = useState<TimeLogRow[] | 'loading' | 'error'>('loading');
   const [noteById, setNoteById] = useState<Record<string, string>>({});
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { run, resultAt } = useActionResult();
 
   function fetchFlagged() {
     setEntries('loading');
@@ -525,13 +520,10 @@ function FlaggedEntriesSection({ refreshSignal }: { refreshSignal: number }) {
   }, [refreshSignal]);
 
   async function review(id: string) {
-    setActionError(null);
-    try {
+    await run(id, 'Could not mark this entry reviewed.', async () => {
       await api.post(`/time-logs/${id}/review`, { reviewNote: noteById[id]?.trim() || undefined });
       await fetchFlagged();
-    } catch (err) {
-      setActionError(err instanceof ApiRequestError ? err.message : 'Could not mark this entry reviewed.');
-    }
+    });
   }
 
   return (
@@ -541,12 +533,6 @@ function FlaggedEntriesSection({ refreshSignal }: { refreshSignal: number }) {
         Clock-ins/outs outside the configured geofence, or with no location captured — never blocked, just held
         here for a look.
       </p>
-
-      {actionError && (
-        <p role="alert" className="text-sm text-danger-600">
-          {actionError}
-        </p>
-      )}
 
       {entries === 'loading' && (
         <table className="w-full text-sm">
@@ -612,6 +598,7 @@ function FlaggedEntriesSection({ refreshSignal }: { refreshSignal: number }) {
               >
                 Mark reviewed
               </button>
+              {resultAt(entry.id)}
             </div>
           ))}
         </div>
@@ -632,7 +619,7 @@ function GeofenceManagementSection() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { run, resultAt } = useActionResult();
 
   function fetchGeofences() {
     setGeofences('loading');
@@ -691,13 +678,10 @@ function GeofenceManagementSection() {
 
   async function handleDelete(geofence: GeofenceRow) {
     if (!window.confirm(`Delete "${geofence.name}"? Clock-ins/outs will no longer be checked against it.`)) return;
-    setActionError(null);
-    try {
+    await run(geofence.id, 'Could not delete this work location.', async () => {
       await api.delete(`/dtr/geofences/${geofence.id}`);
       await fetchGeofences();
-    } catch (err) {
-      setActionError(err instanceof ApiRequestError ? err.message : 'Could not delete this work location.');
-    }
+    });
   }
 
   return (
@@ -708,12 +692,6 @@ function GeofenceManagementSection() {
         works the same for everyone, not tied to a specific employee. Leave this list empty to never flag for
         location reasons.
       </p>
-
-      {actionError && (
-        <p role="alert" className="text-sm text-danger-600">
-          {actionError}
-        </p>
-      )}
 
       {geofences === 'loading' && (
         <table className="w-full text-sm">
@@ -752,6 +730,7 @@ function GeofenceManagementSection() {
                         Delete
                       </button>
                     </div>
+                    {resultAt(geofence.id)}
                   </td>
                 </tr>
               ))}
@@ -760,13 +739,28 @@ function GeofenceManagementSection() {
         </div>
       )}
 
-      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3 rounded-xl border border-gray-200 p-4">
+      <Form
+        onSubmit={(e) => void handleSubmit(e)}
+        className="flex flex-col gap-3 rounded-xl border border-gray-200 p-4"
+        error={formError}
+        actions={
+          <div className="flex gap-3">
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+            >
+              {submitting ? 'Saving…' : editingId ? 'Save changes' : 'Add location'}
+            </button>
+            {editingId && (
+              <button type="button" onClick={cancelEdit} className="w-fit rounded border border-gray-300 px-4 py-2 text-sm font-medium">
+                Cancel
+              </button>
+            )}
+          </div>
+        }
+      >
         <h3 className="text-sm font-semibold">{editingId ? 'Edit work location' : 'Add a work location'}</h3>
-        {formError && (
-          <p role="alert" className="text-sm text-danger-600">
-            {formError}
-          </p>
-        )}
         <label className="flex flex-col gap-1 text-sm">
           Name
           <input
@@ -812,21 +806,7 @@ function GeofenceManagementSection() {
             />
           </label>
         </div>
-        <div className="flex gap-3">
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-fit rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-          >
-            {submitting ? 'Saving…' : editingId ? 'Save changes' : 'Add location'}
-          </button>
-          {editingId && (
-            <button type="button" onClick={cancelEdit} className="w-fit rounded border border-gray-300 px-4 py-2 text-sm font-medium">
-              Cancel
-            </button>
-          )}
-        </div>
-      </form>
+      </Form>
     </section>
   );
 }
@@ -851,7 +831,7 @@ function AllTimeLogsSection({ refreshSignal }: { refreshSignal: number }) {
   const [users, setUsers] = useState<AssignableUser[]>([]);
   const [logs, setLogs] = useState<TimeLogRow[] | 'loading' | 'error'>('loading');
   const [noteById, setNoteById] = useState<Record<string, string>>({});
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { run, resultAt } = useActionResult();
 
   useEffect(() => {
     api
@@ -875,13 +855,10 @@ function AllTimeLogsSection({ refreshSignal }: { refreshSignal: number }) {
   }, [range.from, range.to, userId, refreshSignal]);
 
   async function review(id: string) {
-    setActionError(null);
-    try {
+    await run(id, 'Could not mark this entry reviewed.', async () => {
       await api.post(`/time-logs/${id}/review`, { reviewNote: noteById[id]?.trim() || undefined });
       await fetchLogs();
-    } catch (err) {
-      setActionError(err instanceof ApiRequestError ? err.message : 'Could not mark this entry reviewed.');
-    }
+    });
   }
 
   return (
@@ -927,12 +904,6 @@ function AllTimeLogsSection({ refreshSignal }: { refreshSignal: number }) {
           </select>
         </label>
       </div>
-
-      {actionError && (
-        <p role="alert" className="text-sm text-danger-600">
-          {actionError}
-        </p>
-      )}
 
       {logs === 'loading' && (
         <table className="w-full text-sm">
@@ -1003,6 +974,7 @@ function AllTimeLogsSection({ refreshSignal }: { refreshSignal: number }) {
                     >
                       Mark reviewed
                     </button>
+                    {resultAt(log.id)}
                   </>
                 )}
               </div>

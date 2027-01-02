@@ -9,6 +9,8 @@ import {
 } from '@lwwbr/shared';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
+import { useActionResult } from '../components/ActionResult.js';
+import { Form } from '../components/Form.js';
 import { Button } from '../components/Button.js';
 import { Card, Section } from '../components/Card.js';
 import { DataTable, type DataTableColumn } from '../components/DataTable.js';
@@ -160,14 +162,13 @@ export function StockPage() {
     }
   }
 
+  const { run, resultAt } = useActionResult();
+
   async function toggleActive(item: StockItemRow) {
-    setDeleteError(null);
-    try {
+    await run(`item:${item.id}`, `Could not change ${item.name}.`, async () => {
       await api.patch(`/stock-items/${item.id}`, { isActive: !item.isActive });
       await fetchItems();
-    } catch (err) {
-      setDeleteError(err instanceof ApiRequestError ? err.message : `Could not change ${item.name}.`);
-    }
+    });
   }
 
   // Client-directed feature, 2026-09-11: a genuine soft-delete
@@ -175,16 +176,12 @@ export function StockPage() {
   // isn't the same hard-delete pattern FnbPage.tsx's menu items use.
   // Same confirm-dialog and error-surfacing shape as that page's own
   // deleteItem, reused deliberately rather than inventing a new one.
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   async function deleteItem(item: StockItemRow) {
     if (!window.confirm(`Delete "${item.name}"? This removes it from the catalog.`)) return;
-    setDeleteError(null);
-    try {
+    await run(`item:${item.id}`, 'Could not delete the item.', async () => {
       await api.delete(`/stock-items/${item.id}`);
       await fetchItems();
-    } catch (err) {
-      setDeleteError(err instanceof ApiRequestError ? err.message : 'Could not delete the item.');
-    }
+    });
   }
 
   async function handleLogMovement(e: FormEvent) {
@@ -238,6 +235,7 @@ export function StockPage() {
             Delete
           </Button>
         )}
+        {resultAt(`item:${item.id}`)}
       </>
     );
   }
@@ -294,12 +292,6 @@ export function StockPage() {
         }
       />
 
-      {deleteError && (
-        <p role="alert" className="text-sm font-medium text-danger-600">
-          {deleteError}
-        </p>
-      )}
-
       <Section title="Catalog" description={Array.isArray(items) && items.length === 0 ? undefined : "Choose an item's name to see its history."}>
         {Array.isArray(items) && <RecordsSummary items={items} onOpen={setHistoryItemId} />}
         <DataTable
@@ -317,19 +309,25 @@ export function StockPage() {
 
       {movementItemId && (
         <Card>
-          <form
+          <Form
             aria-label="Log movement"
             onSubmit={(e) => void handleLogMovement(e)}
             className="flex flex-col gap-3"
+            error={movementError}
+            actions={
+              <div className="flex gap-3">
+                <Button type="submit" disabled={movementSubmitting}>
+                  {movementSubmitting ? 'Logging…' : 'Log movement'}
+                </Button>
+                <Button type="button" variant="secondary" onClick={() => setMovementItemId(null)}>
+                  Cancel
+                </Button>
+              </div>
+            }
           >
             <h2 className="text-sm font-semibold text-ink">
               Log movement — {items !== 'loading' && items !== 'error' && items.find((i) => i.id === movementItemId)?.name}
             </h2>
-            {movementError && (
-              <p role="alert" className="text-sm font-medium text-danger-600">
-                {movementError}
-              </p>
-            )}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <Field label="Reason">
                 <select
@@ -364,26 +362,23 @@ export function StockPage() {
                 </Field>
               </div>
             </div>
-            <div className="flex gap-3">
-              <Button type="submit" disabled={movementSubmitting}>
-                {movementSubmitting ? 'Logging…' : 'Log movement'}
-              </Button>
-              <Button type="button" variant="secondary" onClick={() => setMovementItemId(null)}>
-                Cancel
-              </Button>
-            </div>
-          </form>
+          </Form>
         </Card>
       )}
 
       {canManage && (
         <Section title="Add an item">
-          <form aria-label="Add an item" onSubmit={(e) => void handleCreateItem(e)} className="flex flex-col gap-3">
-            {catalogError && (
-              <p role="alert" className="text-sm font-medium text-danger-600">
-                {catalogError}
-              </p>
-            )}
+          <Form
+            aria-label="Add an item"
+            onSubmit={(e) => void handleCreateItem(e)}
+            className="flex flex-col gap-3"
+            error={catalogError}
+            actions={
+              <Button type="submit" disabled={catalogSubmitting}>
+                {catalogSubmitting ? 'Adding…' : 'Add item'}
+              </Button>
+            }
+          >
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Field label="Name">
                 <input
@@ -437,10 +432,7 @@ export function StockPage() {
                 />
               </Field>
             </div>
-            <Button type="submit" disabled={catalogSubmitting}>
-              {catalogSubmitting ? 'Adding…' : 'Add item'}
-            </Button>
-          </form>
+          </Form>
         </Section>
       )}
     </div>
