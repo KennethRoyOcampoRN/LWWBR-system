@@ -54,51 +54,64 @@ model User {
   isActive           Boolean    @default(true)
   lastLoginAt        DateTime?
   mustChangePassword Boolean    @default(true)
+  // Spec §3.1.1: TOTP required for OWNER/SYSTEM_ADMIN, optional for
+  // everyone else. Null = not enrolled. Stored plain (not further
+  // encrypted beyond Postgres/Supabase's own at-rest protection) — same
+  // trust boundary as the rest of this schema; only reachable via the
+  // service-role key, never returned by any API response.
+  totpSecret         String?
   createdAt          DateTime   @default(now())
   updatedAt          DateTime   @updatedAt
   deletedAt          DateTime?
 
   roles                 UserRole[]
   sessions              Session[]
-  auditLogs             AuditLog[]        @relation("AuditActor")
-  createdBookings       Booking[]         @relation("BookingCreatedBy")
-  checkIns              CheckInRecord[]   @relation("CheckedInBy")
-  checkOuts             CheckOutRecord[]  @relation("CheckedOutBy")
-  postedCharges         FolioCharge[]     @relation("ChargePostedBy")
-  voidedCharges         FolioCharge[]     @relation("ChargeVoidedBy")
-  settlements           FolioSettlement[] @relation("SettledBy")
-  submittedPayments     Payment[]         @relation("PaymentSubmittedBy")
-  verifiedPayments      Payment[]         @relation("PaymentVerifiedBy")
-  createdWorkOrders     WorkOrder[]       @relation("WorkOrderCreatedBy")
-  assignedWorkOrders    WorkOrder[]       @relation("WorkOrderAssignedTo")
-  assignedByWorkOrders  WorkOrder[]       @relation("WorkOrderAssignedBy")
-  verifiedWorkOrders    WorkOrder[]       @relation("WorkOrderVerifiedBy")
+  auditLogs             AuditLog[]            @relation("AuditActor")
+  createdBookings       Booking[]             @relation("BookingCreatedBy")
+  checkIns              CheckInRecord[]       @relation("CheckedInBy")
+  checkOuts             CheckOutRecord[]      @relation("CheckedOutBy")
+  postedCharges         FolioCharge[]         @relation("ChargePostedBy")
+  voidedCharges         FolioCharge[]         @relation("ChargeVoidedBy")
+  overriddenCharges     FolioChargeOverride[] @relation("FolioChargeOverriddenBy")
+  settlements           FolioSettlement[]     @relation("SettledBy")
+  submittedPayments     Payment[]             @relation("PaymentSubmittedBy")
+  createdWorkOrders     WorkOrder[]           @relation("WorkOrderCreatedBy")
+  assignedWorkOrders    WorkOrder[]           @relation("WorkOrderAssignedTo")
+  assignedByWorkOrders  WorkOrder[]           @relation("WorkOrderAssignedBy")
+  verifiedWorkOrders    WorkOrder[]           @relation("WorkOrderVerifiedBy")
   workOrderNotes        WorkOrderNote[]
   workOrderPhotos       WorkOrderPhoto[]
-  requestedAmenities    AmenityRequest[]  @relation("AmenityRequestedBy")
-  approvedAmenities     AmenityRequest[]  @relation("AmenityApprovedBy")
-  issuedAmenities       AmenityRequest[]  @relation("AmenityIssuedBy")
-  returnedAmenities     AmenityRequest[]  @relation("AmenityReturnedBy")
-  createdFnbOrders      FnbOrder[]        @relation("FnbCreatedBy")
-  acknowledgedFnbOrders FnbOrder[]        @relation("FnbAcknowledgedBy")
-  stockRequests         StockRequest[]    @relation("StockRequestedBy")
-  decidedStockRequests  StockRequest[]    @relation("StockDecidedBy")
+  requestedAmenities    AmenityRequest[]      @relation("AmenityRequestedBy")
+  approvedAmenities     AmenityRequest[]      @relation("AmenityApprovedBy")
+  issuedAmenities       AmenityRequest[]      @relation("AmenityIssuedBy")
+  returnedAmenities     AmenityRequest[]      @relation("AmenityReturnedBy")
+  createdFnbOrders      FnbOrder[]            @relation("FnbCreatedBy")
+  acknowledgedFnbOrders FnbOrder[]            @relation("FnbAcknowledgedBy")
+  cancelledFnbOrders    FnbOrder[]            @relation("FnbCancelledBy")
+  stockRequests         StockRequest[]        @relation("StockRequestedBy")
+  decidedStockRequests  StockRequest[]        @relation("StockDecidedBy")
   stockMovements        StockMovement[]
   shifts                Shift[]
-  restDayRequests       RestDayRequest[]  @relation("RestDayRequestedBy")
-  decidedRestDays       RestDayRequest[]  @relation("RestDayDecidedBy")
+  restDayRequests       RestDayRequest[]      @relation("RestDayRequestedBy")
+  decidedRestDays       RestDayRequest[]      @relation("RestDayDecidedBy")
   timeLogs              TimeLog[]
-  cashCounts            CashCount[]       @relation("CashCountedBy")
-  verifiedCashCounts    CashCount[]       @relation("CashVerifiedBy")
-  expenses              Expense[]         @relation("ExpenseRecordedBy")
-  approvedExpenses      Expense[]         @relation("ExpenseApprovedBy")
-  reportedIncidents     Incident[]        @relation("IncidentReportedBy")
-  involvedIncidents     Incident[]        @relation("IncidentInvolvedUser")
+  reviewedTimeLogs      TimeLog[]             @relation("TimeLogReviewedBy")
+  cashCounts            CashCount[]           @relation("CashCountedBy")
+  verifiedCashCounts    CashCount[]           @relation("CashVerifiedBy")
+  expenses              Expense[]             @relation("ExpenseRecordedBy")
+  approvedExpenses      Expense[]             @relation("ExpenseApprovedBy")
+  reportedIncidents     Incident[]            @relation("IncidentReportedBy")
+  involvedIncidents     Incident[]            @relation("IncidentInvolvedUser")
+  createdQuotations     QuotationRequest[]    @relation("QuotationRequestCreatedBy")
+  updatedQuotations     QuotationRequest[]    @relation("QuotationRequestUpdatedBy")
   inspections           Inspection[]
   notifications         Notification[]
   uploadedFiles         FileObject[]
   updatedSettings       Setting[]
   unitStatusEvents      UnitStatusEvent[]
+  issuedReceipts        Receipt[]             @relation("ReceiptIssuedBy")
+  voidedReceipts        Receipt[]             @relation("ReceiptVoidedBy")
+  createdRatePlans      RatePlan[]
 
   @@index([department])
 }
@@ -117,6 +130,10 @@ model Role {
   permissions RolePermission[]
 }
 
+// Permission and RolePermission are empty on purpose, and nothing reads or
+// writes them. What a role can do is ROLE_PERMISSIONS in packages/shared. These
+// tables only ever held edits from the old Roles page, which never took effect.
+// Kept, empty, for the day roles become editable (spec.md §13 decision 117).
 model Permission {
   id          String    @id @default(cuid())
   key         String    @unique
@@ -159,16 +176,22 @@ model RolePermission {
 }
 
 model Session {
-  id               String    @id @default(cuid())
-  userId           String
-  refreshTokenHash String
-  expiresAt        DateTime
-  revokedAt        DateTime?
-  userAgent        String?
-  ip               String?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
-  deletedAt        DateTime?
+  id                       String    @id @default(cuid())
+  userId                   String
+  refreshTokenHash         String
+  // Set on each rotation to the hash the row previously held, so a
+  // replayed pre-rotation token can be told apart from a plain garbage
+  // one — see apps/api/src/modules/auth/service.ts refresh(). One row
+  // still means one logged-in device; rotation just moves which hash(es)
+  // it remembers, it never creates a second row for the same login.
+  previousRefreshTokenHash String?
+  expiresAt                DateTime
+  revokedAt                DateTime?
+  userAgent                String?
+  ip                       String?
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+  deletedAt                DateTime?
 
   user User @relation(fields: [userId], references: [id])
 
@@ -209,6 +232,17 @@ enum UnitStatus {
   VACANT_DIRTY
   CLEANING
   CLEANED
+  // Retired 2026-08-22 (client decision, operational correction): the
+  // person who cleans a room QC-inspects it and marks it ready in one
+  // motion, so a separate INSPECTED handoff never reflected reality.
+  // Kept here — not removed — because Postgres has no clean "drop enum
+  // value" operation once any row references it, and more importantly
+  // `UnitStatusEvent` rows that recorded a real INSPECTED transition in
+  // the past must keep displaying correctly. `packages/shared`'s
+  // UNIT_STATUS_KEYS (the forward-looking list the API/UI validate
+  // against) no longer includes it — this value can only appear in
+  // historical UnitStatusEvent rows or briefly on Unit.status until
+  // force-corrected. See packages/shared/src/unitStatus.ts.
   INSPECTED
   READY
   OCCUPIED
@@ -221,7 +255,21 @@ model UnitType {
   name            String
   description     String?
   defaultCapacity Int
-  baseRate        Decimal   @db.Decimal(12, 2)
+  // Spec.md §13 decision 37 (2026-11-19): dead columns, deliberately
+  // kept for now rather than dropped. Pricing moved to RatePlanRate
+  // (decisions 29/30) and nothing has read these three since — not
+  // unitTypeToJson, not the create/update schema, not the Setup: Rooms
+  // form. Made nullable here (was baseRate's own NOT NULL) so a new
+  // UnitType can be created without ever supplying one. Still physically
+  // in the table because this app deploys via `prisma db push`, which
+  // has no migration ordering: dropping them in the same change that
+  // also needs a one-off script to copy their values into RatePlanRate
+  // risks the client running `db push` before that script, destroying
+  // the Day Tour Cottage's ₱1,200 and the Family Room's ₱299.99 before
+  // they're copied anywhere. The drop is a deliberate follow-up, once
+  // the client confirms (scripts/backfillRatePlanDayTourAndExtraPersonRates.ts
+  // has run and the Standard plan's rates look right) — see README.
+  baseRate        Decimal?  @db.Decimal(12, 2)
   dayTourRate     Decimal?  @db.Decimal(12, 2)
   extraPersonRate Decimal?  @db.Decimal(12, 2)
   colorHex        String?
@@ -231,7 +279,110 @@ model UnitType {
   updatedAt       DateTime  @updatedAt
   deletedAt       DateTime?
 
-  units Unit[]
+  units         Unit[]
+  ratePlanRates RatePlanRate[]
+}
+
+// ROOM prices each room. EXCLUSIVE prices the whole resort per night, and
+// its rooms are never priced (spec.md §13 decision 77). Fixed once the plan
+// exists: a booking is exclusive when its own plan is.
+enum RatePlanKind {
+  ROOM
+  EXCLUSIVE
+}
+
+// Spec.md §13 decision 29/§13.3 (2026-11-15): named rate plans the
+// cashier explicitly chooses at billing time, replacing the never-built
+// RateRule design (date-range/weekday rules resolved by a priority
+// ladder — superseded in full, kept in spec.md §13.3 only as a
+// blockquoted historical record). startDate/endDate/weekdayMask are a
+// SUGGESTION mechanism only — nothing in priceRoomCharge evaluates them
+// against a stay to decide what the guest pays; they only decide which
+// plan is pre-selected (suggestRatePlan, billing/service.ts) when a
+// cashier opens a booking. All three stay nullable: a plan with none of
+// the three set (an "Off-season" catch-all, say) is never suggested
+// over anything, only ever chosen explicitly. No RateKind split, no
+// appliesToAll flag — a plan is unconditionally a full room-type price
+// list (one row per UnitType in RatePlanRate below). Decision 14's
+// extra-person/day-tour pricing lived on UnitType until decision 37
+// (2026-11-19) moved it onto RatePlanRate below instead — a plan is a
+// complete price list the way the client described it, and a plan like
+// "December Xmas" needs to be able to raise the day-tour price too,
+// which a UnitType-level field could never express.
+model RatePlan {
+  id             String       @id @default(cuid())
+  name           String // "Weekdays", "Weekend", "December Xmas" — client's own words; shown on the cashier screen and, when not "Standard", on the room charge description/printed receipt (see FolioCharge.ratePlanId below).
+  startDate      DateTime?
+  endDate        DateTime?
+  weekdayMask    Int?
+  kind           RatePlanKind @default(ROOM)
+  // Per night, for the whole resort. EXCLUSIVE plans only.
+  exclusiveRate  Decimal?     @db.Decimal(12, 2)
+  // Guests that price covers. Anyone above it is an extra guest. EXCLUSIVE
+  // plans only, and nothing can be charged on one without it.
+  includedGuests Int?
+  isActive       Boolean      @default(true)
+  createdById    String
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
+
+  createdBy     User              @relation(fields: [createdById], references: [id])
+  rates         RatePlanRate[]
+  charges       FolioCharge[]
+  bookings      Booking[]
+  nights        RoomNight[]
+  brackets      RatePlanBracket[]
+  bookingNights BookingNight[]
+}
+
+// One step of an exclusive plan's extra-guest ladder, charged per night
+// whatever the number of guests inside the step. Saved as a whole, from 1
+// with no gaps. Only the last step may have no upper end.
+model RatePlanBracket {
+  id         String  @id @default(cuid())
+  ratePlanId String
+  fromGuests Int
+  toGuests   Int?
+  price      Decimal @db.Decimal(12, 2)
+
+  ratePlan RatePlan @relation(fields: [ratePlanId], references: [id])
+
+  @@unique([ratePlanId, fromGuests])
+}
+
+// One row per (plan, unit type) — a plan is a complete price list, not
+// a single number, matching how the client described thinking about it
+// ("I'll setup Weekdays then set rate for each room type"). No
+// onDelete: Cascade on either FK — a plan or unit type is soft-deleted
+// (deletedAt), never hard-deleted, so there is nothing to cascade from.
+//
+// Spec.md §13 decision 37 (2026-11-19): dayTourRate/extraPersonRate
+// added here, moved off UnitType (see that model's own comment) — the
+// client's own two live examples: the Day Tour Cottage's ₱1,200 day-
+// tour rate against its ₱1,800 overnight `rate`, and the Family Room's
+// ₱299.99 extra-person rate. Both nullable, same "a plan can price a
+// room type without pricing every concept for it" shape `rate` doesn't
+// have the luxury of (a room type literally cannot be charged under a
+// plan with no nightly rate at all) but these two clearly can — not
+// every room type runs day tours, and plenty never charge for extra
+// guests. Nothing reads these two yet at charge time — see decision 37
+// for why that's a separate, larger piece of work, proposed but not
+// built here.
+model RatePlanRate {
+  id              String   @id @default(cuid())
+  ratePlanId      String
+  unitTypeId      String
+  rate            Decimal  @db.Decimal(12, 2)
+  dayTourRate     Decimal? @db.Decimal(12, 2)
+  extraPersonRate Decimal? @db.Decimal(12, 2)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  ratePlan RatePlan @relation(fields: [ratePlanId], references: [id])
+  unitType UnitType @relation(fields: [unitTypeId], references: [id])
+
+  @@unique([ratePlanId, unitTypeId])
 }
 
 model Unit {
@@ -263,14 +414,28 @@ model Unit {
   @@index([status])
 }
 
+// Added 2026-08-22 (client decision) alongside the forced-status-
+// correction feature — distinguishes how a UnitStatusEvent came about,
+// so the unit grid can show a "why does this room look like this right
+// now" badge only for FORCED_CORRECTION, and only while it's still the
+// unit's latest event (the badge's whole point is that it disappears the
+// moment a later transition, of any kind, happens).
+enum UnitStatusEventSource {
+  MANUAL // an ordinary staff-driven transition (spec §7.1)
+  AUTOMATIC_OVERRIDE // the SYSTEM_ADMIN-only override for the 3 automatic-only transitions
+  FORCED_CORRECTION // a direct jump to any status, to correct stale data
+  AUTOMATIC // the real trigger: booking check-in (READY->OCCUPIED) / check-out (OCCUPIED->VACANT_DIRTY), M4. Distinct from AUTOMATIC_OVERRIDE, which is the SYSTEM_ADMIN-only stopgap for when this doesn't fire.
+}
+
 model UnitStatusEvent {
-  id         String     @id @default(cuid())
+  id         String                @id @default(cuid())
   unitId     String
   fromStatus UnitStatus
   toStatus   UnitStatus
   actorId    String
   note       String?
-  createdAt  DateTime   @default(now())
+  source     UnitStatusEventSource @default(MANUAL)
+  createdAt  DateTime              @default(now())
 
   unit  Unit @relation(fields: [unitId], references: [id])
   actor User @relation(fields: [actorId], references: [id])
@@ -296,14 +461,16 @@ enum BookingType {
   DAY_TOUR
 }
 
-// Not spelled out as a pipe list in spec.md, but inferred from spec text:
-// bookings are held (PENDING/CONFIRMED) before a stay, §7.6 refers to "a
-// booking currently CHECKED_IN", CheckInRecord/CheckOutRecord are 1:1 with
-// Booking, and §8.4 report #2 is "Arrivals / departures / no-shows" (which
-// requires a NO_SHOW state to report on). CANCELLED covers a held booking
-// that never arrives by guest/staff choice, distinct from a no-show. The
-// full transition table for these values still needs to be built in
-// packages/shared per spec §7 before M4 — this only types the field.
+// PENDING/CONFIRMED/CANCELLED/NO_SHOW are legacy, 2026-08-24: they
+// described a booking held *before* arrival, back when this app created
+// reservations itself. That flow is gone — a Booking row is only ever
+// created at the moment of check-in, already CHECKED_IN — so nothing in
+// this codebase can produce these four values anymore.
+// BOOKING_TRANSITIONS in packages/shared reflects that (their edges are
+// empty). Kept in the enum rather than dropped: shrinking a Postgres
+// enum is a real migration risk against a live database that may
+// already hold rows in these states from before this redesign, and
+// there's no operational need to force-migrate that historical data.
 enum BookingStatus {
   PENDING
   CONFIRMED
@@ -313,58 +480,294 @@ enum BookingStatus {
   NO_SHOW
 }
 
+// Redesign, 2026-08-24 (client decision, live-testing feedback): this
+// app monitors the resort's live state, it does not manage reservations
+// — every guest already has a real booking on the resort's separate
+// external booking website before arriving, so this model no longer
+// represents "a reservation we took," it represents "a guest we checked
+// in." A Booking row is now created *at* check-in (never before), and
+// `referenceNo` holds the free-text external booking ID typed in at
+// that moment — no longer generated here, and deliberately not unique:
+// a group can arrive in waves under the same external ID across more
+// than one check-in submission, so more than one Booking row can
+// legitimately share one referenceNo string. Several fields that used
+// to be required at creation time are now nullable because Check-in
+// simply never collects them — pax, departureDate, and endAt genuinely
+// aren't known yet (endAt is filled in with the *actual* checkout
+// moment once the guest leaves, not a planned departure); totalAmount
+// stays null permanently, since pricing is out of scope per the
+// client's "this system monitors, it does not handle money" decision,
+// 2026-08-23. `type`/`source` are still supplied (constants, since
+// Check-in's form doesn't ask) rather than dropped, so existing
+// day-tour-vs-overnight and channel reporting concepts aren't lost if a
+// later milestone wants them back.
 model Booking {
-  id            String        @id @default(cuid())
-  referenceNo   String        @unique
-  guestName     String
-  guestPhone    String?
-  guestEmail    String?
-  source        BookingSource
-  type          BookingType
-  status        BookingStatus
-  pax           Int
-  childrenPax   Int           @default(0)
-  arrivalDate   DateTime
-  departureDate DateTime
-  startAt       DateTime
-  endAt         DateTime
-  totalAmount   Decimal       @db.Decimal(12, 2)
-  notes         String?
-  createdById   String
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
-  deletedAt     DateTime?
+  id              String        @id @default(cuid())
+  referenceNo     String
+  guestName       String
+  guestPhone      String?
+  guestEmail      String?
+  // Spec.md §13 decision 13, 2026-11-04: the Acknowledgement Receipt's
+  // own Address line — nothing on Booking covered it before (Check-in
+  // never collected one). Nullable: optional on the receipt's own
+  // guest block too, and plenty of existing/historical bookings will
+  // never have one.
+  guestAddress    String?
+  // Everyone in an exclusive booking, children included. Null on a room
+  // booking, whose guests are counted per room (BookingUnit.pax); a booking
+  // never has both (exclusiveNights.ts). Not the legacy pax below.
+  exclusiveGuests Int?
+  source          BookingSource
+  type            BookingType
+  status          BookingStatus
+  pax             Int?
+  childrenPax     Int           @default(0)
+  arrivalDate     DateTime
+  departureDate   DateTime?
+  startAt         DateTime
+  endAt           DateTime?
+  totalAmount     Decimal?      @db.Decimal(12, 2)
+  notes           String?
+  createdById     String
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  deletedAt       DateTime?
+  // Spec.md §13 decision 53 (2026-12-21): the client's own requirement —
+  // "the rates of every room selected will automatically change based
+  // on the rate plan selected" — which needs a plan recorded somewhere
+  // a cashier's browser session can't be the only copy of it. Set at
+  // creation (CashierPage.tsx's own picker, defaulted to the same
+  // suggestion listRatePlanOptionsForBooking already computes) and
+  // changed afterward only through billing/service.ts's
+  // switchBookingRatePlan, never written directly elsewhere — that's
+  // what keeps every live room's posted charges from silently
+  // disagreeing with this column. Nullable: a historic booking from
+  // before this column existed has none, and nothing here backfills it.
+  ratePlanId      String?
 
   createdBy        User              @relation("BookingCreatedBy", fields: [createdById], references: [id])
+  ratePlan         RatePlan?         @relation(fields: [ratePlanId], references: [id])
   units            BookingUnit[]
   checkIn          CheckInRecord?
   checkOut         CheckOutRecord?
   folioCharges     FolioCharge[]
+  exclusiveNights  BookingNight[]
   folioSettlements FolioSettlement[]
   payments         Payment[]
   workOrders       WorkOrder[]
   amenityRequests  AmenityRequest[]
   fnbOrders        FnbOrder[]
   incidents        Incident[]
+  receipts         Receipt[]
+  receiptCoverage  ReceiptBooking[]
 
   @@index([status])
   @@index([startAt, endAt])
+  @@index([referenceNo])
+  @@index([ratePlanId])
 }
 
 model BookingUnit {
-  id        String    @id @default(cuid())
-  bookingId String
-  unitId    String
-  rate      Decimal   @db.Decimal(12, 2)
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-  deletedAt DateTime?
+  id           String    @id @default(cuid())
+  bookingId    String
+  unitId       String
+  // Nullable, 2026-08-24: pricing is out of scope now that every
+  // reservation lives on the external booking website — Check-in never
+  // collects a rate. Stays nullable and dormant per spec.md §13 decision
+  // 13 — occupiedFrom/occupiedTo below do NOT resurrect this; room
+  // pricing still flows through FolioCharge(source: ROOM) built at bill
+  // time, now per-night via the Cashier-tab plan (spec.md, 2026-11-05).
+  rate         Decimal?  @db.Decimal(12, 2)
+  // Cashier-tab plan (spec.md, 2026-11-05): per-unit date boundaries, so
+  // a mid-stay room change under one booking can be billed correctly —
+  // without these, a booking only ever held a flat, undated set of
+  // units, and a per-night rate lookup couldn't know which unit (and
+  // therefore which UnitType) applied on a given night. occupiedTo null
+  // means "still the current assignment," same open-ended-nullable
+  // pattern as TimeLog's clock-out. Backfill for existing rows:
+  // occupiedFrom = booking.arrivalDate, occupiedTo = booking.departureDate
+  // (or null if the booking never checked out) — reproduces today's
+  // "one unit for the whole stay" behavior exactly, no observable change
+  // for a booking nobody ever moved rooms on. A room change is two
+  // writes, not an update: close the old row (set occupiedTo = now),
+  // create a new row for the new unit (occupiedFrom = now), same
+  // bookingId — there is no UI for this yet (planned, not built). Two
+  // concurrent rows with overlapping ranges for one booking is simply a
+  // multi-room booking, not a special case this field needs to
+  // distinguish from a room change. occupiedFrom is nullable at the DB
+  // level only because this is an additive migration against existing
+  // rows with no value yet — the backfill above fills every row before
+  // the column is relied on; application code should treat it as
+  // always-present once backfilled, same caveat as occupiedTo being
+  // genuinely nullable (open-ended) for a different reason. Same
+  // eventual-tightening-to-NOT-NULL question as Receipt.externalBookingRef
+  // below, flagged in review 2026-11-05 — lower risk here specifically
+  // because nothing branches on this column's nullability yet (no
+  // service code reads it until Stage B/D), unlike externalBookingRef's
+  // own duplicate-check query, which does right now.
+  occupiedFrom DateTime?
+  occupiedTo   DateTime?
+  // Added 2026-11-05, spec.md §13 decision 16 correction — caught in
+  // review: occupiedTo cannot double as "is this row still active,"
+  // because it means two different things depending on who writes it.
+  // createPreArrivalBooking writes the *planned* checkout date into it
+  // (the assignment is still live; occupiedTo just happens to be
+  // non-null and usually in the future). moveBookingUnit writes the
+  // *actual* closure timestamp when a room changes. A date-based
+  // predicate trying to tell these apart from occupiedTo alone breaks
+  // on a late no-show: a Dec 1-3 booking resolved NO_SHOW on Dec 5 has
+  // occupiedTo = Dec 3, which is neither "null" nor "still in the
+  // future" by then, so a filter built on occupiedTo's own value would
+  // (and did, briefly) leave the unit permanently OCCUPIED in exactly
+  // that case. releasedAt is the unambiguous answer instead: null means
+  // still held, any value means closed, independent of what occupiedTo
+  // says or when "now" happens to fall. moveBookingUnit sets this (not
+  // occupiedTo) when it closes the old assignment — occupiedTo there
+  // keeps meaning "the date range this assignment actually covered,"
+  // which per-night rate resolution (§13.3 Stage D) needs preserved,
+  // not overwritten by the closure action. resolveConfirmedBooking sets
+  // it the same way on CANCELLED/NO_SHOW. No backfill needed: nothing
+  // in production has used the pre-arrival or move flow yet (unreleased
+  // feature), so every existing row's correct value is the default,
+  // null — "still held" was never ambiguous before this field existed
+  // because occupiedTo: null was still the right answer for every row
+  // that existed so far.
+  releasedAt   DateTime?
+  // Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): a guest
+  // count for *this room's own stay*, same per-assignment granularity
+  // occupiedFrom/occupiedTo already use and for the identical reason
+  // (decision 16) — a multi-room booking has no way to attribute one
+  // whole-booking count to a specific room. `Booking.pax`/`childrenPax`
+  // are dead since the 2026-08-24 check-in redesign deliberately
+  // stopped collecting them; this does not resurrect them or read from
+  // them. Nullable, optional at both points a room is attached to a
+  // booking (walk-up check-in, pre-arrival creation) — a front desk
+  // that doesn't know yet, or doesn't need to care, types nothing, same
+  // "collect only what's asked for" posture as every other optional
+  // field added since that redesign. A null stays null forever for an
+  // existing row — there is no historical source to backfill it from
+  // (unlike decision 37's rate migration, where the old value genuinely
+  // existed on UnitType). Editable afterward via PATCH
+  // /bookings/:bookingId/units/:bookingUnitId/pax, gated folio:charge —
+  // the same actor already trusted to choose a rate plan is the right
+  // one to correct a guest count before charging.
+  pax          Int?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
 
-  booking Booking @relation(fields: [bookingId], references: [id])
-  unit    Unit    @relation(fields: [unitId], references: [id])
+  booking Booking     @relation(fields: [bookingId], references: [id])
+  nights  RoomNight[]
+  unit    Unit        @relation(fields: [unitId], references: [id])
 
   @@index([unitId])
   @@index([bookingId])
+}
+
+// Spec.md §13 decision 58: one night of one room assignment. What each
+// night costs and why lives here; the overnight FolioCharges a receipt
+// prints are built from these rows, one per distinct rate. A row with no
+// folioChargeId is a cashier's choice for a night not charged yet.
+model RoomNight {
+  id              String   @id @default(cuid())
+  bookingUnitId   String
+  // The Manila calendar date the night starts on, "YYYY-MM-DD". Text, not
+  // DateTime @db.Date: Prisma maps those through UTC, which would store a
+  // Manila midnight as the day before.
+  date            String
+  ratePlanId      String?
+  // The cashier chose ratePlanId for this night; otherwise it is whatever
+  // plan covers the date.
+  isPicked        Boolean  @default(false)
+  unitPrice       Decimal  @db.Decimal(12, 2)
+  // What the plan would charge, kept beside a typed price.
+  planUnitPrice   Decimal? @db.Decimal(12, 2)
+  isManual        Boolean  @default(false)
+  extraGuests     Int      @default(0)
+  // Null when the plan has no extra-person rate: those guests go unbilled.
+  extraPersonRate Decimal? @db.Decimal(12, 2)
+  isExtraManual   Boolean  @default(false)
+  reason          String?
+  folioChargeId   String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  bookingUnit BookingUnit  @relation(fields: [bookingUnitId], references: [id])
+  ratePlan    RatePlan?    @relation(fields: [ratePlanId], references: [id])
+  folioCharge FolioCharge? @relation(fields: [folioChargeId], references: [id])
+
+  @@unique([bookingUnitId, date])
+  @@index([folioChargeId])
+}
+
+// One night of an exclusive booking: the resort's price and the extra-guest
+// steps for that night (BookingNightBand). Per booking, not per room, so moving or releasing a
+// room can't move the price, and (booking, date) can't be charged twice.
+model BookingNight {
+  id            String   @id @default(cuid())
+  bookingId     String
+  // Manila calendar date, "YYYY-MM-DD", as in RoomNight.
+  date          String
+  ratePlanId    String?
+  isPicked      Boolean  @default(false)
+  unitPrice     Decimal  @db.Decimal(12, 2)
+  planUnitPrice Decimal? @db.Decimal(12, 2)
+  isManual      Boolean  @default(false)
+  reason        String?
+  // Guests over the plan's includedGuests.
+  extraGuests   Int      @default(0)
+  // Only read, for nights charged before the steps added up (spec.md §13
+  // decision 86), when a night had one step. Emptied when a night is saved.
+  bandFrom      Int?
+  bandTo        Int?
+  bandPrice     Decimal? @db.Decimal(12, 2)
+  planBandPrice Decimal? @db.Decimal(12, 2)
+  // The cashier kept this night's steps when the guest count changed, so the
+  // plan no longer decides which ones are charged. A price typed for one
+  // step is on that step instead.
+  isBandManual  Boolean  @default(false)
+  bandReason    String?
+  // Separate from the steps' charges, so a step that changes mid-stay doesn't split the
+  // resort's own line, and extra guests can still be billed after the
+  // nightly price is on a receipt.
+  folioChargeId String?
+  // Only read, like bandFrom.
+  bandChargeId  String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  booking     Booking            @relation(fields: [bookingId], references: [id])
+  ratePlan    RatePlan?          @relation(fields: [ratePlanId], references: [id])
+  folioCharge FolioCharge?       @relation("NightPrice", fields: [folioChargeId], references: [id])
+  bandCharge  FolioCharge?       @relation("NightBand", fields: [bandChargeId], references: [id])
+  bands       BookingNightBand[]
+
+  @@unique([bookingId, date])
+  @@index([folioChargeId])
+  @@index([bandChargeId])
+}
+
+// One extra-guest step charged for one night. A group pays every step up to
+// the one it reaches, each at its own price (spec.md §13 decision 86).
+model BookingNightBand {
+  id             String   @id @default(cuid())
+  bookingNightId String
+  fromGuests     Int
+  toGuests       Int?
+  // Null when the cashier deleted this step's line.
+  price          Decimal? @db.Decimal(12, 2)
+  planPrice      Decimal? @db.Decimal(12, 2)
+  isManual       Boolean  @default(false)
+  reason         String?
+  chargeId       String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  night  BookingNight @relation(fields: [bookingNightId], references: [id], onDelete: Cascade)
+  charge FolioCharge? @relation("BandCharge", fields: [chargeId], references: [id])
+
+  @@unique([bookingNightId, fromGuests])
+  @@index([chargeId])
 }
 
 model CheckInRecord {
@@ -410,6 +813,9 @@ model CheckOutRecord {
 
 enum FolioChargeSource {
   ROOM
+  // The whole resort, and its extra-guest step. Posted only by
+  // exclusiveNights.ts, never by hand.
+  EXCLUSIVE
   FNB
   AMENITY
   DEPOSIT
@@ -423,36 +829,138 @@ enum FolioChargeStatus {
   VOIDED
 }
 
-model FolioCharge {
-  id          String            @id @default(cuid())
-  bookingId   String
-  source      FolioChargeSource
-  sourceId    String?
-  description String
-  qty         Int               @default(1)
-  unitPrice   Decimal           @db.Decimal(12, 2)
-  amount      Decimal           @db.Decimal(12, 2)
-  status      FolioChargeStatus @default(POSTED)
-  postedById  String
-  postedAt    DateTime
-  voidedById  String?
-  voidedAt    DateTime?
-  voidReason  String?
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
-  deletedAt   DateTime?
+// Spec.md §13 decision 38 (2026-11-19, built 2026-11-26): ROOM-only —
+// identified explicitly by the cashier when charging a room, never
+// inferred from identical check-in/check-out dates (the client's own
+// instruction: a silent date-based rule risks misclassifying a real
+// overnight stay as a day tour). Defaults to OVERNIGHT so nothing
+// existing breaks; `postFolioChargeSchema`'s own refinement rejects
+// this for any non-ROOM source, same shape as ratePlanId.
+enum ChargeType {
+  OVERNIGHT
+  DAY_TOUR
+}
 
-  booking  Booking @relation(fields: [bookingId], references: [id])
-  postedBy User    @relation("ChargePostedBy", fields: [postedById], references: [id])
-  voidedBy User?   @relation("ChargeVoidedBy", fields: [voidedById], references: [id])
+model FolioCharge {
+  id             String            @id @default(cuid())
+  bookingId      String
+  source         FolioChargeSource
+  sourceId       String?
+  description    String
+  qty            Int               @default(1)
+  unitPrice      Decimal           @db.Decimal(12, 2)
+  amount         Decimal           @db.Decimal(12, 2)
+  status         FolioChargeStatus @default(POSTED)
+  chargeType     ChargeType        @default(OVERNIGHT)
+  // Spec.md §13 decision 38: set only on an extra-person line, pointing
+  // back at the room charge it was billed alongside — both share
+  // `source: 'ROOM'` and the same `sourceId` (the billed BookingUnit),
+  // so this self-relation is what actually tells the two apart, rather
+  // than parsing the extra-person line's own description text. Null on
+  // every ordinary charge, including the room line itself. Lets
+  // `deleteFolioCharge` cascade a room-charge revert onto its paired
+  // extra-person line while leaving the room charge untouched if the
+  // extra-person line alone is deleted — the client's own two stated
+  // behaviors — and lets `BillingPage.tsx`'s "already charged" lookup
+  // find the room's own charge (`parentChargeId: null`) without an
+  // extra-person line it now sits alongside being mistaken for a second
+  // room charge on the same assignment.
+  parentChargeId String?
+  postedById     String
+  postedAt       DateTime
+  voidedById     String?
+  voidedAt       DateTime?
+  voidReason     String?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  deletedAt      DateTime?
+
+  // Spec.md §13 decision 29 (2026-11-15): which RatePlan priced this
+  // charge — ROOM charges only (postFolioChargeSchema's own refinement
+  // rejects it for any other source). Purely informational/historical:
+  // unitPrice above is already the resolved, frozen number, so this
+  // column is never read back to reprice anything — a later edit to
+  // RatePlanRate.rate can't retroactively move it. It exists so
+  // suggestRatePlanForBooking can find "the plan this booking group
+  // last charged a room under" (the newest ROOM charge with a non-null
+  // ratePlanId across every sibling Booking row) to pre-select it next
+  // time, and so a mismatch against that remembered plan can be
+  // detected and soft-warned on (see postFolioCharge's own comment).
+  ratePlanId String?
+
+  booking         Booking               @relation(fields: [bookingId], references: [id])
+  postedBy        User                  @relation("ChargePostedBy", fields: [postedById], references: [id])
+  voidedBy        User?                 @relation("ChargeVoidedBy", fields: [voidedById], references: [id])
+  ratePlan        RatePlan?             @relation(fields: [ratePlanId], references: [id])
+  receiptLines    ReceiptLine[]
+  overrides       FolioChargeOverride[]
+  parentCharge    FolioCharge?          @relation("FolioChargeExtraPerson", fields: [parentChargeId], references: [id])
+  childCharges    FolioCharge[]         @relation("FolioChargeExtraPerson")
+  nights          RoomNight[]
+  exclusiveNights BookingNight[]        @relation("NightPrice")
+  exclusiveBands  BookingNight[]        @relation("NightBand")
+  exclusiveSteps  BookingNightBand[]    @relation("BandCharge")
 
   @@index([bookingId, status])
+}
+
+// Spec.md §13 decision 17 (2026-11-06): "any amount except the total
+// becomes cashier-editable, with a confirmation step" — a partial
+// reversal of decision 16's "the server always computes room prices."
+// Automatic pricing stays the default and the source of truth for what
+// a charge should cost; an override is a deviation from a known
+// figure, never a replacement for having one, which is why this is its
+// own append-only table rather than FolioCharge.unitPrice simply being
+// overwritten with no trace. One row per override event — a charge can
+// be overridden more than once, each its own audit row; the "original"
+// figure a UI shows is the earliest row's own previousAmount (or, if a
+// charge was never overridden, FolioCharge's own posted value — this
+// table being empty for a charge just means it is still at whatever it
+// was posted at). previousUnitPrice/previousAmount are what the charge
+// read immediately before this specific override — not necessarily the
+// very first value ever, if this is the second-or-later override on
+// the same charge — so the full chain is reconstructable from this
+// table alone without FolioCharge itself needing to remember anything
+// beyond its own current numbers. reason is required and non-empty at
+// the schema level (postFolioChargeOverrideSchema) — the audit trail is
+// what substitutes for requiring manager approval on an on-the-spot
+// rate (client's own call: a 13-room resort can't make this cashier-
+// level action wait on a manager), so an override with no stated reason
+// defeats the entire point of keeping one.
+model FolioChargeOverride {
+  id                String   @id @default(cuid())
+  folioChargeId     String
+  previousUnitPrice Decimal  @db.Decimal(12, 2)
+  previousAmount    Decimal  @db.Decimal(12, 2)
+  newUnitPrice      Decimal  @db.Decimal(12, 2)
+  newAmount         Decimal  @db.Decimal(12, 2)
+  reason            String
+  // True on the row that hands the charge back to its rate plan. The
+  // newest row decides whether a charge is manually priced right now;
+  // the table stays append-only, so the audit trail keeps both moves.
+  releasedToPlan    Boolean  @default(false)
+  overriddenById    String
+  overriddenAt      DateTime
+  createdAt         DateTime @default(now())
+
+  folioCharge  FolioCharge @relation(fields: [folioChargeId], references: [id])
+  overriddenBy User        @relation("FolioChargeOverriddenBy", fields: [overriddenById], references: [id])
+
+  @@index([folioChargeId])
 }
 
 model FolioSettlement {
   id          String    @id @default(cuid())
   bookingId   String
   paymentId   String
+  // Spec.md §13 decision 18 (2026-11-06): which receipt this draw was
+  // attributed to — what lets the same Payment draw down incrementally
+  // across several receipts (deriveDownpaymentDraws, billing/service.ts).
+  // Never read to compute the whole-account outstanding balance
+  // (getFolioOutstandingBalance) — that's read straight off FolioCharge/
+  // Payment and is deliberately unaffected by how settlements have
+  // sliced it up on paper.
+  receiptId   String
   amount      Decimal   @db.Decimal(12, 2)
   settledById String
   settledAt   DateTime
@@ -462,10 +970,12 @@ model FolioSettlement {
 
   booking   Booking @relation(fields: [bookingId], references: [id])
   payment   Payment @relation(fields: [paymentId], references: [id])
+  receipt   Receipt @relation(fields: [receiptId], references: [id])
   settledBy User    @relation("SettledBy", fields: [settledById], references: [id])
 
   @@index([bookingId])
   @@index([paymentId])
+  @@index([receiptId])
 }
 
 enum PaymentMethod {
@@ -483,12 +993,9 @@ enum PaymentKind {
   REFUND
 }
 
-enum PaymentStatus {
-  PENDING
-  VERIFIED
-  REJECTED
-}
-
+// No status: the resort checks non-cash payments in the provider's own app
+// before entering them, so a recorded payment is a received one (decision
+// 99). One entered by mistake is deleted, which DeletionLog records.
 model Payment {
   id              String        @id @default(cuid())
   bookingId       String?
@@ -497,24 +1004,381 @@ model Payment {
   referenceNo     String?
   proofFileId     String?
   kind            PaymentKind
-  status          PaymentStatus @default(PENDING)
   submittedById   String
   submittedAt     DateTime
-  verifiedById    String?
-  verifiedAt      DateTime?
-  rejectionReason String?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
   deletedAt       DateTime?
 
-  booking     Booking?          @relation(fields: [bookingId], references: [id])
-  proofFile   FileObject?       @relation(fields: [proofFileId], references: [id])
-  submittedBy User              @relation("PaymentSubmittedBy", fields: [submittedById], references: [id])
-  verifiedBy  User?             @relation("PaymentVerifiedBy", fields: [verifiedById], references: [id])
-  settlements FolioSettlement[]
+  booking           Booking?           @relation(fields: [bookingId], references: [id])
+  proofFile         FileObject?        @relation(fields: [proofFileId], references: [id])
+  submittedBy       User               @relation("PaymentSubmittedBy", fields: [submittedById], references: [id])
+  settlements       FolioSettlement[]
+  receiptDeductions ReceiptDeduction[]
 
-  @@index([status])
   @@index([bookingId])
+}
+
+// ————————————————————————————————————————————————————————————
+// Billing receipts (spec.md §13 decision 13, 2026-11-04: cashier
+// billing / acknowledgement receipts, reversing decision 7 for Payment
+// and Folio specifically — CashCount stays untouched and out of scope)
+// ————————————————————————————————————————————————————————————
+
+// ISSUED is the only state a Receipt is created in; VOIDED is a soft-
+// void, same shape as FolioChargeStatus — a mistaken receipt is never
+// edited or hard-deleted, only marked void and superseded by a new one
+// under the next -NN under the same billing number (see Receipt's own
+// comment on billingNumberFull/billingSeq).
+enum DeletionKind {
+  BOOKING
+  PAYMENT
+  NO_SHOW
+}
+
+// Every booking or payment taken off the cashier's screens, and every
+// no-show, with the money that went with it (decision 96). It is how a
+// manager sees cash that was recorded and then removed, so:
+// - everything is copied, not linked, as it was at that moment;
+// - it is written in the same transaction as the deletion;
+// - nothing in the app may ever update or delete a row.
+model DeletionLog {
+  id              String       @id @default(cuid())
+  kind            DeletionKind
+  // Plain ids, not relations, so nothing can cascade into this table.
+  bookingId       String?
+  paymentId       String?
+  bookingNumber   String
+  guestName       String
+  bookingStatus   String?
+  arrivalDate     DateTime?
+  departureDate   DateTime?
+  rooms           String[]
+  enteredByName   String?
+  enteredAt       DateTime?
+  // [{ description, qty, unitPrice, amount }]. Null, like the total, when
+  // only a payment was deleted.
+  charges         Json?
+  totalCharged    Decimal?     @db.Decimal(12, 2)
+  // [{ amount, method, kind, status, referenceNo, recordedBy, recordedAt }].
+  payments        Json
+  // Refunds taken off, rejected payments left out.
+  totalPaid       Decimal      @db.Decimal(12, 2)
+  cashPaid        Decimal      @db.Decimal(12, 2)
+  // Payments already deleted from this booking earlier, same shape.
+  removedPayments Json
+  // [{ number, amount, status }].
+  receipts        Json
+  // Meals not billed, items still on loan, a key deposit: one line each.
+  alsoOpen        String[]
+  // Null for a no-show, which is its own reason.
+  reason          VoidReason?
+  note            String?
+  deletedById     String
+  deletedByName   String
+  deletedAt       DateTime     @default(now())
+
+  @@index([deletedAt])
+}
+
+enum ReceiptStatus {
+  ISSUED
+  VOIDED
+}
+
+// Why a receipt was voided (decision 95), or a booking or payment deleted (96). What each one means, and how to
+// add or retire one: VOID_REASON_KEYS in packages/shared/src/billing.ts.
+enum VoidReason {
+  WRONG_BOOKING_NUMBER
+  GUEST_CANCELLED
+  ROOMS_CHANGED
+  WRONG_CHARGE
+  WRONG_DISCOUNT
+  WRONG_PAYMENT
+  WRONG_DETAILS
+  OTHER
+  REISSUED_FOR_PAYMENT
+}
+
+// Client decision, 2026-11-04 (the sample receipt's own "Deductions"
+// block): Downpayment, a discount, and a refund/correction are each
+// their own line under one "Deductions" heading, not independent
+// scalar fields — a receipt can show more than one in the same block
+// (e.g. a downpayment AND a senior discount together), which a fixed
+// set of scalar columns can't represent. DOWNPAYMENT exists here (not
+// just inferred from FolioSettlement/Payment) so a receipt's own
+// printed deduction rows stay an immutable snapshot even if the
+// underlying Payment/FolioSettlement rows are later corrected — see
+// Receipt's own comment on why nothing here is a live reference.
+// DISCOUNT_SENIOR/DISCOUNT_PWD get their own values rather than folding
+// into one generic DISCOUNT because both are PH statutory discounts
+// (RA 9994, RA 10754) the owner will eventually want broken out on a
+// report separately from an ordinary promo discount — cheap to split
+// now, a real migration to split later.
+enum ReceiptDeductionType {
+  DOWNPAYMENT
+  DISCOUNT_PROMO
+  DISCOUNT_SENIOR
+  DISCOUNT_PWD
+  REFUND_CORRECTION
+}
+
+// The document itself — nothing here is a live reference to FolioCharge/
+// Payment/the resort-identity Setting/a UnitType rate. Every value a
+// printed receipt shows is captured once, at issue time, onto this row
+// (or its ReceiptLine/ReceiptDeduction children) specifically so that
+// voiding or correcting the source data later (a FolioCharge edit, a
+// logo replacement, a resort address change) can never retroactively
+// change what an already-issued receipt displays — "a superseding -02
+// must not change what -01 shows" was the client's own stated
+// requirement. `sourceChargeId` on ReceiptLine and `logoFileId` here
+// are both nullable FKs kept purely for audit traceability back to
+// where a value came from; neither is ever read to render the receipt.
+model Receipt {
+  id        String @id @default(cuid())
+  // Entry-point booking only — "which room's drawer the cashier opened
+  // this bill from." Unchanged in shape by the Cashier-tab plan
+  // (spec.md, 2026-11-05) so every route/test built against it in
+  // stages 1-4 keeps working. It is NOT the billing identity — see
+  // externalBookingRef below and ReceiptBooking for why, and
+  // listReceiptsForBooking for the query that moved off this field.
+  bookingId String
+
+  // Cashier-tab plan (spec.md, 2026-11-05): the real billing identity.
+  // A snapshot of booking.referenceNo at issue time — frozen the same
+  // way every other field here is, never re-derived from a live read —
+  // because referenceNo is NOT unique (bookings/service.ts's own
+  // comment: a group can check in across more than one submission
+  // under the same external ID, each its own Booking row) and a
+  // receipt must cover every non-cancelled, non-checked-out Booking
+  // row sharing it, not just the one in bookingId above. See
+  // ReceiptBooking for which rows a given receipt actually covered.
+  // Nullable at the DB level because this is an additive migration
+  // against already-issued receipts with no value yet (backfilled from
+  // their own booking.referenceNo) — NOT because a row can legitimately
+  // lack one going forward; checkInBookingSchema requires
+  // externalBookingId with min(1), so issueReceipt (Stage B) will
+  // always have a real value to write. Tightening this to NOT NULL is
+  // the actual target, once the backfill has run against a live
+  // database — there is none reachable from this sandbox to run it
+  // against (see the stage's own README/spec note). Until that
+  // backfill runs, DO NOT write a duplicate-collision query that
+  // compares this column with a plain `{ not: value }` filter and
+  // assumes it also catches NULL rows — pinned empirically (a scratch
+  // Postgres + Prisma client, not reasoned about): Prisma compiles
+  // `{ not: value }` on a nullable column to a plain SQL `<>`, not
+  // `IS DISTINCT FROM`, so a NULL row never matches either side of that
+  // comparison and would be silently invisible to collision detection.
+  // The duplicate check must instead OR in an explicit `{ ref: null }`
+  // branch so a legacy, not-yet-backfilled receipt is treated as
+  // "unknown, flag it" rather than silently skipped — see
+  // billing/service.ts's own comment on isDuplicateBillingNumber.
+  externalBookingRef String?
+
+  // Billing number: {referenceNo}-{MMDDYYYY in Asia/Manila}-{NN}.
+  // billingNumberFull is the complete, display-ready string; billingSeq
+  // is the NN. billingNumberScope (what ReferenceSequence's own `scope`
+  // column is keyed on — see apps/api/src/lib/receiptNo.ts) is just
+  // `referenceNo` on its own as of spec.md §13 decision 28 (2026-11-15)
+  // — the MMDDYYYY segment stays in billingNumberFull purely as a date
+  // stamp and no longer participates in the sequence, so three receipts
+  // issued under one booking across three different days now read -01/
+  // -02/-03, not three separate -01s. (Before decision 28, scope was
+  // `{referenceNo}-{MMDDYYYY}`, resetting the sequence every day — the
+  // client's own complaint: a booking's receipts couldn't be told apart
+  // or ordered by number alone. Pre-decision-28 rows keep their old
+  // scope value as issued; no backfill, since all of it was test data.)
+  // Scope is NOT globally unique across bookings by design — two
+  // different external bookings colliding on the same referenceNo is
+  // caught in the service layer against externalBookingRef, not
+  // bookingId (corrected 2026-11-05 — comparing bookingId made every
+  // second room of a legitimate group under one external ID look like
+  // a mistake and warn on it). A same-external-booking match proceeds
+  // silently as an ordinary reissue/additional-room bill, a different-
+  // external-booking match is a soft warn-and-confirm, never a hard
+  // unique-constraint failure — a hard DB constraint can't distinguish
+  // "reissue" from "mistake" the way the service's own check can.
+  billingNumberScope String
+  billingSeq         Int
+  // @unique: this is the denormalized, display-ready string — what a
+  // lookup or a front-desk search actually types in — so it gets its
+  // own direct unique index rather than making every read reconstruct
+  // it from the three parts to hit @@unique([billingNumberScope,
+  // billingSeq]) below.
+  billingNumberFull  String @unique
+
+  // Resort header snapshot — scalar columns, not a JSON blob, matching
+  // this schema's own style (JSON here is reserved for Setting.value
+  // and audit before/after payloads). Cell/Contact kept as two
+  // separate fields per the sample's own two separately labelled
+  // numbers, not one combined "contact numbers" string.
+  resortName         String
+  resortAddress      String
+  resortCellNo       String?
+  resortContactNo    String?
+  resortWebsite      String?
+  resortFacebook     String?
+  logoFileId         String?
+  // Resort policy, "HH:mm", printed beside the stay's dates and nothing
+  // else (decision 64). NOT when anyone arrived or left: never read these
+  // for pricing, nights or occupancy.
+  resortCheckInTime  String?
+  resortCheckOutTime String?
+
+  // Guest block. bookingId above is the live link; these are still a
+  // snapshot (not read from Booking at render time) since a guest's
+  // contact details on file could be edited after a receipt already
+  // printed them.
+  guestName      String
+  guestAddress   String?
+  guestContactNo String?
+  guestEmail     String?
+  checkInDate    DateTime?
+  checkOutDate   DateTime?
+  nightsOfStay   Int?
+  // Nights inside the stay when no room was held, as "YYYY-MM-DD", printed
+  // beside nightsOfStay so the dates and the count don't look at odds
+  // (decision 67). Empty for an ordinary stay.
+  nightsNotHeld  String[]  @default([])
+
+  // Totals. grandTotal is the sum of this receipt's own ReceiptLine
+  // amounts; totalAmountDue is grandTotal minus the sum of this
+  // receipt's own ReceiptDeduction amounts — both computed once at
+  // issue time and stored, not recomputed from the children at read
+  // time, so the printed numbers can never drift from what was shown
+  // even if a future bug in the summing logic changes.
+  grandTotal     Decimal @db.Decimal(12, 2)
+  totalAmountDue Decimal @db.Decimal(12, 2)
+
+  // Spec.md §13 decision 18 (2026-11-06): the whole-account running
+  // balance at the moment this receipt was issued — every POSTED
+  // FolioCharge across every Booking row sharing the referenceNo,
+  // minus every effective Payment under the decision's CASH-is-
+  // immediate/others-need-VERIFIED split (billing/service.ts's
+  // getFolioOutstandingBalance). Printed on the receipt as a layout
+  // addition the client's own sample doesn't have — flagged explicitly
+  // for that reason. Computed once at issue time and stored, same
+  // immutable-snapshot posture as grandTotal/totalAmountDue above: a
+  // later payment or charge must never retroactively change what an
+  // already-issued receipt shows.
+  outstandingBalance Decimal @db.Decimal(12, 2)
+
+  status         ReceiptStatus @default(ISSUED)
+  issuedById     String
+  issuedAt       DateTime
+  preparedByName String
+  voidedById     String?
+  voidedAt       DateTime?
+  // The reason chosen, which reports count. Null on a receipt voided before
+  // reasons were recorded; never filled in from the text (decision 95).
+  voidReasonKey  VoidReason?
+  // The note beside it, or everything typed on those older voids.
+  voidReason     String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  // No deletedAt, unlike 36 other models in this schema — deliberate,
+  // not an oversight. A financial document doesn't get soft-deleted;
+  // a mistaken receipt is voided (status: VOIDED, voidedById/voidedAt/
+  // voidReason above) and superseded by the next -NN under the same
+  // billing number, same append-only reasoning as FolioCharge's own
+  // POSTED/VOIDED status. Confirmed with the client, 2026-11-04.
+
+  booking         Booking            @relation(fields: [bookingId], references: [id])
+  logoFile        FileObject?        @relation("ReceiptLogoSnapshot", fields: [logoFileId], references: [id])
+  issuedBy        User               @relation("ReceiptIssuedBy", fields: [issuedById], references: [id])
+  voidedBy        User?              @relation("ReceiptVoidedBy", fields: [voidedById], references: [id])
+  lines           ReceiptLine[]
+  deductions      ReceiptDeduction[]
+  coveredBookings ReceiptBooking[]
+  settlements     FolioSettlement[]
+
+  @@unique([billingNumberScope, billingSeq])
+  // bookingId is indexed for the reports join (§5 of the build plan —
+  // "a receipts report" lists/filters by booking). billingNumberScope
+  // no longer needs its own plain index — the composite unique below
+  // (Postgres indexes support a leftmost-column lookup) covers both the
+  // duplicate-billing-number check (scope alone) and the DB-level
+  // guarantee this stage adds: no two receipts can ever carry the same
+  // {scope, seq} pair, closing the gap a retry/partial-failure path
+  // left open even though the ReferenceSequence upsert itself is
+  // atomic under normal operation.
+  @@index([bookingId])
+  // Added 2026-11-05, caught in review: externalBookingRef is now the
+  // billing identity — the corrected duplicate check filters on it, and
+  // the Cashier-tab picker (Stage B/C) is specified to find a booking
+  // by a typed billing number — but nothing indexed it until now.
+  // billingNumberScope's own composite unique above doesn't help here;
+  // that covers scope-prefix lookups, not a lookup keyed on this column.
+  @@index([externalBookingRef])
+}
+
+// Cashier-tab plan (spec.md, 2026-11-05): which Booking rows a receipt
+// actually covered — always at least the entry-point Receipt.bookingId,
+// more when a group checked in across several submissions under one
+// external ID. listReceiptsForBooking queries this, not Receipt.bookingId
+// directly, so a receipt that covered room B via room A's entry point
+// still shows up in room B's own history. One row per (receipt, booking)
+// pair, written once at issue time from whichever Booking rows the
+// gathering query (same referenceNo, status excluded via
+// BOOKING_STATUSES_EXCLUDED_FROM_AVAILABILITY) found — never edited
+// afterward, same append-only shape as the receipt it belongs to.
+model ReceiptBooking {
+  id        String @id @default(cuid())
+  receiptId String
+  bookingId String
+
+  receipt Receipt @relation(fields: [receiptId], references: [id])
+  booking Booking @relation(fields: [bookingId], references: [id])
+
+  @@unique([receiptId, bookingId])
+  @@index([bookingId])
+}
+
+// One row per priced item on a Receipt — one room per line (see this
+// model's own file-level note in the build plan on why the sample's
+// single combined "2 COUPLE B - BALI" line becomes two ReceiptLine rows
+// here: qty genuinely means qty, unitPrice genuinely is the per-room
+// rate, so amount is a derived value the arithmetic can be checked
+// against, not free text with a number embedded in it).
+model ReceiptLine {
+  id             String  @id @default(cuid())
+  receiptId      String
+  description    String
+  qty            Int     @default(1)
+  unitPrice      Decimal @db.Decimal(12, 2)
+  amount         Decimal @db.Decimal(12, 2)
+  // Traceability only — see Receipt's own top-of-model comment. Never
+  // read to render this line; onDelete: SetNull so a later FolioCharge
+  // hard-delete (if that ever happens) can't cascade into losing an
+  // issued receipt's own line.
+  sourceChargeId String?
+
+  receipt      Receipt      @relation(fields: [receiptId], references: [id])
+  sourceCharge FolioCharge? @relation(fields: [sourceChargeId], references: [id], onDelete: SetNull)
+
+  @@index([receiptId])
+}
+
+// One row per deduction on a Receipt's "Deductions" block — see
+// ReceiptDeductionType's own comment for why this is rows, not scalar
+// columns on Receipt itself.
+model ReceiptDeduction {
+  id              String               @id @default(cuid())
+  receiptId       String
+  type            ReceiptDeductionType
+  label           String
+  amount          Decimal              @db.Decimal(12, 2)
+  // Traceability only, same reasoning as ReceiptLine.sourceChargeId —
+  // a DOWNPAYMENT deduction row can optionally point at the Payment it
+  // came from without the receipt ever re-reading that Payment's
+  // current amount/status to render itself.
+  sourcePaymentId String?
+
+  receipt       Receipt  @relation(fields: [receiptId], references: [id])
+  sourcePayment Payment? @relation(fields: [sourcePaymentId], references: [id], onDelete: SetNull)
+
+  @@index([receiptId])
 }
 
 // ————————————————————————————————————————————————————————————
@@ -661,18 +1525,38 @@ model AmenityItem {
   condition       String
   requiresDeposit Boolean         @default(false)
   depositAmount   Decimal         @default(0) @db.Decimal(12, 2)
+  // Setup Amenities (client-directed feature, 2026-11-04): a real rental
+  // charge, distinct from depositAmount above (a refundable deposit,
+  // never billed — see service.ts's "monitoring, not transactions"
+  // comment). Nullable: some items (board games, etc.) may stay
+  // deposit-only/free to use. Whether this is a flat fee or a per-day
+  // rate, and wiring it into FolioCharge/receipt lines, is deliberately
+  // not decided here — raised to the client, not resolved — this field
+  // only exposes the number in Setup Amenities for now.
+  rentalPrice     Decimal?        @db.Decimal(12, 2)
+  // Same one-photo-per-item reasoning as UnitType.photoFileId above.
+  photoFileId     String?
   isActive        Boolean         @default(true)
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
   deletedAt       DateTime?
 
+  photo    FileObject?      @relation("AmenityItemPhoto", fields: [photoFileId], references: [id], onDelete: SetNull)
   requests AmenityRequest[]
 }
 
 model AmenityRequest {
   id                String               @id @default(cuid())
   referenceNo       String               @unique
-  amenityItemId     String
+  amenityItemId     String?
+  // Client decision, 2026-08-25 (Option B): snapshot the item's name at
+  // request time so a genuinely-deleted AmenityItem doesn't blank out a
+  // closed request's history. Deposit/stock fields stay live-only reads
+  // (see changeAmenityRequestStatus below) — by the time an item is
+  // actually deletable, no request referencing it can still be mid-flow
+  // (see deleteAmenityItem's active-request guard), so those fields are
+  // never read again after this snapshot would matter.
+  amenityItemName   String?
   bookingId         String?
   unitId            String?
   qty               Int
@@ -690,13 +1574,13 @@ model AmenityRequest {
   updatedAt         DateTime             @updatedAt
   deletedAt         DateTime?
 
-  amenityItem AmenityItem @relation(fields: [amenityItemId], references: [id])
-  booking     Booking?    @relation(fields: [bookingId], references: [id])
-  unit        Unit?       @relation(fields: [unitId], references: [id])
-  requestedBy User        @relation("AmenityRequestedBy", fields: [requestedById], references: [id])
-  approvedBy  User?       @relation("AmenityApprovedBy", fields: [approvedById], references: [id])
-  issuedBy    User?       @relation("AmenityIssuedBy", fields: [issuedById], references: [id])
-  returnedBy  User?       @relation("AmenityReturnedBy", fields: [returnedById], references: [id])
+  amenityItem AmenityItem? @relation(fields: [amenityItemId], references: [id], onDelete: SetNull)
+  booking     Booking?     @relation(fields: [bookingId], references: [id])
+  unit        Unit?        @relation(fields: [unitId], references: [id])
+  requestedBy User         @relation("AmenityRequestedBy", fields: [requestedById], references: [id])
+  approvedBy  User?        @relation("AmenityApprovedBy", fields: [approvedById], references: [id])
+  issuedBy    User?        @relation("AmenityIssuedBy", fields: [issuedById], references: [id])
+  returnedBy  User?        @relation("AmenityReturnedBy", fields: [returnedById], references: [id])
 
   @@index([status])
   @@index([dueBackAt])
@@ -733,10 +1617,13 @@ model MenuItem {
   isAvailable Boolean   @default(true)
   prepMinutes Int?
   sortOrder   Int       @default(0)
+  // Same one-photo-per-item reasoning as UnitType.photoFileId.
+  photoFileId String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
 
+  photo      FileObject?    @relation("MenuItemPhoto", fields: [photoFileId], references: [id], onDelete: SetNull)
   orderLines FnbOrderLine[]
 }
 
@@ -759,6 +1646,14 @@ model FnbOrder {
   preparingAt      DateTime?
   readyAt          DateTime?
   servedAt         DateTime?
+  // Client decision, 2026-08-25: cancelling an order must require a
+  // reason, same as forceUnitStatus's mandatory note for a forced status
+  // correction — captured here rather than silently marking CANCELLED,
+  // so it's visible on the order itself, not just inferable from the
+  // generic AuditLog UPDATE row the audit extension already writes.
+  cancelReason     String?
+  cancelledById    String?
+  cancelledAt      DateTime?
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
   deletedAt        DateTime?
@@ -767,6 +1662,7 @@ model FnbOrder {
   unit           Unit?          @relation(fields: [unitId], references: [id])
   createdBy      User           @relation("FnbCreatedBy", fields: [createdById], references: [id])
   acknowledgedBy User?          @relation("FnbAcknowledgedBy", fields: [acknowledgedById], references: [id])
+  cancelledBy    User?          @relation("FnbCancelledBy", fields: [cancelledById], references: [id])
   lines          FnbOrderLine[]
 
   @@index([status])
@@ -774,18 +1670,24 @@ model FnbOrder {
 }
 
 model FnbOrderLine {
-  id         String    @id @default(cuid())
-  fnbOrderId String
-  menuItemId String
-  qty        Int
-  unitPrice  Decimal   @db.Decimal(12, 2)
-  notes      String?
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
-  deletedAt  DateTime?
+  id           String    @id @default(cuid())
+  fnbOrderId   String
+  menuItemId   String?
+  // Client decision, 2026-08-25 (Option B): snapshot the item's name at
+  // order time, same reasoning as unitPrice below (already snapshotted
+  // since the very first commit) — this is what makes a real
+  // MenuItem.delete() safe. No order line depends on the live row
+  // surviving; both display fields are captured once, at creation.
+  menuItemName String?
+  qty          Int
+  unitPrice    Decimal   @db.Decimal(12, 2)
+  notes        String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
 
-  fnbOrder FnbOrder @relation(fields: [fnbOrderId], references: [id])
-  menuItem MenuItem @relation(fields: [menuItemId], references: [id])
+  fnbOrder FnbOrder  @relation(fields: [fnbOrderId], references: [id])
+  menuItem MenuItem? @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
 
   @@index([fnbOrderId])
 }
@@ -807,6 +1709,9 @@ enum StockMovementReason {
   CONSUME
   ADJUST
   TRANSFER
+  // What an item started with. Written once, when the item is created, so
+  // that an item's movements always add up to its currentQty.
+  OPENING
 }
 
 enum StockRequestStatus {
@@ -837,6 +1742,7 @@ model StockMovement {
   stockItemId String
   delta       Decimal             @db.Decimal(12, 2)
   reason      StockMovementReason
+  // Written by nothing today (spec.md §13 decision 92).
   workOrderId String?
   actorId     String
   note        String?
@@ -845,7 +1751,8 @@ model StockMovement {
   stockItem StockItem @relation(fields: [stockItemId], references: [id])
   actor     User      @relation(fields: [actorId], references: [id])
 
-  @@index([stockItemId])
+  @@index([stockItemId, createdAt, id])
+  @@index([createdAt, id])
 }
 
 model StockRequest {
@@ -921,20 +1828,78 @@ enum TimeLogSource {
   MANUAL
 }
 
-model TimeLog {
-  id         String        @id @default(cuid())
-  userId     String
-  clockInAt  DateTime
-  clockOutAt DateTime?
-  source     TimeLogSource
-  note       String?
-  createdAt  DateTime      @default(now())
-  updatedAt  DateTime      @updatedAt
-  deletedAt  DateTime?
+// Client follow-up, 2026-09-13: distinguishes *why* a clock event was
+// flagged — the browser never provided a location at all (denied/
+// failed geolocation) vs. a location was captured but didn't fall
+// inside any configured Geofence. Null when not flagged. Being flagged
+// can only happen when at least one Geofence exists (an empty list
+// never flags anything — see Geofence's own header comment), so there
+// is no ambiguity between "nothing configured" and "outside every
+// fence" at the flag level; this only separates the two flagged cases
+// from each other, for the reviewer's benefit.
+enum TimeLogFlagReason {
+  NO_LOCATION
+  OUTSIDE_ALL_GEOFENCES
+}
 
-  user User @relation(fields: [userId], references: [id])
+// Client-directed feature, 2026-09-18: DTR (time in/out) — photo +
+// location capture on both clock-in and clock-out, plus a geofence
+// review flag. See dtr/service.ts's own header comment for the full
+// reasoning (why Float not Decimal for lat/lng, why a geofence miss is
+// flagged rather than blocked, why review is one pass covering both
+// flags rather than two).
+model TimeLog {
+  id                 String             @id @default(cuid())
+  userId             String
+  clockInAt          DateTime
+  clockOutAt         DateTime?
+  source             TimeLogSource
+  note               String?
+  clockInPhotoId     String?
+  clockOutPhotoId    String?
+  clockInLat         Float?
+  clockInLng         Float?
+  clockOutLat        Float?
+  clockOutLng        Float?
+  clockInFlagged     Boolean            @default(false)
+  clockOutFlagged    Boolean            @default(false)
+  clockInFlagReason  TimeLogFlagReason?
+  clockOutFlagReason TimeLogFlagReason?
+  reviewedById       String?
+  reviewedAt         DateTime?
+  reviewNote         String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  deletedAt          DateTime?
+
+  user          User        @relation(fields: [userId], references: [id])
+  clockInPhoto  FileObject? @relation("TimeLogClockInPhoto", fields: [clockInPhotoId], references: [id])
+  clockOutPhoto FileObject? @relation("TimeLogClockOutPhoto", fields: [clockOutPhotoId], references: [id])
+  reviewedBy    User?       @relation("TimeLogReviewedBy", fields: [reviewedById], references: [id])
 
   @@index([userId, clockInAt])
+  @@index([clockInFlagged])
+  @@index([clockOutFlagged])
+}
+
+// Client follow-up, 2026-09-13: multiple named work locations, replacing
+// the single Setting-backed geofence. "Any configured location works
+// for anyone" — deliberately not tied to a specific employee (client's
+// explicit call), so there's no userId here. Soft-delete, matching
+// spec §4.5's stated default (nothing else references Geofence.id, so
+// there's no history-orphaning concern either way — same reasoning
+// that put Shift's cancel action on soft-delete over the Option-B
+// hard-delete MenuItem/AmenityItem use). An empty (all-deleted) list
+// means nothing is flagged for location reasons — see dtr/service.ts.
+model Geofence {
+  id           String    @id @default(cuid())
+  name         String
+  centerLat    Float
+  centerLng    Float
+  radiusMeters Float
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
 }
 
 // ————————————————————————————————————————————————————————————
@@ -1040,6 +2005,37 @@ model Incident {
   @@index([status])
 }
 
+// Client-directed feature, 2026-08-31: a standalone quotation-request
+// record (a prospective guest asking for a rate quote before booking).
+// No relation to Booking — this is before any reservation exists.
+enum QuotationStatus {
+  PENDING
+  DONE
+}
+
+model QuotationRequest {
+  id            String          @id @default(cuid())
+  referenceNo   String          @unique
+  name          String
+  contactNumber String
+  email         String
+  pax           Int
+  checkInDate   DateTime
+  checkOutDate  DateTime
+  note          String?
+  status        QuotationStatus @default(PENDING)
+  createdById   String
+  updatedById   String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  deletedAt     DateTime?
+
+  createdBy User  @relation("QuotationRequestCreatedBy", fields: [createdById], references: [id])
+  updatedBy User? @relation("QuotationRequestUpdatedBy", fields: [updatedById], references: [id])
+
+  @@index([status])
+}
+
 enum InspectionTemplate {
   POOL
   BEACH
@@ -1120,11 +2116,16 @@ model FileObject {
 
   uploadedBy User @relation(fields: [uploadedById], references: [id])
 
-  checkInWaivers  CheckInRecord[]
-  workOrderNotes  WorkOrderNote[]
-  workOrderPhotos WorkOrderPhoto[]
-  paymentProofs   Payment[]
-  expenseReceipts Expense[]
+  checkInWaivers        CheckInRecord[]
+  workOrderNotes        WorkOrderNote[]
+  workOrderPhotos       WorkOrderPhoto[]
+  paymentProofs         Payment[]
+  expenseReceipts       Expense[]
+  timeLogClockInPhotos  TimeLog[]           @relation("TimeLogClockInPhoto")
+  timeLogClockOutPhotos TimeLog[]           @relation("TimeLogClockOutPhoto")
+  receiptLogoSnapshots  Receipt[]           @relation("ReceiptLogoSnapshot")
+  amenityItemPhotos     AmenityItem[]       @relation("AmenityItemPhoto")
+  menuItemPhotos        MenuItem[]          @relation("MenuItemPhoto")
 }
 
 model Setting {
@@ -1136,4 +2137,21 @@ model Setting {
   createdAt   DateTime @default(now())
 
   updatedBy User? @relation(fields: [updatedById], references: [id])
+}
+
+// Spec §6.1: "WorkOrder, Booking, FnbOrder, AmenityRequest, StockRequest,
+// Incident each get a human-readable referenceNo... generate in a single
+// shared service with a per-day sequence." One row per (prefix, date)
+// scope (e.g. "WO-260823"); `apps/api/src/lib/referenceNo.ts` atomically
+// increments `seq` via a Prisma upsert, which relies on Postgres's
+// row-level locking during the upsert's implicit INSERT-or-UPDATE to
+// stay correct under concurrent requests — no separate advisory lock
+// needed. First real user is WorkOrder (M3); Booking/FnbOrder/
+// AmenityRequest/StockRequest/Incident reuse the same service as their
+// own milestones land.
+model ReferenceSequence {
+  id    String @id @default(cuid())
+  // "<prefix>-<YYMMDD>", e.g. "WO-260823".
+  scope String @unique
+  seq   Int    @default(0)
 }

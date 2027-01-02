@@ -31,6 +31,11 @@ export default [
       ...tseslint.configs.recommended.rules,
       '@typescript-eslint/no-unused-vars': ['warn', { argsIgnorePattern: '^_' }],
       'no-console': ['warn', { allow: ['warn', 'error'] }],
+      // TypeScript's own checker already validates every identifier,
+      // including ambient lib types like RequestInit/RequestInfo that
+      // aren't real JS globals — no-undef doesn't know about those and
+      // false-positives on them.
+      'no-undef': 'off',
     },
   },
   {
@@ -46,9 +51,30 @@ export default [
     },
   },
   {
+    // Decision 113: components/Form.tsx puts the error beside the button. A
+    // form written by hand forgets to, and its message ends up off the screen.
+    files: ['apps/web/src/**/*.tsx'],
+    ignores: ['apps/web/src/components/Form.tsx'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        { selector: "JSXOpeningElement[name.name='form']", message: 'Use <Form> from components/Form.tsx, which shows the error right above the buttons.' },
+      ],
+    },
+  },
+  {
     files: ['*.js', 'scripts/**/*.js'],
     languageOptions: {
       globals: { ...globals.node },
+    },
+  },
+  {
+    // A classic (non-module) service worker script, run in its own
+    // ServiceWorkerGlobalScope — not the browser globals block above
+    // (no `window`/`document` there) and not Node either.
+    files: ['apps/web/public/sw.js'],
+    languageOptions: {
+      globals: { ...globals.serviceworker },
     },
   },
   prettierConfig,
