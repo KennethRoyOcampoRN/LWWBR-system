@@ -1,6 +1,10 @@
 // Permission keys per spec §5.3, format `resource:action`. Do not hardcode
 // role names in business logic (spec §5.1) — every authorization check is
 // a permission check against this list, never a role check.
+//
+// Nine keys from spec §5.3 were removed because nothing ever checked them
+// (spec.md §13 decision 117): folio:settle, cash:*, inventory:* and
+// inspection:*. Add a key here only together with the check that uses it.
 export const PERMISSION_KEYS = [
   'user:read',
   'user:manage',
@@ -14,8 +18,7 @@ export const PERMISSION_KEYS = [
   // of the 8 statuses (not just the next valid one in the §7.1 sequence)
   // to fix stale data staff forgot to update in real time. Deliberately
   // its own permission, not gated by unit:manage/unit:block, so it can
-  // be granted independently per role through the Roles admin UI without
-  // a code change — seeded to SYSTEM_ADMIN only for now.
+  // be granted on its own — SYSTEM_ADMIN only for now.
   'unit:force_status',
   'unittype:manage',
   // booking:read/booking:create/booking:update removed 2026-08-24: this
@@ -31,7 +34,6 @@ export const PERMISSION_KEYS = [
   'payment:submit',
   'folio:read',
   'folio:charge',
-  'folio:settle',
   'folio:void',
   'workorder:read',
   'workorder:read_all',
@@ -50,20 +52,12 @@ export const PERMISSION_KEYS = [
   'fnb:create',
   'fnb:update_status',
   'fnb:manage_menu',
-  'inventory:read',
-  'inventory:request',
-  'inventory:adjust',
   'shift:read',
   'shift:manage',
   'restday:request',
   'restday:approve',
-  'cash:read',
-  'cash:record',
-  'cash:verify',
   'incident:create',
   'incident:read',
-  'inspection:submit',
-  'inspection:read',
   'report:view',
   'report:export',
   'audit:read',
@@ -75,12 +69,8 @@ export const PERMISSION_KEYS = [
   'quotation:update_status',
   // Client-directed feature, 2026-08-31: stock monitoring and
   // purchasing, in/out only (no StockRequest approval workflow — that
-  // stays unbuilt, see inventory:* above). Deliberately NOT `inventory:*`
-  // — those three keys are spec §5.4's own reserved names for the
-  // StockRequest approval flow (spec §11: "inventory request"/"inventory
-  // adjust" columns map to StockRequest.status transitions), already
-  // granted to ~8 roles for that unbuilt feature. Reusing that namespace
-  // here for a different, simpler workflow would make them ambiguous.
+  // stays unbuilt). Deliberately NOT `inventory:*`: those are spec §5.4's
+  // own names for the StockRequest approval flow, a different workflow.
   // Deliberately NOT baked into any existing role's default grants,
   // including SYSTEM_ADMIN — see STOCK_MANAGER's own comment in
   // rolePermissions.ts for why.

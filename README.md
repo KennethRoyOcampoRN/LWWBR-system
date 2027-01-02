@@ -10115,8 +10115,7 @@ npx tsx scripts/removePaymentVerification.ts --forget-missing
   Don't use `--forget-missing` until you've checked the folder. With the wrong folder, it clears
   the records and leaves the real photos on the disk, with nothing to say what they are.
 - **Anything else, or the same error twice**: don't run `db push`. Send the whole message, then
-  start the service and carry on working. The new version runs without step 4; until this is
-  finished, the Roles page may refuse to save some roles.
+  start the service and carry on working. The new version runs without step 4.
 
 **The Command Center no longer looks up quotations (115).** It did so on every load for five
 roles, and no screen showed the result. Quotations itself is unchanged: still hidden, still kept.
@@ -10124,3 +10123,22 @@ No database change for this one.
 
 **The buttons above a guest's bill look like folder tabs (116).** The open one joins its panel.
 No database change. Reload open pages.
+
+**The Roles page now only shows what each role can do (117).** It never controlled anything: what
+was saved there had no effect. To change what someone can do, go to **Users**, press **Edit**, and
+tick the roles they need. No one's access changes with this update.
+
+No database change, but there are rows to clear. With the service stopped, after `npm run build`,
+in `apps/api`:
+
+```
+npx tsx scripts/clearSavedPermissions.ts --dry-run
+npx tsx scripts/clearSavedPermissions.ts
+```
+
+The first lists anything that was changed on the old page and never took effect. **Read it**: if
+someone was meant to have that access, give them the right role on the Users page. It is safe to
+run again.
+
+If (114) isn't installed yet, do both in one update: steps 1 to 3 there, then this script, then
+`npx prisma db push`, then start the service.

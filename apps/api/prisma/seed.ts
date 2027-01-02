@@ -7,10 +7,8 @@
 // fullName is the role label itself, never a person.
 import {
   DEFAULT_WORK_ORDER_PHOTO_REQUIREMENTS,
-  PERMISSION_KEYS,
   ROLE_KEYS,
   ROLE_LABELS,
-  ROLE_PERMISSIONS,
   type RoleKey,
 } from '@lwwbr/shared';
 import { PrismaClient, type Department } from '@prisma/client';
@@ -25,10 +23,6 @@ const prisma = new PrismaClient();
 // Every permission key is `resource:action` (spec §5.3) — the group is the
 // resource part, used to populate Permission.group for the future admin UI
 // to organize the permission list by resource rather than as one flat list.
-function groupOf(key: string): string {
-  return key.split(':')[0] as string;
-}
-
 // Mirrors the Department enum's own doc comments in schema.prisma, mapping
 // each of the 14 roles to the department its holder works in day to day.
 // This is display/org data for the demo users the seed creates, not an
@@ -164,15 +158,8 @@ const MENU_ITEM_SEEDS = [
 ];
 
 async function main() {
-  console.warn(`Seeding ${PERMISSION_KEYS.length} permissions...`);
-  for (const key of PERMISSION_KEYS) {
-    await prisma.permission.upsert({
-      where: { key },
-      create: { key, group: groupOf(key) },
-      update: { group: groupOf(key) },
-    });
-  }
-
+  // What each role can do is not seeded: it is read from ROLE_PERMISSIONS in
+  // packages/shared (spec.md §13 decision 117).
   console.warn(`Seeding ${ROLE_KEYS.length} roles...`);
   for (const key of ROLE_KEYS) {
     await prisma.role.upsert({
@@ -182,28 +169,7 @@ async function main() {
     });
   }
 
-  console.warn('Seeding role/permission grants...');
-  const allPermissions = await prisma.permission.findMany();
-  const permissionIdByKey = new Map(allPermissions.map((p) => [p.key, p.id]));
-  const allRoles = await prisma.role.findMany();
-  const roleIdByKey = new Map(allRoles.map((r) => [r.key, r.id]));
-
-  for (const roleKey of ROLE_KEYS) {
-    const roleId = roleIdByKey.get(roleKey);
-    if (!roleId) throw new Error(`Role ${roleKey} was not seeded`);
-
-    const grants = ROLE_PERMISSIONS[roleKey];
-    for (const [permissionKey, scope] of Object.entries(grants)) {
-      const permissionId = permissionIdByKey.get(permissionKey);
-      if (!permissionId) throw new Error(`Permission ${permissionKey} was not seeded`);
-
-      await prisma.rolePermission.upsert({
-        where: { roleId_permissionId: { roleId, permissionId } },
-        create: { roleId, permissionId, scope },
-        update: { scope },
-      });
-    }
-  }
+  const roleIdByKey = new Map((await prisma.role.findMany()).map((r) => [r.key, r.id]));
 
   console.warn(`Seeding ${ROLE_KEYS.length} demo users (one per role)...`);
   const passwordHash = await hashPassword(DEMO_PASSWORD);

@@ -130,6 +130,10 @@ model Role {
   permissions RolePermission[]
 }
 
+// Permission and RolePermission are empty on purpose, and nothing reads or
+// writes them. What a role can do is ROLE_PERMISSIONS in packages/shared. These
+// tables only ever held edits from the old Roles page, which never took effect.
+// Kept, empty, for the day roles become editable (spec.md §13 decision 117).
 model Permission {
   id          String    @id @default(cuid())
   key         String    @unique

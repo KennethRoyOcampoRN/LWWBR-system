@@ -25,7 +25,6 @@ import { quotationsRouter } from './modules/quotations/router.js';
 import { ratePlansRouter } from './modules/rateplans/router.js';
 import { reportsRouter } from './modules/reports/router.js';
 import { restDayRouter } from './modules/restday/router.js';
-import { rolesRouter } from './modules/roles/router.js';
 import { settingsRouter } from './modules/settings/router.js';
 import { shiftsRouter } from './modules/shifts/router.js';
 import { stockRouter } from './modules/stock/router.js';
@@ -103,7 +102,6 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use('/api/v1', healthRouter);
   app.use('/api/v1', authRouter);
   app.use('/api/v1', usersRouter);
-  app.use('/api/v1', rolesRouter);
   app.use('/api/v1', unitsRouter);
   app.use('/api/v1', filesRouter);
   app.use('/api/v1', workOrdersRouter);

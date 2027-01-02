@@ -14,7 +14,7 @@ was used (all items). Both read `GET /stock-movements`.
 | Are the movement and the increment in one transaction? | **Yes**, and tested on real Postgres through the app's own audited client. When the increment failed, the movement was not kept. Twenty movements at once left the two in step. A mismatch is therefore an anomaly, not routine noise. |
 | Does anything delete or edit a movement? | **No.** No code path updates or removes one, and there is no raw SQL. Deleting an item only hides it. The database itself refuses to remove an item or a user that has movements. A person with direct database access still could, and that would show as a mismatch. |
 | Which reasons can occur? | `RECEIVE`, `CONSUME` and `ADJUST`. **`TRANSFER` can't**: the API refuses it and items have no location. The filter uses the same shared list as the form, so it won't offer it. |
-| Can the owner read stock? | **Yes**: Owner, Resort Manager and System Admin have `stock:read` by default, and Stock Manager has everything. Grants can be edited on the Roles page, so check the live system there. |
+| Can the owner read stock? | **Yes**: Owner, Resort Manager and System Admin have `stock:read` by default, and Stock Manager has everything. Roles are fixed; to let someone do more, give them the Stock Manager role on the Users page. |
 | Do movements carry a work order? | **Never today.** The column exists, but nothing fills it in and the form has no field for it. |
 | Do the movements add up to `currentQty`? | **Not before this.** See section 2. |
 

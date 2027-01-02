@@ -1,7 +1,12 @@
 import type { PermissionKey, PermissionScope } from './permissions.js';
 import type { RoleKey } from './roles.js';
 
-// Seed values for the role→permission matrix, spec §5.4. Mechanically
+// What each role can do. THIS LIST IS THE ONLY SOURCE: getEffectivePermissions
+// reads it, and the Roles page shows it. The database's Permission and
+// RolePermission tables are empty and nothing reads them. Roles can't be
+// edited on screen: client decision, 2027-01-02 (spec.md §13 decision 117).
+//
+// From the role→permission matrix, spec §5.4. Mechanically
 // derived from the §5.4 table in spec.md (parsed directly from the file,
 // not retyped by hand, to eliminate transcription error on a 14-role by
 // 35-row grid) plus a documented set of additions for permission keys that
@@ -9,13 +14,13 @@ import type { RoleKey } from './roles.js';
 //
 // Two deliberate departures from a literal reading of the table:
 //
-// 1. OWNER and 👁 on a write-shaped row. The table marks OWNER 👁 on "cash
-//    verify" and "shift manage", both mutating actions. Taken literally
-//    that would grant OWNER the actual cash:verify/shift:manage
-//    permissions — but spec §5.4 states explicitly: "OWNER is read-only
+// 1. OWNER and 👁 on a write-shaped row. The table marks OWNER 👁 on
+//    "shift manage", a mutating action. Taken literally
+//    that would grant OWNER the actual shift:manage
+//    permission — but spec §5.4 states explicitly: "OWNER is read-only
 //    across the entire system except report:export...
 //    Enforce this at the API layer." The prose rule is authoritative:
-//    OWNER does NOT get cash:verify or shift:manage. The same "👁 on a
+//    OWNER does NOT get shift:manage. The same "👁 on a
 //    write row = no grant" reading is applied to "fnb update_status" for
 //    RESORT_MANAGER/ADMIN_HEAD/ADMIN_STAFF/CASHIER (all 👁 there) for
 //    consistency with the legend's own definition of 👁 as "read-only
@@ -26,13 +31,12 @@ import type { RoleKey } from './roles.js';
 // 2. Permission keys with no matrix row at all: workorder:read (distinct
 //    from workorder:read_all in §5.3's key list — granted to every role,
 //    since everyone can create a ticket and "My tasks" views need to read
-//    at least your own), payment:read/cash:read/inventory:read (granted
-//    to whichever roles already hold the corresponding submit/verify/
-//    record/adjust/request permission — you need to see the queue to act
-//    on it), shift:read (granted to every role — everyone needs to see
+//    at least your own), payment:read (granted
+//    to whichever roles already hold payment:submit — you need to see
+//    the queue to act on it), shift:read (granted to every role — everyone needs to see
 //    their own roster even though only a subset can edit it),
 //    amenity:read/amenity:approve/amenity:manage, fnb:read,
-//    inspection:submit/inspection:read, incident:read, restday:request,
+//    incident:read, restday:request,
 //    system:configure. Each is a reasoned inference consistent with the
 //    matrix's other patterns, not an arbitrary default — see the
 //    scaffold-generation script referenced in the M1 commit for the exact
@@ -55,10 +59,7 @@ import type { RoleKey } from './roles.js';
 //    booking:checkout to RESORT_MANAGER, ADMIN_HEAD, and ADMIN_STAFF by
 //    default" — so OPS_SAFETY_SUPERVISOR and CASHIER no longer carry
 //    these two keys in the seed (SYSTEM_ADMIN keeps them, as it does
-//    every key). Not a permanent ceiling: SYSTEM_ADMIN can grant either
-//    key to any other role afterward via the Roles admin page — this is
-//    only the seed default, same as every other role/permission decision
-//    made this session.
+//    every key).
 //
 // 4. booking:read/booking:create/booking:update dropped entirely,
 //    2026-08-24: the reservation-creation redesign (see booking.ts's own
@@ -78,24 +79,15 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'audit:read': 'ALL',
     'booking:checkin': 'ALL',
     'booking:checkout': 'ALL',
-    'cash:read': 'ALL',
-    'cash:record': 'ALL',
-    'cash:verify': 'ALL',
     'fnb:create': 'ALL',
     'fnb:manage_menu': 'ALL',
     'fnb:read': 'ALL',
     'fnb:update_status': 'ALL',
     'folio:charge': 'ALL',
     'folio:read': 'ALL',
-    'folio:settle': 'ALL',
     'folio:void': 'ALL',
     'incident:create': 'ALL',
     'incident:read': 'ALL',
-    'inspection:read': 'ALL',
-    'inspection:submit': 'ALL',
-    'inventory:adjust': 'ALL',
-    'inventory:read': 'ALL',
-    'inventory:request': 'ALL',
     'payment:read': 'ALL',
     'payment:submit': 'ALL',
     // Client-directed feature, 2026-08-31: quotation:*.
@@ -147,7 +139,6 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
   },
   OWNER: {
     'audit:read': 'ALL',
-    'cash:read': 'ALL',
     // Real gap found scoping the Command Center KPI-card-navigation
     // slice, 2026-08-31: OWNER held zero fnb:* keys at all — couldn't
     // even see the Restaurant nav item or page. The matrix's own §5.4
@@ -195,23 +186,14 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'audit:read': 'ALL',
     'booking:checkin': 'ALL',
     'booking:checkout': 'ALL',
-    'cash:read': 'ALL',
-    'cash:record': 'ALL',
-    'cash:verify': 'ALL',
     'fnb:create': 'ALL',
     'fnb:manage_menu': 'ALL',
     'fnb:read': 'ALL',
     'folio:charge': 'ALL',
     'folio:read': 'ALL',
-    'folio:settle': 'ALL',
     'folio:void': 'ALL',
     'incident:create': 'ALL',
     'incident:read': 'ALL',
-    'inspection:read': 'ALL',
-    'inspection:submit': 'ALL',
-    'inventory:adjust': 'ALL',
-    'inventory:read': 'ALL',
-    'inventory:request': 'ALL',
     'payment:read': 'ALL',
     'payment:submit': 'ALL',
     // Client-directed feature, 2026-08-31 — see permissions.ts's
@@ -256,18 +238,10 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'amenity:read': 'ALL',
     'amenity:request': 'ALL',
     'amenity:return': 'ALL',
-    'cash:read': 'ALL',
-    'cash:record': 'ALL',
-    'cash:verify': 'ALL',
     'folio:read': 'ALL',
     'folio:void': 'ALL',
     'incident:create': 'ALL',
     'incident:read': 'ALL',
-    'inspection:read': 'ALL',
-    'inspection:submit': 'ALL',
-    'inventory:adjust': 'ALL',
-    'inventory:read': 'ALL',
-    'inventory:request': 'ALL',
     'report:export': 'ALL',
     'report:view': 'ALL',
     'restday:approve': 'ALL',
@@ -293,17 +267,12 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'amenity:return': 'ALL',
     'booking:checkin': 'ALL',
     'booking:checkout': 'ALL',
-    'cash:read': 'ALL',
-    'cash:record': 'ALL',
     'fnb:create': 'ALL',
     'fnb:read': 'ALL',
     'folio:charge': 'ALL',
     'folio:read': 'ALL',
-    'folio:settle': 'ALL',
     'incident:create': 'ALL',
     'incident:read': 'ALL',
-    'inventory:read': 'ALL',
-    'inventory:request': 'ALL',
     'payment:read': 'ALL',
     'payment:submit': 'ALL',
     // Client-directed feature, 2026-08-31 — see permissions.ts's
@@ -372,13 +341,10 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     // client's description puts checkout itself in the cashier's hands;
     // that stays with front desk as before.
     'booking:checkin': 'ALL',
-    'cash:read': 'ALL',
-    'cash:record': 'ALL',
     'fnb:create': 'ALL',
     'fnb:read': 'ALL',
     'folio:charge': 'ALL',
     'folio:read': 'ALL',
-    'folio:settle': 'ALL',
     // Spec.md §13 decision 19 (2026-11-06): same trade-off decision 17
     // already settled for overriding an amount — a cashier correcting
     // their own slip (most commonly a double-posted room charge) can't
@@ -407,11 +373,6 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'amenity:request': 'ALL',
     'amenity:return': 'ALL',
     'incident:create': 'ALL',
-    'inspection:read': 'ALL',
-    'inspection:submit': 'ALL',
-    'inventory:adjust': 'ALL',
-    'inventory:read': 'ALL',
-    'inventory:request': 'ALL',
     'report:view': 'DEPARTMENT',
     'restday:request': 'ALL',
     'shift:manage': 'ALL',
@@ -443,11 +404,6 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
   },
   POC_MAINTENANCE: {
     'incident:create': 'ALL',
-    'inspection:read': 'ALL',
-    'inspection:submit': 'ALL',
-    'inventory:adjust': 'ALL',
-    'inventory:read': 'ALL',
-    'inventory:request': 'ALL',
     'report:view': 'DEPARTMENT',
     'restday:request': 'ALL',
     'shift:manage': 'ALL',
@@ -488,8 +444,6 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'workorder:update_status': 'ALL',
   },
   RESTAURANT_MANAGER: {
-    'cash:read': 'ALL',
-    'cash:record': 'ALL',
     'fnb:create': 'ALL',
     'fnb:manage_menu': 'ALL',
     'fnb:read': 'ALL',
@@ -497,9 +451,6 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'folio:charge': 'ALL',
     'folio:read': 'ALL',
     'incident:create': 'ALL',
-    'inventory:adjust': 'ALL',
-    'inventory:read': 'ALL',
-    'inventory:request': 'ALL',
     'report:export': 'ALL',
     'report:view': 'DEPARTMENT',
     'restday:request': 'ALL',
@@ -520,8 +471,6 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'fnb:update_status': 'ALL',
     'folio:charge': 'ALL',
     'incident:create': 'ALL',
-    'inventory:read': 'ALL',
-    'inventory:request': 'ALL',
     'restday:request': 'ALL',
     'shift:read': 'ALL',
     'workorder:create': 'ALL',
@@ -529,8 +478,7 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Partial<Record<PermissionKey, Per
     'workorder:update_status': 'ALL',
   },
   // Client-directed feature, 2026-08-31: stock monitoring and
-  // purchasing — see permissions.ts's stock:* comment for why this
-  // isn't inventory:*. Purely an assignable add-on role for the two
+  // purchasing. Purely an assignable add-on role for the two
   // write permissions, per the client's own instruction: stock:manage/
   // stock:log_movement are not baked into any existing role's default
   // grants, including SYSTEM_ADMIN/OWNER/RESORT_MANAGER — those three

@@ -11,7 +11,7 @@ import { NotificationBell } from './NotificationBell.js';
 // permissions." Each entry names the permission key that unlocks it —
 // add a screen, add a row here, no separate role-based menu config to
 // keep in sync.
-const NAV_ITEMS: {
+export const NAV_ITEMS: {
   to: string;
   label: string;
   permission?:

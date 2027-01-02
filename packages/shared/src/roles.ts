@@ -1,7 +1,8 @@
 // Seeded roles per spec §5.2. Roles are positions, not people — no
-// individual's name appears here (spec §12 rule 9). Editable by
-// SYSTEM_ADMIN at runtime through the Role/Permission/RolePermission
-// tables; this list is what apps/api/prisma/seed.ts seeds them from.
+// individual's name appears here (spec §12 rule 9). The list
+// is fixed: SYSTEM_ADMIN chooses who holds each role, on the Users page, but
+// not what a role can do (spec.md §13 decision 117). apps/api/prisma/seed.ts
+// writes one Role row for each, for UserRole to point at.
 
 export const ROLE_KEYS = [
   'SYSTEM_ADMIN',

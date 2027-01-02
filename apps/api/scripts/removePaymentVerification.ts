@@ -2,7 +2,7 @@
 // page leaves behind, which `prisma db push` can't see. Run it BEFORE db push,
 // because it reads the table that db push removes:
 //   - the uploaded proof photos, both their rows and the files on disk
-//   - the old permission rows, which would stop the Roles page from saving
+//   - the old permission rows, which nothing reads any more
 //   - the page's own reference-number counters
 // It reads that table with raw SQL because the schema no longer has it. Safe to
 // run again if it stops halfway: each photo's row is marked as deleted just

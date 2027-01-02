@@ -96,7 +96,7 @@ This system holds guest names, contact details, payment proofs, and revenue figu
 ---
 ## 5. Roles & permissions
 ### 5.1 Design rule
-**Do not hardcode role names in business logic.** Users have many `Role`s; each `Role` has many `Permission`s; a user's effective permission set is the **union** of their roles'. All authorization checks are permission checks (`requirePermission('workorder:assign')`). Roles and their permission sets are seeded but editable by `SYSTEM_ADMIN` through the UI — this is an explicit requirement from the client ("each user is assigned role or roles by system admin").
+**Do not hardcode role names in business logic.** Users have many `Role`s; each `Role` has many `Permission`s; a user's effective permission set is the **union** of their roles'. All authorization checks are permission checks (`requirePermission('workorder:assign')`). `SYSTEM_ADMIN` chooses which role or roles each user holds, on the Users page ("each user is assigned role or roles by system admin"). **What a role can do is fixed in code and shown read-only on the Roles page — client decision, 2027-01-02 (§13 decision 117).** This replaces the earlier requirement that permission sets be editable on screen: fifteen roles cover every job here, one person would ever edit them, and a mistake could lock the owner out of the system with no developer nearby. If a job ever needs a role that doesn't exist, editing gets built then.
 ### 5.2 Seeded roles
 Roles are **positions, not people.** No individual's name appears anywhere in the schema, seed, or UI copy. Who holds a role is decided at runtime by `SYSTEM_ADMIN` assigning it to a `User`, and can change at any time without a code change or migration.
 | Key | Label | Scope / notes |
@@ -122,19 +122,18 @@ user:read  user:manage  role:manage
 unit:read  unit:update_status  unit:manage  unit:block  unittype:manage
 booking:read  booking:create  booking:update  booking:checkin  booking:checkout
 payment:read  payment:submit
-folio:read  folio:charge  folio:settle  folio:void
+folio:read  folio:charge  folio:void
 workorder:read  workorder:read_all  workorder:create  workorder:assign
 workorder:update_status  workorder:verify  workorder:close
 amenity:read  amenity:request  amenity:approve  amenity:issue  amenity:return  amenity:manage
 fnb:read  fnb:create  fnb:update_status  fnb:manage_menu
-inventory:read  inventory:request  inventory:adjust
 shift:read  shift:manage  restday:request  restday:approve
-cash:read  cash:record  cash:verify
-incident:create  incident:read  inspection:submit  inspection:read
+incident:create  incident:read
 report:view  report:export
 audit:read  system:configure
 ```
-### 5.4 Permission matrix (seed values)
+### 5.4 Permission matrix (original values; `ROLE_PERMISSIONS` in `packages/shared` is what is in force)
+The folio settle, inventory and cash rows were removed by §13 decision 117: nothing ever checked those keys.
 Legend: ✅ granted · 👁 read-only variant · — none
 | Permission group | SYS_ADMIN | OWNER | RESORT_MGR | OPS_SAFETY | ADMIN_HEAD | ADMIN_STAFF | CASHIER | POC_HK | HK_STAFF | POC_MAINT | MAINT_STAFF | RESORT_STAFF | REST_MGR | REST_STAFF |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -150,7 +149,6 @@ Legend: ✅ granted · 👁 read-only variant · — none
 | payment submit | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | — | — | — | — | — | — |
 | folio read | ✅ | 👁 | ✅ | 👁 | ✅ | ✅ | ✅ | — | — | — | — | — | 👁 | — |
 | folio charge | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | — | — | — | — | ✅ | ✅ |
-| folio settle | ✅ | — | ✅ | — | ✅ | — | ✅ | — | — | — | — | — | — | — |
 | folio void | ✅ | — | ✅ | ✅ | — | — | — | — | — | — | — | — | — | — |
 | workorder create | ✅ | ✅¹ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | workorder read_all | ✅ | 👁 | ✅ | ✅ | ✅ | — | — | dept | — | dept | — | — | dept | — |
@@ -162,10 +160,6 @@ Legend: ✅ granted · 👁 read-only variant · — none
 | fnb create order | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | — | — | — | — | ✅ | ✅ |
 | fnb update_status | ✅ | — | 👁 | — | 👁 | 👁 | 👁 | — | — | — | — | — | ✅ | ✅ |
 | fnb manage_menu | ✅ | — | ✅ | — | — | — | — | — | — | — | — | — | ✅ | — |
-| inventory request | ✅ | — | ✅ | ✅ | ✅ | — | — | ✅ | — | ✅ | — | — | ✅ | ✅ |
-| inventory adjust | ✅ | — | ✅ | ✅ | — | — | — | ✅ | — | ✅ | — | — | ✅ | — |
-| cash record | ✅ | — | ✅ | ✅ | ✅ | — | ✅ | — | — | — | — | — | ✅ | — |
-| cash verify | ✅ | 👁 | ✅ | ✅ | — | — | — | — | — | — | — | — | — | — |
 | shift manage | ✅ | 👁 | ✅ | ✅ | ✅ | — | — | ✅ | — | ✅ | — | — | ✅ | — |
 | restday approve | ✅ | — | ✅ | ✅ | — | — | — | — | — | — | — | — | — | — |
 | incident create | ✅ | ✅¹ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -364,7 +358,7 @@ The restaurant supports **both** immediate payment and charge-to-room settled at
 - `CHARGE_TO_ROOM` is selectable only when the order links to a booking currently `CHECKED_IN`. Validate this **at order creation**, returning `422 NO_ACTIVE_FOLIO` — never at `SERVED`, because a kitchen ticket that can't be closed is worse than an order that can't be created.
 - Amenity deposits, damage fees, and policy penalties post to the same folio with their own `source` values, so check-out settles one balance instead of four separate conversations.
 - **Folio balance** = sum of `POSTED` charges − sum of `FolioSettlement` amounts against `VERIFIED` payments. Compute this in one shared service consumed by the API, the check-out screen, and the reports. Never re-implement the arithmetic.
-- **Check-out is blocked while the balance is non-zero.** Only `folio:settle` holders may settle. `RESORT_MANAGER` and above may force check-out with an outstanding balance, which requires a reason and writes an audit entry.
+- **Check-out is blocked while the balance is non-zero.** (The `folio:settle` key this named was never checked and is gone: §13 decision 117.) `RESORT_MANAGER` and above may force check-out with an outstanding balance, which requires a reason and writes an audit entry.
 - Charges are **voided, never deleted or edited.** A void needs `folio:void`, a reason, and leaves the original row visible on the bill.
 - Show the running balance on the unit card in the Command Center for occupied rooms. The front desk should never be surprised at check-out.
 ---
@@ -423,8 +417,6 @@ RESTful, all under `/api/v1`, all JSON, all authenticated except `/auth/login`.
 POST   /auth/login | /auth/refresh | /auth/logout
 GET    /auth/me                       → user + roles + effective permissions
 GET    /users  POST /users  PATCH /users/:id  POST /users/:id/reset-password
-GET    /roles  POST /roles  PATCH /roles/:id  PUT /roles/:id/permissions
-GET    /permissions
 GET    /unit-types  POST /unit-types  PATCH /unit-types/:id
 GET    /units  POST /units  PATCH /units/:id
 POST   /units/:id/status              { toStatus, note?, version }
@@ -646,6 +638,7 @@ All six original open questions have been answered by the client. These are sett
 | 114 | **The Payment Verification page is deleted — client decision, 2027-01-02.** His words: "delete it." Decision 12 had only hidden it, and decision 99 ended the practice it was for: payments are checked in the provider's own app before a cashier enters them. **Gone**: the `RemittanceRequest` table and its status type, the three `/remittance-requests` routes, the unused page, the `remittance:*` permissions, and a query it ran on every Command Center load for five roles, whose answer no screen showed. Nothing in billing touched it. **Cleared by a script, run before `prisma db push`**, because neither the push nor the seed does it: uploaded proof photos (row and file), unless something else uses them; and the old permission rows. Who can do what is read from code, so no one's access depended on those rows, but the Roles page sends back every one it finds, and saving a role that had one failed with an error. **If the script stops halfway**, running it again finishes the job: it marks each photo's row just before deleting the file, so it can tell its own unfinished work from a wrong uploads folder. Photos that are truly gone need `--forget-missing` (README). **Kept**: Quotations (decision 12) and incidents, which are only postponed. |
 | 115 | **The Command Center no longer queries quotations.** Every load ran a query for the five roles that hold `quotation:read`, and no screen had shown the result since decision 12. **Quotations is now dormant in the sense the nav comment in `AppShell.tsx` describes**: not needed for the initial rollout, no way in, and the module, its table, routes, permissions and tests all intact on the server, with nothing calling them. `listPendingQuotations` stays in the module with its tests, and a comment on `UnitsDashboard` says how to put the call back. A test checks that the query doesn't run for a role that holds the permission. |
 | 116 | **The five panel buttons on a bill are folder tabs — client decision, 2027-01-02.** His words: "change the button like folder flap." The open tab is white like its panel, stands a little taller and covers the panel's top border, so there is no line between them; the others are tinted, shorter, and stop behind that border. With nothing open the row sits on a single line and is still one line tall (36 pixels at 1366 × 768). **Supersedes** the filled button with an up arrow from decision 88; its position (decision 105) is unchanged. Below 1024 pixels wide the tabs wrap onto two lines, where one on the top line couldn't touch the panel, so there they stay ordinary buttons. |
+| 117 | **The Roles page is for reading, and nine permissions nothing checked are gone — client decisions, 2027-01-02.** He found the page hard to understand: raw keys, a dropdown on every row, alphabetical order, no explanations. **It also did nothing.** It saved to `RolePermission`, while access has always been worked out from `ROLE_PERMISSIONS` in code. **Making it work was offered and declined**: fifteen roles cover every job at a 13-room resort, he is the only person who would use it, and it could lock the owner out of a machine with no developer nearby. **Supersedes** §5.1's requirement that roles be editable on screen; §5.1 now says so. **The page**: plain words for each permission with the key beside them in small type, grouped in the sidebar's order, "Yes" or "Own department only", and what the role can't do on one line. It shows the code's own list, so it can't disagree with what is in force. Only six grants are limited to a department, on two permissions, so there was no case for a scope on every row. The `/roles` and `/permissions` routes are deleted. **The saved rows are cleared, not kept**: rows that look like permissions and do nothing are what misled everyone. `scripts/clearSavedPermissions.ts` lists any edits that never took effect, then empties `Permission` and `RolePermission`. The seed no longer fills them, and a comment in the schema says why they are empty. The tables stay, for the day editing is built. **Removed keys**: `folio:settle`, `cash:read`, `cash:record`, `cash:verify`, `inventory:read`, `inventory:request`, `inventory:adjust`, `inspection:submit`, `inspection:read`. No endpoint checked any of them, so nothing was unprotected: bills are guarded by `folio:read` and `folio:charge`. **Kept but not shown**: the five quotation and incident keys, until those modules have a page. |
 
 ### 13.1 Consequences worth flagging
 - **Decision 3 is now settled rather than deferred.** Remote monitoring by the owner and system admin — including from overseas — is the reason this is a hosted app at all, so an on-prem box is out. What remains from the earlier dual-target work is the pair of adapter interfaces, which cost almost nothing and keep a future move cheap. Do not build the Socket.IO or local-disk implementations.
